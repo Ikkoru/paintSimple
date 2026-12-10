@@ -15,6 +15,7 @@ pub mod raster;
 pub mod render;
 pub mod view;
 
-pub use document::{Document, Rect, TILE};
+pub use document::{Anchor, Document, ImageOp, Rect, TILE, Turn};
+pub use history::{CompressJob, Compressed, History, Moved, NodeId};
 pub use mask::{Mask, Sink};
 pub use view::View;

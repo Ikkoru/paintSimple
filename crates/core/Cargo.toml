@@ -5,5 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# Undo deltas are compressed with LZ4's block format. The `safe-*`
+# features keep lz4_flex free of unsafe code too: on undo deltas its
+# unsafe paths measured no faster (history.rs, `measure_large_document`).
+# The frame format is not used.
+[dependencies]
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+
 [lints]
 workspace = true

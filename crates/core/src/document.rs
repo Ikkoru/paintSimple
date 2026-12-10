@@ -6,6 +6,12 @@
 //! byte order B, G, R, A that 32-bit GDI DIB sections and
 //! `DXGI_FORMAT_B8G8R8A8_UNORM` both use, so the buffer is uploaded or
 //! blitted without conversion.
+//!
+//! Every write goes through `put`, `fill_rect`, `hline`, `span_mut` or a
+//! whole-image method. While [`History`](crate::history::History) has an
+//! operation open, the first write to a tile copies that tile's old pixels
+//! aside (copy-on-first-write): commit turns those copies into the undo
+//! delta, cancel writes them back.
 
 /// Side of a dirty-tracking tile, in image pixels.
 pub const TILE: u32 = 64;
@@ -45,6 +51,90 @@ impl Rect {
     }
 }
 
+/// A clockwise rotation by whole quarter turns, as Image > Flip/Rotate
+/// offers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Turn {
+    /// 90 degrees clockwise: the top-left corner goes to the top right.
+    Cw90,
+    Half,
+    /// 270 degrees clockwise, i.e. 90 counter-clockwise.
+    Ccw90,
+}
+
+impl Turn {
+    pub fn inverse(self) -> Turn {
+        match self {
+            Turn::Cw90 => Turn::Ccw90,
+            Turn::Half => Turn::Half,
+            Turn::Ccw90 => Turn::Cw90,
+        }
+    }
+}
+
+/// Where the old image stays when the canvas changes size, as in a
+/// resize dialog's nine-way anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Anchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Anchor {
+    /// Where the old image's top-left corner lands in a canvas resized from
+    /// `old_w` x `old_h` to `new_w` x `new_h`: the `dx`, `dy` of
+    /// [`ImageOp::ResizeCanvas`]. The centred offset rounds toward zero,
+    /// so growing by an odd amount and shrinking back by it are inverses.
+    pub fn offset(self, old_w: u32, old_h: u32, new_w: u32, new_h: u32) -> (i32, i32) {
+        let gx = new_w as i32 - old_w as i32;
+        let gy = new_h as i32 - old_h as i32;
+        let (fx, fy) = match self {
+            Anchor::TopLeft => (0, 0),
+            Anchor::Top => (1, 0),
+            Anchor::TopRight => (2, 0),
+            Anchor::Left => (0, 1),
+            Anchor::Center => (1, 1),
+            Anchor::Right => (2, 1),
+            Anchor::BottomLeft => (0, 2),
+            Anchor::Bottom => (1, 2),
+            Anchor::BottomRight => (2, 2),
+        };
+        (gx * fx / 2, gy * fy / 2)
+    }
+}
+
+/// An operation on the whole image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageOp {
+    /// XOR every pixel with `0x00FFFFFF`: colour inverted, alpha untouched.
+    Invert,
+    /// Mirror left to right.
+    FlipHorizontal,
+    /// Mirror top to bottom.
+    FlipVertical,
+    Rotate(Turn),
+    /// A `width` x `height` canvas with the old image's top-left corner at
+    /// (`dx`, `dy`); area the old image does not cover gets `fill`. Covers
+    /// growing, shrinking and moving the image on any side.
+    ResizeCanvas {
+        width: u32,
+        height: u32,
+        dx: i32,
+        dy: i32,
+        fill: u32,
+    },
+    /// Keep only the part of the image inside the rectangle, clipped to
+    /// the image; the clipped rectangle must not be empty.
+    Crop(Rect),
+}
+
 /// One bit per tile: set when any pixel in the tile changed.
 #[derive(Clone, Debug)]
 struct DirtyTiles {
@@ -63,7 +153,11 @@ impl DirtyTiles {
     }
 
     fn mark(&mut self, tx: u32, ty: u32) {
-        let i = (ty * self.tiles_x + tx) as usize;
+        self.mark_index(ty * self.tiles_x + tx);
+    }
+
+    fn mark_index(&mut self, i: u32) {
+        let i = i as usize;
         self.bits[i / 64] |= 1 << (i % 64);
         self.any = true;
     }
@@ -87,12 +181,70 @@ impl DirtyTiles {
     }
 }
 
+/// The pixels of tile `index` (row-major over the tile grid) clipped to a
+/// `width` x `height` image: tiles in the last column and row are smaller.
+pub(crate) fn tile_rect(width: u32, height: u32, index: u32) -> Rect {
+    let tiles_x = width.div_ceil(TILE);
+    let x = index % tiles_x * TILE;
+    let y = index / tiles_x * TILE;
+    Rect::new(x as i32, y as i32, TILE.min(width - x) as i32, TILE.min(height - y) as i32)
+}
+
+/// A tile's pixels from before the open operation first wrote to it.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedTile {
+    pub(crate) index: u32,
+    pub(crate) old: OldPixels,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OldPixels {
+    /// Every pixel of the tile had this value. Saved without a copy: the
+    /// tiles a fill or the first strokes on a blank canvas touch are mostly
+    /// flat, and a copy is a fresh allocation whose first touch page-faults,
+    /// which is what dominates copy-on-first-write on a large fill.
+    Uniform(u32),
+    /// Row after row, `tile_rect(index).w` pixels per row.
+    Pixels(Vec<u32>),
+}
+
+/// The copy-on-first-write record of an open operation.
+#[derive(Clone, Debug)]
+pub(crate) struct Recording {
+    /// One bit per tile: its old pixels are in `tiles`.
+    saved: Vec<u64>,
+    /// In the order the tiles were first written.
+    pub(crate) tiles: Vec<SavedTile>,
+}
+
+impl Recording {
+    fn save(&mut self, index: u32, pixels: &[u32], width: u32, height: u32) {
+        let i = index as usize;
+        self.saved[i / 64] |= 1 << (i % 64);
+        let r = tile_rect(width, height, index);
+        let (w, rw) = (width as usize, r.w as usize);
+        let rows = || (r.y as usize..r.bottom() as usize).map(|y| &pixels[y * w + r.x as usize..][..rw]);
+        let first = pixels[r.y as usize * w + r.x as usize];
+        let old = if rows().all(|row| row.iter().all(|&p| p == first)) {
+            OldPixels::Uniform(first)
+        } else {
+            let mut old = Vec::with_capacity(rw * r.h as usize);
+            rows().for_each(|row| old.extend_from_slice(row));
+            OldPixels::Pixels(old)
+        };
+        self.tiles.push(SavedTile { index, old });
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Document {
     width: u32,
     height: u32,
     pixels: Vec<u32>,
     dirty: DirtyTiles,
+    /// Present while History has an operation open.
+    rec: Option<Recording>,
+    size_epoch: u64,
 }
 
 impl Document {
@@ -101,7 +253,8 @@ impl Document {
         assert!(width > 0 && height > 0, "an image has at least one pixel");
         let mut dirty = DirtyTiles::new(width, height);
         dirty.mark_all();
-        Self { width, height, pixels: vec![fill; (width * height) as usize], dirty }
+        let n = width as usize * height as usize;
+        Self { width, height, pixels: vec![fill; n], dirty, rec: None, size_epoch: 0 }
     }
 
     pub fn width(&self) -> u32 {
@@ -129,8 +282,10 @@ impl Document {
     /// a stroke leaving the canvas gets clipped.
     pub fn put(&mut self, x: i32, y: i32, color: u32) {
         if let Some(i) = self.index(x, y) {
+            let (tx, ty) = (x as u32 / TILE, y as u32 / TILE);
+            self.save_tile(tx, ty);
             self.pixels[i] = color;
-            self.dirty.mark(x as u32 / TILE, y as u32 / TILE);
+            self.dirty.mark(tx, ty);
         }
     }
 
@@ -139,6 +294,7 @@ impl Document {
         if r.is_empty() {
             return;
         }
+        self.save_rect(r);
         for y in r.y..r.bottom() {
             let row = y as usize * self.width as usize;
             self.pixels[row + r.x as usize..row + r.right() as usize].fill(color);
@@ -171,11 +327,16 @@ impl Document {
         if a >= b {
             return None;
         }
-        self.mark_rect(Rect::new(a, y, b - a, 1));
+        let r = Rect::new(a, y, b - a, 1);
+        self.save_rect(r);
+        self.mark_rect(r);
         let row = y as usize * self.width as usize;
         Some((a, &mut self.pixels[row + a as usize..row + b as usize]))
     }
 
+    /// Marks `r` changed for the presenter. Only marks: the pixels can
+    /// change only through the write methods, which save tiles for undo
+    /// themselves.
     pub fn mark_rect(&mut self, r: Rect) {
         let r = r.intersect(&self.bounds());
         if r.is_empty() {
@@ -199,6 +360,8 @@ impl Document {
     /// The changed areas since the last call, as rectangles clipped to the
     /// image: each run of adjacent dirty tiles in a tile row becomes one
     /// rectangle, so an upload makes one call per run instead of per tile.
+    /// After a change of size they cover the new image; check
+    /// [`size_epoch`](Self::size_epoch) first.
     pub fn take_dirty(&mut self) -> Vec<Rect> {
         let mut out = Vec::new();
         if !self.dirty.any {
@@ -224,6 +387,231 @@ impl Document {
         out
     }
 
+    /// Counts changes of width or height. Anything sized to the image
+    /// (textures, scroll ranges) compares it with the value it last saw;
+    /// a change of size also marks the whole new image dirty.
+    pub fn size_epoch(&self) -> u64 {
+        self.size_epoch
+    }
+
+    /// Whether an undoable operation is open, so writes are being recorded.
+    pub fn is_recording(&self) -> bool {
+        self.rec.is_some()
+    }
+
+    /// Inverts the colours: XOR with `0x00FFFFFF`, alpha untouched.
+    pub fn invert(&mut self) {
+        self.save_rect(self.bounds());
+        for p in &mut self.pixels {
+            *p ^= 0x00FF_FFFF;
+        }
+        self.dirty.mark_all();
+    }
+
+    pub fn flip_horizontal(&mut self) {
+        self.save_rect(self.bounds());
+        for row in self.pixels.chunks_exact_mut(self.width as usize) {
+            row.reverse();
+        }
+        self.dirty.mark_all();
+    }
+
+    pub fn flip_vertical(&mut self) {
+        self.save_rect(self.bounds());
+        let w = self.width as usize;
+        let h = self.height as usize;
+        // For an odd height the middle row is the first of `bottom` and
+        // stays where it is.
+        let (top, bottom) = self.pixels.split_at_mut(w * (h / 2));
+        for (i, a) in top.chunks_exact_mut(w).enumerate() {
+            let j = h - 1 - i - h / 2;
+            a.swap_with_slice(&mut bottom[j * w..(j + 1) * w]);
+        }
+        self.dirty.mark_all();
+    }
+
+    /// Rotates clockwise by `turn`. A quarter turn swaps width and height,
+    /// so it cannot happen inside an open operation; a half turn can.
+    pub fn rotate(&mut self, turn: Turn) {
+        if turn == Turn::Half {
+            self.save_rect(self.bounds());
+            self.pixels.reverse();
+            self.dirty.mark_all();
+            return;
+        }
+        assert!(self.rec.is_none(), "a quarter turn changes the size: commit or cancel the open operation first");
+        let out = rotate_quarter(&self.pixels, self.width as usize, self.height as usize, turn == Turn::Cw90);
+        self.install(self.height, self.width, out);
+    }
+
+    /// A `width` x `height` canvas with the old image's top-left corner at
+    /// (`dx`, `dy`) and `fill` where it does not reach. Not inside an open
+    /// operation.
+    pub fn resize_canvas(&mut self, width: u32, height: u32, dx: i32, dy: i32, fill: u32) {
+        assert!(width > 0 && height > 0, "an image has at least one pixel");
+        assert!(self.rec.is_none(), "a resize changes the size: commit or cancel the open operation first");
+        let nw = width as usize;
+        let mut out = vec![fill; nw * height as usize];
+        let o = Rect::new(0, 0, width as i32, height as i32).intersect(&Rect::new(
+            dx,
+            dy,
+            self.width as i32,
+            self.height as i32,
+        ));
+        // An empty intersection can keep a height (only the columns miss).
+        let rows = if o.is_empty() { 0..0 } else { o.y..o.bottom() };
+        for y in rows {
+            let src = &self.row((y - dy) as u32)[(o.x - dx) as usize..(o.right() - dx) as usize];
+            let at = y as usize * nw + o.x as usize;
+            out[at..at + src.len()].copy_from_slice(src);
+        }
+        self.install(width, height, out);
+    }
+
+    /// Keeps the part of the image inside `r`; `r` is clipped to the image
+    /// and must keep at least one pixel. Not inside an open operation.
+    pub fn crop(&mut self, r: Rect) {
+        let r = r.intersect(&self.bounds());
+        assert!(!r.is_empty(), "a crop keeps at least one pixel");
+        self.resize_canvas(r.w as u32, r.h as u32, -r.x, -r.y, 0);
+    }
+
+    pub fn apply(&mut self, op: &ImageOp) {
+        match *op {
+            ImageOp::Invert => self.invert(),
+            ImageOp::FlipHorizontal => self.flip_horizontal(),
+            ImageOp::FlipVertical => self.flip_vertical(),
+            ImageOp::Rotate(t) => self.rotate(t),
+            ImageOp::ResizeCanvas { width, height, dx, dy, fill } => self.resize_canvas(width, height, dx, dy, fill),
+            ImageOp::Crop(r) => self.crop(r),
+        }
+    }
+
+    /// Puts a `width` x `height` image in place of this one and returns
+    /// the old pixels. Not inside an open operation. Outside
+    /// [`History::replace`](crate::history::History::replace) the history
+    /// no longer matches the document.
+    pub fn replace(&mut self, width: u32, height: u32, pixels: Vec<u32>) -> Vec<u32> {
+        assert!(width > 0 && height > 0, "an image has at least one pixel");
+        assert_eq!(pixels.len(), width as usize * height as usize, "pixel count does not match the size");
+        assert!(self.rec.is_none(), "commit or cancel the open operation first");
+        let old = std::mem::take(&mut self.pixels);
+        self.install(width, height, pixels);
+        old
+    }
+
+    pub(crate) fn begin_recording(&mut self) {
+        assert!(self.rec.is_none(), "an operation is already open");
+        let n = self.tile_count() as usize;
+        self.rec = Some(Recording { saved: vec![0; n.div_ceil(64)], tiles: Vec::new() });
+    }
+
+    pub(crate) fn take_recording(&mut self) -> Option<Recording> {
+        self.rec.take()
+    }
+
+    /// Writes a closed recording's tiles back: the image is again exactly
+    /// what it was when the recording began.
+    pub(crate) fn restore_tiles(&mut self, tiles: Vec<SavedTile>) {
+        debug_assert!(self.rec.is_none());
+        let w = self.width as usize;
+        for t in tiles {
+            let r = self.tile_rect(t.index);
+            let tw = r.w as usize;
+            for j in 0..r.h as usize {
+                let row = &mut self.pixels[(r.y as usize + j) * w + r.x as usize..][..tw];
+                match &t.old {
+                    OldPixels::Uniform(v) => row.fill(*v),
+                    OldPixels::Pixels(old) => row.copy_from_slice(&old[j * tw..][..tw]),
+                }
+            }
+            self.dirty.mark_index(t.index);
+        }
+    }
+
+    pub(crate) fn tile_count(&self) -> u32 {
+        self.dirty.tiles_x * self.dirty.tiles_y
+    }
+
+    pub(crate) fn tile_rect(&self, index: u32) -> Rect {
+        tile_rect(self.width, self.height, index)
+    }
+
+    /// XORs `delta` (`r.w` pixels per row) into `r`, which lies inside the
+    /// image, and marks it dirty. Bypasses copy-on-first-write: History
+    /// applies deltas only with no operation open.
+    pub(crate) fn xor_rect(&mut self, r: Rect, delta: &[u32]) {
+        debug_assert!(self.rec.is_none());
+        let (w, rw) = (self.width as usize, r.w as usize);
+        for (j, d) in delta.chunks_exact(rw).enumerate() {
+            let at = (r.y as usize + j) * w + r.x as usize;
+            for (p, d) in self.pixels[at..at + rw].iter_mut().zip(d) {
+                *p ^= d;
+            }
+        }
+        self.mark_rect(r);
+    }
+
+    /// XORs `v` into every pixel of `r`, as [`xor_rect`](Self::xor_rect).
+    pub(crate) fn xor_rect_uniform(&mut self, r: Rect, v: u32) {
+        debug_assert!(self.rec.is_none());
+        let w = self.width as usize;
+        for y in r.y as usize..r.bottom() as usize {
+            for p in &mut self.pixels[y * w + r.x as usize..y * w + r.right() as usize] {
+                *p ^= v;
+            }
+        }
+        self.mark_rect(r);
+    }
+
+    /// The pixels of `r`, which lies inside the image, row after row.
+    pub(crate) fn copy_rect(&self, r: Rect) -> Vec<u32> {
+        let w = self.width as usize;
+        let mut out = Vec::with_capacity(r.w as usize * r.h as usize);
+        for y in r.y as usize..r.bottom() as usize {
+            out.extend_from_slice(&self.pixels[y * w + r.x as usize..y * w + r.right() as usize]);
+        }
+        out
+    }
+
+    /// Saves the old pixels of tile (`tx`, `ty`) if an operation is open
+    /// and this is its first write there. Called before every write.
+    #[inline]
+    fn save_tile(&mut self, tx: u32, ty: u32) {
+        if let Some(rec) = &mut self.rec {
+            let i = ty * self.dirty.tiles_x + tx;
+            if rec.saved[i as usize / 64] & (1 << (i % 64)) == 0 {
+                rec.save(i, &self.pixels, self.width, self.height);
+            }
+        }
+    }
+
+    /// [`save_tile`](Self::save_tile) for every tile `r` touches; `r` lies
+    /// inside the image.
+    fn save_rect(&mut self, r: Rect) {
+        if self.rec.is_none() || r.is_empty() {
+            return;
+        }
+        for ty in r.y as u32 / TILE..=(r.bottom() as u32 - 1) / TILE {
+            for tx in r.x as u32 / TILE..=(r.right() as u32 - 1) / TILE {
+                self.save_tile(tx, ty);
+            }
+        }
+    }
+
+    /// Takes `pixels` as the image, all of it dirty.
+    fn install(&mut self, width: u32, height: u32, pixels: Vec<u32>) {
+        debug_assert_eq!(pixels.len(), width as usize * height as usize);
+        if (width, height) != (self.width, self.height) {
+            self.size_epoch += 1;
+        }
+        self.width = width;
+        self.height = height;
+        self.pixels = pixels;
+        self.dirty = DirtyTiles::new(width, height);
+        self.dirty.mark_all();
+    }
+
     fn index(&self, x: i32, y: i32) -> Option<usize> {
         if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
             None
@@ -231,6 +619,28 @@ impl Document {
             Some(y as usize * self.width as usize + x as usize)
         }
     }
+}
+
+/// `src` (`w` x `h`) turned a quarter clockwise or counter-clockwise, so
+/// `h` x `w`. Walks the source in 64x64 blocks so that both the reads and
+/// the column-wise writes stay within a few dozen cache lines; a plain
+/// row-by-row transpose of a large image misses the cache on every write.
+fn rotate_quarter(src: &[u32], w: usize, h: usize, clockwise: bool) -> Vec<u32> {
+    const B: usize = 64;
+    let mut dst = vec![0u32; w * h];
+    let nw = h;
+    for by in (0..h).step_by(B) {
+        for bx in (0..w).step_by(B) {
+            for y in by..(by + B).min(h) {
+                let row = &src[y * w..(y + 1) * w];
+                for (x, &p) in row.iter().enumerate().take((bx + B).min(w)).skip(bx) {
+                    let (nx, ny) = if clockwise { (h - 1 - y, x) } else { (y, w - 1 - x) };
+                    dst[ny * nw + nx] = p;
+                }
+            }
+        }
+    }
+    dst
 }
 
 #[cfg(test)]
@@ -281,5 +691,151 @@ mod tests {
         let (x, px) = d.span_mut(0, 98, 200).unwrap();
         assert_eq!((x, px.len()), (98, 2));
         assert_eq!(d.take_dirty(), vec![Rect::new(64, 0, 36, 10)]);
+    }
+
+    /// A `w` x `h` image whose every pixel is distinct.
+    fn numbered(w: u32, h: u32) -> Document {
+        let mut d = Document::new(w, h, 0);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                d.put(x, y, (y * 1000 + x) as u32);
+            }
+        }
+        d
+    }
+
+    #[test]
+    fn rotations_and_flips_move_pixels_where_expected() {
+        for (w, h) in [(1, 1), (1, 7), (7, 1), (3, 2), (65, 130), (130, 65)] {
+            let src = numbered(w, h);
+            let at = |d: &Document, x: u32, y: u32| d.get(x as i32, y as i32).unwrap();
+            let mut d = src.clone();
+            d.rotate(Turn::Cw90);
+            assert_eq!((d.width(), d.height()), (h, w));
+            // Clockwise: the top-left corner goes to the top right.
+            assert_eq!(at(&d, h - 1, 0), at(&src, 0, 0));
+            for ny in 0..w {
+                for nx in 0..h {
+                    assert_eq!(at(&d, nx, ny), at(&src, ny, h - 1 - nx));
+                }
+            }
+            d.rotate(Turn::Ccw90);
+            assert_eq!(d.pixels(), src.pixels());
+            d.rotate(Turn::Half);
+            for y in 0..h {
+                for x in 0..w {
+                    assert_eq!(at(&d, x, y), at(&src, w - 1 - x, h - 1 - y));
+                }
+            }
+            let mut f = src.clone();
+            f.flip_horizontal();
+            f.flip_vertical();
+            assert_eq!(f.pixels(), d.pixels(), "both flips are a half turn");
+            let mut v = src.clone();
+            v.flip_vertical();
+            for y in 0..h {
+                assert_eq!(v.row(y), src.row(h - 1 - y));
+            }
+        }
+    }
+
+    #[test]
+    fn invert_keeps_alpha() {
+        let mut d = Document::new(3, 3, 0x80FF_0010);
+        d.invert();
+        assert_eq!(d.get(1, 1), Some(0x8000_FFEF));
+    }
+
+    #[test]
+    fn resize_canvas_and_crop() {
+        let src = numbered(5, 4);
+        let mut d = src.clone();
+        let epoch = d.size_epoch();
+        d.take_dirty();
+        let (dx, dy) = Anchor::BottomRight.offset(5, 4, 7, 5);
+        assert_eq!((dx, dy), (2, 1));
+        d.resize_canvas(7, 5, dx, dy, 0xAA);
+        assert_eq!(d.size_epoch(), epoch + 1);
+        assert_eq!(d.take_dirty(), vec![Rect::new(0, 0, 7, 5)]);
+        assert_eq!(d.get(0, 0), Some(0xAA));
+        assert_eq!(d.get(2, 1), src.get(0, 0));
+        assert_eq!(d.get(6, 4), src.get(4, 3));
+        d.crop(Rect::new(2, 1, 100, 100));
+        assert_eq!((d.width(), d.height()), (5, 4));
+        assert_eq!(d.pixels(), src.pixels());
+        // Growing by an odd amount about the centre and shrinking back.
+        let (gx, gy) = Anchor::Center.offset(5, 4, 8, 7);
+        d.resize_canvas(8, 7, gx, gy, 0);
+        let (sx, sy) = Anchor::Center.offset(8, 7, 5, 4);
+        d.resize_canvas(5, 4, sx, sy, 0);
+        assert_eq!(d.pixels(), src.pixels());
+        let before = d.size_epoch();
+        d.resize_canvas(5, 4, 0, 0, 0);
+        assert_eq!(d.size_epoch(), before, "same size, same epoch");
+    }
+
+    #[test]
+    fn recording_saves_each_tile_once_before_its_first_write() {
+        let mut d = numbered(130, 70);
+        let before = d.pixels().to_vec();
+        d.begin_recording();
+        d.put(1, 1, 5);
+        d.put(2, 2, 6);
+        d.fill_rect(Rect::new(60, 60, 10, 10), 7);
+        d.hline(69, 120, 200, 8);
+        if let Some((_, px)) = d.span_mut(3, 0, 3) {
+            px.iter_mut().for_each(|p| *p += 1);
+        }
+        d.put(-5, 3, 9);
+        let rec = d.take_recording().unwrap();
+        let order: Vec<u32> = rec.tiles.iter().map(|t| t.index).collect();
+        // Tile 0 first, then 1, 3 and 4 from the rectangle, then 5 from the
+        // line; the repeated writes to tile 0 saved nothing more.
+        assert_eq!(order, vec![0, 1, 3, 4, 5]);
+        for t in &rec.tiles {
+            let r = d.tile_rect(t.index);
+            let OldPixels::Pixels(old) = &t.old else { panic!("tile {} has distinct pixels", t.index) };
+            assert_eq!(old.len(), (r.w * r.h) as usize);
+            for (j, row) in old.chunks_exact(r.w as usize).enumerate() {
+                let y = r.y as usize + j;
+                let start = y * 130 + r.x as usize;
+                assert_eq!(row, &before[start..start + r.w as usize]);
+            }
+        }
+        d.restore_tiles(rec.tiles);
+        assert_eq!(d.pixels(), &before[..]);
+    }
+
+    #[test]
+    fn whole_image_writes_inside_a_recording_save_every_tile() {
+        let mut d = numbered(100, 100);
+        let before = d.pixels().to_vec();
+        d.begin_recording();
+        d.put(0, 0, 1);
+        d.invert();
+        d.flip_vertical();
+        d.rotate(Turn::Half);
+        let rec = d.take_recording().unwrap();
+        assert_eq!(rec.tiles.len(), 4);
+        d.restore_tiles(rec.tiles);
+        assert_eq!(d.pixels(), &before[..]);
+    }
+
+    #[test]
+    fn a_flat_tile_is_saved_as_its_value() {
+        let mut d = Document::new(100, 70, 0xFFFF_FFFF);
+        d.put(99, 69, 5); // tile 3, the bottom-right edge tile, is not flat
+        let before = d.pixels().to_vec();
+        d.begin_recording();
+        d.fill_rect(d.bounds(), 0);
+        let rec = d.take_recording().unwrap();
+        let kinds: Vec<(u32, Option<u32>)> = rec
+            .tiles
+            .iter()
+            .map(|t| (t.index, if let OldPixels::Uniform(v) = t.old { Some(v) } else { None }))
+            .collect();
+        assert_eq!(kinds, vec![(0, Some(0xFFFF_FFFF)), (1, Some(0xFFFF_FFFF)), (2, Some(0xFFFF_FFFF)), (3, None)]);
+        d.restore_tiles(rec.tiles);
+        assert_eq!(d.pixels(), &before[..]);
     }
 }

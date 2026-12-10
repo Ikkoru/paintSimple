@@ -17,6 +17,7 @@ use std::sync::mpsc::Sender;
 
 use paint_core::{Rect, View, raster};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, DeleteObject, EndPaint, GetDC, GetTextMetricsW, HFONT, InvalidateRect, LOGFONTW,
     NONANTIALIASED_QUALITY, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, TEXTMETRICW, UpdateWindow,
@@ -39,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
+use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
 
 use crate::args::{Args, Presenter};
@@ -768,6 +770,19 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
     let view = *shared.view.lock().unwrap();
     let flip = if args.presenter == Presenter::Gdi { Flip::Off } else { Flip::Pending };
     let noactivate = args.noactivate;
+    if args.no_transitions {
+        let off = BOOL(1);
+        // SAFETY: a live window of ours; the value is a local BOOL. Only
+        // the window's own process can turn its animation off.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                main,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&raw const off).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+    }
     let app = App {
         shared,
         args,

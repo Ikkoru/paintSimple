@@ -27,6 +27,9 @@ pub struct Args {
     /// Outer window rectangle in physical pixels: x, y, width, height.
     pub pos: Option<(i32, i32, i32, i32)>,
     pub noactivate: bool,
+    /// Show the window without DWM's open animation, which hides a new
+    /// window's first frames (start-up measurement needs them).
+    pub no_transitions: bool,
     pub topmost: bool,
     pub zoom: f64,
     pub size: (u32, u32),
@@ -41,6 +44,7 @@ pub fn parse() -> Args {
         interval: 1,
         pos: None,
         noactivate: false,
+        no_transitions: false,
         topmost: false,
         zoom: 1.0,
         // jspaint's default canvas size.
@@ -61,6 +65,7 @@ pub fn parse() -> Args {
             "--tearing" => a.tearing = true,
             "--interval" => a.interval = it.next().and_then(|s| s.parse().ok()).unwrap_or(1).min(1),
             "--noactivate" => a.noactivate = true,
+            "--no-transitions" => a.no_transitions = true,
             "--topmost" => a.topmost = true,
             "--exit-after-first-frame" => a.exit_after_first_frame = true,
             "--pos" => {

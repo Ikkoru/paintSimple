@@ -364,14 +364,17 @@ impl Presenter {
         if unsafe { media.GetFrameStatisticsMedia(&mut stats) }.is_err() {
             return;
         }
-        let mode = match stats.CompositionMode {
-            DXGI_FRAME_PRESENTATION_MODE_COMPOSED => PresentMode::Composed,
-            DXGI_FRAME_PRESENTATION_MODE_OVERLAY => PresentMode::Overlay,
-            DXGI_FRAME_PRESENTATION_MODE_NONE => PresentMode::Direct,
-            DXGI_FRAME_PRESENTATION_MODE_COMPOSITION_FAILURE => PresentMode::Failed,
-            _ => PresentMode::Unknown,
-        } as u32;
-        if shared.present_mode.swap(mode, Ordering::Relaxed) != mode {
+        let (mode, mark) = match stats.CompositionMode {
+            DXGI_FRAME_PRESENTATION_MODE_COMPOSED => (PresentMode::Composed, "mode_composed"),
+            DXGI_FRAME_PRESENTATION_MODE_OVERLAY => (PresentMode::Overlay, "mode_overlay"),
+            DXGI_FRAME_PRESENTATION_MODE_NONE => (PresentMode::Direct, "mode_independent_flip"),
+            DXGI_FRAME_PRESENTATION_MODE_COMPOSITION_FAILURE => (PresentMode::Failed, "mode_failed"),
+            _ => (PresentMode::Unknown, "mode_unknown"),
+        };
+        if shared.present_mode.swap(mode as u32, Ordering::Relaxed) != mode as u32 {
+            // In the timing log, the mode changes show whether a measurement
+            // ran composed or on an overlay plane.
+            timing::mark(mark);
             post(main, WM_APP_STATUS, 0);
         }
     }

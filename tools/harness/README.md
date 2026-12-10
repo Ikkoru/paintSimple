@@ -63,46 +63,9 @@ Each output gets its own D3D11 device on its adapter. Duplication asks for FP16 
 - **The SDR white level** is read when the duplication starts; changing it during a run gives wrong colours on an HDR monitor.
 - The rust-win32 probe closes itself after one `DwmFlush`, about 40 ms after launch, inside DWM's open animation, so its first frame never reaches the screen with animations on: all 12 probe runs here ended "no first frame", correctly. Its window time is still valid.
 
-## Results on this PC
+## Results
 
-RTX 3080, three monitors. Refresh rates from `QueryDisplayConfig`, measured with `psh monitors --measure` in brackets.
-
-| Monitor | Desktop rectangle | Scale | Rotation | Refresh | HDR |
-|---|---|---|---|---|---|
-| DISPLAY2 (primary) | (0,0)-(1920,1080) | 100% | identity | 60.000 Hz [60.001] | no |
-| DISPLAY3 | (-1920,0)-(0,1080) | 100% | identity | 60.000 Hz [60.001] | no |
-| DISPLAY1 | (1920,-1187)-(4480,2653), 2560x3840 | 200% | 270° | 59.984 Hz [59.984] | yes, SDR white 280 nits |
-
-DWM composition clock: 16.6709 ms (59.985 Hz). `psh selfcheck` passed on all three (identity 0.01% and 0.00% differing pixels, 270° 0.00%; wrong mappings 32-57%).
-
-**startup** (ms; median, p95, min-max):
-
-| Program | Monitor | Runs | launch → window | launch → first frame | window → first frame |
-|---|---|---|---|---|---|
-| rust-win32 probe, hook | DISPLAY2 | 12 | 21.9, 29.1, 20.6-29.1 | none (see limits) | |
-| rust-win32 probe, hook / poll | DISPLAY2 | 20 + 20, twice | 23.0 and 22.1 / 27.4 and 26.4 | | |
-| `psh target --no-transitions` | DISPLAY2 | 12 | 21.3, 25.8, 20.5-25.8 | 51.5, 60.4, 42.4-60.4 | 30.0, 37.1, 21.8-37.1 |
-| `psh target --no-transitions` | DISPLAY1 (portrait, HDR) | 12 | 22.3, 25.6, 19.9-25.6 | 55.5, 57.9, 42.2-57.9 | 32.3, 37.1, 22.3-37.1 |
-| `psh target`, animations on | DISPLAY2 | 2 | 24.0, 24.3 | 184.0, 181.8 | 157.6-160.0 |
-| Windows 11 Paint 11.2609.441.0 | DISPLAY2 | 6 warm | 372.9, 396.8, 356.7-396.8 | | |
-
-Paint's first launch (warm-up) took 641 ms. Paint took focus in every run despite `SW_SHOWNOACTIVATE`.
-
-Compared with [research/languages.md](../../research/languages.md): the probe's window at 22 ms matches the 22 ms its Python poller saw. Paint at 373 ms is below the 426 ms recorded there; the Python poller (`research/probes/window_poll.py`), run again on the same Paint version just after `psh`, gave 412 ms median (388-471 ms, 6 runs), so the gap comes from the method (the Python poller's busy loop and the time each of its passes takes), not from the machine or Paint. The research's 26 ms and 39 ms for the probe are the probe's own timestamps (first paint, after `DwmFlush`), not screen times; with animations off, `psh target` reached the screen 42-60 ms after launch.
-
-**latency** (posted clicks on `psh target`, zoom 1, 0 misses and 0 errors in every session):
-
-| Monitor | Runs (length) | median | p95 | min | max | median in periods |
-|---|---|---|---|---|---|---|
-| DISPLAY3, 60.000 Hz | 200 | 17.93 | 25.11 | 8.83 | 27.38 | 1.08 |
-| DISPLAY2, 60.000 Hz | 200 | 14.59 | 30.06 | 2.04 | 34.68 | 0.88 |
-| DISPLAY2, 60.000 Hz | 900 (about 75 s) | 18.80 | 30.02 | 2.47 | 34.69 | 1.13 |
-| DISPLAY1, 59.984 Hz, 200%, 270°, HDR | 200 | 11.92 | 19.62 | 2.09 | 21.96 | 0.72 |
-| DISPLAY1, 59.984 Hz, 200%, 270°, HDR | 900 (about 75 s) | 19.30 | 29.34 | 2.17 | 35.58 | 1.16 |
-
-The 900-run sessions cover a whole composition-clock cycle and are the figures to compare against; the 200-run ones each caught part of it. The DISPLAY1 200-run session had 6 hits from merged frames.
-
-The commands, in PowerShell:
+The figures this harness produced on this PC, for the harness itself and for paintSimple, are in [research/measurements.md](../../research/measurements.md). The commands that validated the harness, in PowerShell:
 
 ```powershell
 & $psh monitors --measure
@@ -126,18 +89,19 @@ Start-Sleep 1
 
 ## Measuring paintSimple
 
-paintSimple's drawing window has class `paintSimple.View`; the program accepts `--noactivate`, `--pos X,Y,W,H`, `--zoom N`, `--presenter gdi|flip|auto` and `--tearing`. Its release build is `target\release\paintSimple.exe` under the repository root.
+paintSimple's drawing window has class `paintSimple.View`; its measurement options are listed in [crates/app/src/args.rs](../../crates/app/src/args.rs). `--no-transitions` turns off its open animation, which start-up measurement needs; `--topmost` keeps other windows from covering it during a latency session; `--timing-log <file>` records, among its own start-up marks, every change of the swap chain's present mode (composed, overlay, independent flip). Its release build is `target\release\paintSimple.exe` under the repository root.
 
 ```powershell
 $app = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\target\release\paintSimple.exe"
 
-# start-up to window and to the first frame showing the canvas (white for a new image)
-& $psh startup --exe $app --args "--noactivate --pos 100,100,1000,700 --presenter gdi" --runs 30 --warmup 3 --probe-child paintSimple.View --probe '8,8' --expect FFFFFF
+# start-up to window and to the first frame showing the grey workspace right of the new image
+& $psh startup --exe $app --args "--noactivate --topmost --no-transitions --pos 100,100,1000,700 --presenter gdi" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '750,100' --expect 808080
 
 # click to frame: start paintSimple, measure, close it
-Start-Process $app -ArgumentList '--noactivate --pos 100,100,1000,700 --presenter flip'
-Start-Sleep 1
+$p = Start-Process $app -ArgumentList '--noactivate --topmost --pos 100,100,1000,700 --presenter flip' -PassThru
+Start-Sleep 1.5
 & $psh latency --class paintSimple.View --runs 900
+$p.CloseMainWindow()
 ```
 
-Pick a probe point inside the canvas, past the origin of (4s, 4s), and the colour the canvas shows there. Measure a portrait or 200% monitor by placing the window there with `--pos`. Read the limits first: the first frame needs the open animation off, and latency sessions need to cover a whole composition-clock cycle (`--runs 900` does at the default settle on this PC).
+Pick a probe point and the colour the program draws there that nothing else would: a white canvas point can match a window's blank first frame. Measure a portrait or 200% monitor by placing the window there with `--pos`. Read the limits first: latency sessions need to cover a whole composition-clock cycle (`--runs 900` does at the default settle on this PC).

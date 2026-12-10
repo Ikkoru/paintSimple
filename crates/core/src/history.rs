@@ -53,10 +53,16 @@
 //! every pixel they change is marked dirty.
 //!
 //! History is capped in bytes: [`set_budget`](History::set_budget). Over
-//! the budget, the oldest leaves not on the path from the root to the
-//! current node go first (so whole old branches, redo states included),
-//! then the root, repeatedly, so the oldest undo steps; the current state
-//! always stays.
+//! the budget, the oldest node that can go is removed, again and again. A
+//! node can go when it is a leaf other than the current node (the end of
+//! an abandoned branch or of the redo chain), or when it is the root, is
+//! not the current node and has one child: that child becomes the root,
+//! and the oldest undo step, its edge, goes with the old root. Every node
+//! is younger than its ancestors, so the root goes whenever it can: undo
+//! steps go from the oldest on, which the user is least likely to want
+//! back, while the redo chain just undone and other branches go, oldest
+//! leaf first, only while the root cannot, because it is the current node
+//! or the point they branch off. The current state always stays.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
@@ -1005,11 +1011,12 @@ impl<M> History<M> {
         }
     }
 
-    /// Evicts until within the budget: first the oldest leaves off the path
-    /// from the root to the current node (a parent becomes a candidate
-    /// once its last child goes), then the root, again and again. A node
-    /// in the middle of the path cannot go, since the nodes below it are
-    /// reached through its edge.
+    /// Evicts until within the budget, the oldest node that can go first:
+    /// a leaf other than the current node (a parent becomes one once its
+    /// last child goes), or the root while it is not the current node and
+    /// has one child. A node in the middle of the path from the root to the
+    /// current node cannot go, since the nodes below it are reached through
+    /// its edge.
     fn enforce_budget(&mut self) {
         if self.bytes <= self.budget {
             return;
@@ -1023,15 +1030,17 @@ impl<M> History<M> {
             .map(|(&id, _)| Reverse(id))
             .collect();
         while self.bytes > self.budget {
-            if let Some(Reverse(id)) = leaves.pop() {
+            // Every node is younger than its ancestors, so the root, when
+            // it can go, is the oldest node that can.
+            if self.root != self.current && self.node(self.root).children.len() == 1 {
+                self.drop_root();
+            } else if let Some(Reverse(id)) = leaves.pop() {
                 if let Some(p) = self.remove_leaf(id)
                     && !path.contains(&p)
                     && self.node(p).children.is_empty()
                 {
                     leaves.push(Reverse(p));
                 }
-            } else if self.root != self.current {
-                self.drop_root();
             } else {
                 break;
             }
@@ -1060,7 +1069,7 @@ impl<M> History<M> {
     fn drop_root(&mut self) {
         let old = self.nodes.remove(&self.root).expect("the root exists");
         self.bytes -= old.bytes;
-        let [child] = old.children[..] else { unreachable!("off-path branches go before the root") };
+        let [child] = old.children[..] else { unreachable!("the root goes only while it has one child") };
         let c = self.node_mut(child);
         c.parent = None;
         c.edge = Edge::Root;
@@ -1342,6 +1351,10 @@ mod tests {
         tile_edge: HashMap<NodeId, bool>,
         /// `None` under a budget: jspaint never evicts.
         nav: Option<JsNav>,
+        /// The budget the run started with.
+        budget: Option<usize>,
+        /// `None` without a budget, when nothing is evicted.
+        shape: Option<Shape>,
         jobs: Vec<CompressJob>,
         meta: u32,
         original: Img,
@@ -1349,6 +1362,13 @@ mod tests {
         /// How often each kind of event happened, so a test can show that
         /// the random run reached every path.
         seen: BTreeMap<&'static str, usize>,
+    }
+
+    /// The tree as the last check saw it, to check what the next step
+    /// evicts against.
+    struct Shape {
+        parent: BTreeMap<NodeId, Option<NodeId>>,
+        current: NodeId,
     }
 
     /// What a replay produced: the model image's hash after every step,
@@ -1387,6 +1407,8 @@ mod tests {
                 snaps: HashMap::from([(root, img.clone())]),
                 tile_edge: HashMap::from([(root, false)]),
                 nav: budget.is_none().then(|| JsNav::new(root)),
+                budget,
+                shape: budget.map(|_| Shape { parent: BTreeMap::from([(root, None)]), current: root }),
                 jobs: Vec::new(),
                 meta: 0,
                 original: img.clone(),
@@ -1413,10 +1435,24 @@ mod tests {
                     89..93 => self.toggle_soft(),
                     _ => self.navigate_while_open(),
                 }
+                if let Some(base) = self.budget
+                    && self.rng.percent(5)
+                {
+                    self.change_budget(base);
+                }
                 self.compress();
                 self.check();
             }
             self.finish()
+        }
+
+        /// Sets the cap to between nothing and twice the run's own, so that
+        /// eviction also runs at whatever node the user is on, the root
+        /// included, and not only when a node is added.
+        fn change_budget(&mut self, base: usize) {
+            let b = [0, base / 2, base, base * 2][self.rng.below(4) as usize];
+            self.h.set_budget(b);
+            self.note("budget changed");
         }
 
         fn next_meta(&mut self) -> u32 {
@@ -1435,11 +1471,65 @@ mod tests {
             let sum: usize = self.h.ids().map(|id| self.h.node_bytes(id)).sum();
             assert_eq!(self.h.bytes(), sum, "byte count");
             assert!(self.h.bytes() <= self.h.budget() || self.h.node_count() == 1, "over budget");
+            self.check_eviction();
             self.hashes.push(self.img.hash());
             if let Some(&next) = self.h.redo_path().first()
                 && next != self.h.children(self.h.current())[0]
             {
                 self.note("redo would take a younger child");
+            }
+        }
+
+        /// Checks the nodes evicted since the last check against the rule
+        /// played out naively on the tree as it was: of the leaves other
+        /// than the current node, and the root while it is not the current
+        /// node and has one child, the oldest goes, as many times as nodes
+        /// went. Between two checks at most one node is added, a child of
+        /// the node current at the last check, before the history evicts,
+        /// and the current node does not move after it. A step and a budget
+        /// change can both evict; each choice depends only on the tree as
+        /// it stands, so the two together evict what one would.
+        fn check_eviction(&mut self) {
+            let Some(shape) = &mut self.shape else { return };
+            let mut parent = std::mem::take(&mut shape.parent);
+            let added: Vec<NodeId> = self.h.ids().filter(|id| !parent.contains_key(id)).collect();
+            assert!(added.len() <= 1, "one node added between checks");
+            for id in added {
+                parent.insert(id, Some(shape.current));
+            }
+            let gone: Vec<NodeId> = parent.keys().copied().filter(|&id| !self.h.contains(id)).collect();
+            let current = self.h.current();
+            let mut evicted = Vec::new();
+            let mut events = Vec::new();
+            while evicted.len() < gone.len() {
+                let kids = |n: NodeId| parent.values().filter(|&&p| p == Some(n)).count();
+                let root = parent.iter().find_map(|(&id, p)| p.is_none().then_some(id)).unwrap();
+                let mut can_go: Vec<NodeId> =
+                    parent.keys().copied().filter(|&n| n != current && kids(n) == 0).collect();
+                if root != current && kids(root) == 1 {
+                    can_go.push(root);
+                }
+                let next = *can_go.iter().min().expect("a node that can go");
+                if next == root {
+                    let child = parent.iter().find_map(|(&c, &p)| (p == Some(root)).then_some(c)).unwrap();
+                    parent.insert(child, None);
+                    events.push(if can_go.len() > 1 { "evicted the root before leaves" } else { "evicted the root" });
+                } else {
+                    events.push(if root == current {
+                        "evicted a leaf, the root being current"
+                    } else {
+                        "evicted a leaf, the root branching"
+                    });
+                }
+                parent.remove(&next);
+                evicted.push(next);
+            }
+            evicted.sort();
+            assert_eq!(evicted, gone, "evicted out of order");
+            shape.parent = self.h.ids().map(|id| (id, self.h.parent(id))).collect();
+            shape.current = current;
+            for what in events {
+                self.note(what);
             }
         }
 
@@ -1891,7 +1981,19 @@ mod tests {
             outcomes.push(replay(seed, 300, Compression::Jobs, Some(budget)));
             outcomes.push(replay(seed, 300, Compression::Eager, Some(budget)));
         }
-        assert_seen(&outcomes, &["evicted nodes", "branch points", "undo", "redo"]);
+        assert_seen(
+            &outcomes,
+            &[
+                "evicted nodes",
+                "evicted the root",
+                "evicted the root before leaves",
+                "evicted a leaf, the root being current",
+                "evicted a leaf, the root branching",
+                "branch points",
+                "undo",
+                "redo",
+            ],
+        );
     }
 
     #[test]
@@ -2139,7 +2241,7 @@ mod tests {
     }
 
     #[test]
-    fn eviction_takes_branches_first_then_the_oldest_ancestors() {
+    fn eviction_goes_oldest_first() {
         let mut doc = Document::new(64, 64, WHITE);
         let mut h = History::new(&doc, "New", ());
         let mut rng = Rng(7);
@@ -2147,23 +2249,37 @@ mod tests {
         let a = scribble(&mut h, &mut doc, &mut rng);
         let at_a = Img::of(&doc);
         let b = scribble(&mut h, &mut doc, &mut rng);
-        h.undo(&mut doc);
         let c = scribble(&mut h, &mut doc, &mut rng);
-        let at_c = Img::of(&doc);
+        h.undo(&mut doc);
+        h.undo(&mut doc);
+        // Each `set_budget(bytes - 1)` evicts one node. The first undo step
+        // is older than the redo chain just undone.
         h.set_budget(h.bytes() - 1);
-        assert!(!h.contains(b), "the branch goes first");
-        assert!(h.contains(r) && h.contains(a) && h.contains(c));
+        assert!(!h.contains(r), "the oldest undo step goes first");
+        assert_eq!((h.root(), h.parent(a), h.redo_path()), (a, None, vec![b, c]));
+        assert!(!h.can_undo());
+        same(&doc, &at_a, "eviction leaves the document alone");
+        // Two more branches off the root, with no cap meanwhile; the
+        // current node ends the last.
+        h.set_budget(usize::MAX);
+        let d = scribble(&mut h, &mut doc, &mut rng);
+        h.undo(&mut doc);
+        let e = scribble(&mut h, &mut doc, &mut rng);
+        let at_e = Img::of(&doc);
+        // The root has three children, so leaves go, the oldest first: c,
+        // then its parent b, which is older than d.
         h.set_budget(h.bytes() - 1);
-        assert!(!h.contains(r), "then the oldest ancestor");
-        assert_eq!((h.root(), h.parent(a)), (a, None));
-        same(&doc, &at_c, "eviction leaves the document alone");
-        h.undo(&mut doc).unwrap();
-        same(&doc, &at_a, "undo to the new root");
-        assert!(h.undo(&mut doc).is_none());
-        h.redo(&mut doc).unwrap();
+        assert!(!h.contains(c) && h.contains(b) && h.contains(d));
+        h.set_budget(h.bytes() - 1);
+        assert!(!h.contains(b) && h.contains(d));
+        h.set_budget(h.bytes() - 1);
+        assert!(!h.contains(d) && h.contains(a));
+        // With one child left, the root can go again.
+        h.set_budget(h.bytes() - 1);
+        assert_eq!((h.node_count(), h.root(), h.current()), (1, e, e));
         h.set_budget(0);
-        assert_eq!((h.node_count(), h.root(), h.current()), (1, c, c), "the current state stays");
-        same(&doc, &at_c, "eviction leaves the document alone");
+        assert_eq!((h.node_count(), h.root(), h.current()), (1, e, e), "the current state stays");
+        same(&doc, &at_e, "eviction leaves the document alone");
         let sum: usize = h.ids().map(|id| h.node_bytes(id)).sum();
         assert_eq!(h.bytes(), sum);
     }
@@ -2178,11 +2294,15 @@ mod tests {
         let c = scribble(&mut h, &mut doc, &mut rng);
         h.undo(&mut doc);
         h.undo(&mut doc);
-        assert_eq!((h.current(), h.redo_path()), (a, vec![b, c]));
+        h.undo(&mut doc);
+        // At the root, the current node, only the redo chain can go.
+        assert_eq!((h.current(), h.redo_path()), (h.root(), vec![a, b, c]));
         h.set_budget(h.bytes() - 1);
-        assert_eq!(h.redo_path(), vec![b]);
+        assert_eq!(h.redo_path(), vec![a, b]);
         h.set_budget(h.bytes() - 1);
-        assert!(h.redo_path().is_empty() && !h.can_redo());
+        assert_eq!(h.redo_path(), vec![a]);
+        h.set_budget(h.bytes() - 1);
+        assert!(h.redo_path().is_empty() && !h.can_redo() && h.node_count() == 1);
     }
 
     #[test]
@@ -2210,8 +2330,9 @@ mod tests {
         let job = h.take_compress_job(usize::MAX).unwrap();
         h.undo(&mut doc);
         scribble(&mut h, &mut doc, &mut rng);
-        h.set_budget(h.bytes() - 1);
-        assert!(!h.contains(b));
+        while h.contains(b) {
+            h.set_budget(h.bytes() - 1);
+        }
         h.finish_compress_job(job.run());
         let sum: usize = h.ids().map(|id| h.node_bytes(id)).sum();
         assert_eq!(h.bytes(), sum);

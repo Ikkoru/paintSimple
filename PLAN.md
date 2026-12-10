@@ -22,6 +22,9 @@ A native, Windows-only replacement for Microsoft Paint, for personal use and pos
 | Canvas resize handles | All 8 handles drag. Top or left grows or crops the canvas on that side, shifting the content | | user |
 | Pixel output | Classic Paint's (GDI's) rules win where jspaint differs: 1-pixel outlines (jspaint uses WebGL's line rule), how a Bézier is flattened (jspaint draws 100 straight segments), line end points. The curve's one-bend stage is a cubic with the bend point doubled in both jspaint and ReactOS Paint, so it stays that. GDI is the test oracle | It replaces MS Paint, and GDI can be called in tests to compare against | decided here |
 | Windows integration | Right-click > Edit on images; Open with, optionally default for chosen image types. No `mspaint` Run alias | | user |
+| Name | Working name **paintSimple**: `paintSimple.exe`, settings under `%APPDATA%\paintSimple` | | user |
+| Mouse wheel | Wheel scrolls vertically, Shift+wheel (and the tilt wheel) horizontally, Ctrl+wheel zooms at the pointer | | user |
+| Read formats | As many as feasible: every WIC codec Windows has (Store extensions included), plus Rust decoders for what WIC lacks | Opening is cheap to widen; saving stays with the formats a Paint user expects | user |
 
 ## Architecture
 
@@ -47,9 +50,10 @@ The 16 tools with their options and modifiers; File New/Open/Save/Save As/Exit; 
 ### Added
 
 - **Resize handle follows the visible edge.** When an edge of the image is on screen but its midpoint is not, the edge's middle handle sits at the middle of the edge's visible part: the intersection of the edge with the view, recomputed on scroll, resize and zoom. Fully visible edges look as before.
-- **Zoom to Window button** in the tool box, calling the same function as View > Zoom > Zoom To Window (fit the whole image in the canvas view, floored to a whole percent).
+- **Zoom to Window button** in the tool box, calling the same function as View > Zoom > Zoom To Window (fit the whole image in the canvas view, floored to a whole multiple above 100% and to a whole percent below).
 - **All 8 canvas handles resize** (see Decisions); the view scrolls so the content under the pointer stays put.
-- **Ctrl+Mousewheel zooms** at the pointer; one notch is a 1.5x step, finer for precision touchpads. Plain wheel scrolls, Shift+wheel scrolls sideways.
+- **Ctrl+Mousewheel zooms** at the pointer, one notch per step of a fixed ladder (1/16, 1/8, 1/6, 1/4, 1/3, 1/2, 2/3, 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80); precision touchpads add up their small deltas to whole notches. Plain wheel scrolls vertically, Shift+wheel and the tilt wheel horizontally.
+- **Zoom above 100% is always a whole multiple**, also for Custom Zoom: at 150% every other image pixel would be two screen pixels wide, which distorts pixel art. Below 100% any percent is allowed, as jspaint does.
 - **Transparency editing** (see Decisions).
 
 ### jspaint extras: proposed defaults
@@ -64,7 +68,7 @@ Not on the removal list and not core MS Paint ([jspaint-map.md](research/jspaint
 | Third colour (Ctrl+click a swatch, Ctrl+draw) | Keep |
 | Several tools selected at once (Shift-click in the tool box) | Drop |
 | Ctrl+Select crops; Shift+Fill replaces a colour everywhere | Keep |
-| Arbitrary-angle rotation; stretch above 500%; free zoom percent and zoom below 100% | Keep |
+| Arbitrary-angle rotation; stretch above 500%; zoom below 100% at any percent | Keep (above 100%, whole multiples only: see Added) |
 | +/- resize brushes and selections; Ctrl+, and Ctrl+. rotate | Keep |
 | Fullscreen (F11) | Keep |
 | Vertical Color Box | Drop |
@@ -74,7 +78,7 @@ Not on the removal list and not core MS Paint ([jspaint-map.md](research/jspaint
 | Drag-and-drop open | Keep (files) |
 | Palette formats for Get/Save Colors | RIFF `.pal` (MS Paint's) and GIMP `.gpl` |
 | Windows `.theme` loading; PDF open; palette from indexed images | Drop |
-| Read formats | PNG, BMP, JPEG, GIF, TIFF, ICO and WebP through WIC (WebP needs Microsoft's Store extension, installed here); CUR by a small own reader if WIC refuses it; BMP depths and compressions WIC lacks, if any, by the core's own reader |
+| Read formats | Through WIC: BMP, PNG, JPEG, GIF, TIFF, ICO, JPEG XR, DDS, and whatever Store extensions add (WebP, HEIF/AVIF, camera RAW; WebP, RAW and AV1 are installed here). Through Rust decoders: TGA, PCX, Netpbm (PBM/PGM/PPM/PAM), QOI, OpenEXR, Radiance HDR, JPEG XL, PSD (flattened composite), CUR and ANI (first frame), ICNS, SVG (rasterised); the BMP variants WIC refuses, if any. Each decoder is loaded on first use, so none costs start-up time |
 | Save formats | PNG, BMP 1/4/8/24/32-bit, JPEG, GIF, TIFF, ICO; WebP is read-only (WIC has no WebP encoder) |
 | Recent files | Keep (File menu, native list) |
 | Grid from 400% zoom | Keep (MS Paint's rule) |
@@ -107,7 +111,7 @@ Middle-drag (or Space+drag) panning; Image > Resize with smooth (bilinear/bicubi
 
 ## Toolchain and repository
 
-- Rust stable, `x86_64-pc-windows-msvc`. The project path's comma is harmless to cargo; the one trap is an absolute `/MANIFESTINPUT:` linker argument (LNK1117), so the manifest is embedded through a `.rc` file.
+- Rust stable, `x86_64-pc-windows-msvc`. The manifest is embedded through a `.rc` file, which works from any path (an absolute `/MANIFESTINPUT:` linker argument breaks at a comma in the path, LNK1117).
 - `.cargo/config.toml` pins the MSVC v143 linker (`[env] VCToolsVersion = "14.44.35207"`); unpinned, cargo links with the Build Tools' default v145.
 - Static CRT (`+crt-static`), so the exe is one file without the VC++ redistributable.
 - Few, stable dependencies: `windows`/`windows-sys`, `lz4_flex` (or equivalent), `embed-resource`. No GUI framework.
@@ -129,7 +133,7 @@ Each ends when its "done when" is shown by running it, not by reading code.
 
 ## Later decisions
 
-- **The program's name** (and so the exe and settings folder names). Needed by milestone 1; a working name until then.
+- **The final name**, if paintSimple stays a working name (it sets the exe and settings folder names).
 - **Classic mspaint.exe for the benchmarks**: extracting it from Microsoft's own Windows 10 ISO is the clean source; whether your Windows licence covers that is your call (milestone 7).
 - **Measurement tools to download**, each to approve: PresentMon, the Windows ADK's WPR/WPA, RAMMap (milestone 7; milestone 2 manages with the harness alone).
 - **Hiding Windows 11 Paint's "Edit with Paint"** entry, if the Blocked key works on it (milestone 7).

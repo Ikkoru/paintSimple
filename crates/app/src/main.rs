@@ -1,0 +1,40 @@
+//! paintSimple: a native, Windows 98-style Paint.
+//!
+//! Threads: the UI thread owns every window and never waits on anything
+//! slow; the render thread creates the GPU device (slow: about a tenth of
+//! a second) and presents through a flip-model swap chain once it is
+//! ready. Until then, and when no GPU is available, the UI thread draws
+//! the canvas with GDI.
+#![windows_subsystem = "windows"]
+
+mod args;
+mod chrome;
+mod flip;
+mod gdi;
+mod shared;
+mod timing;
+mod ui;
+
+use std::sync::{Arc, mpsc};
+
+use args::Presenter;
+use paint_core::{Document, View};
+use shared::Shared;
+
+fn main() {
+    timing::mark("main");
+    let args = args::parse();
+    let (w, h) = args.size;
+    let doc = Document::new(w, h, 0xFFFF_FFFF);
+    let mut view = View::new(w as i32, h as i32, 4);
+    view.zoom = View::legal_zoom(args.zoom);
+    let shared = Arc::new(Shared::new(doc, view));
+
+    // Start the GPU device now so its creation overlaps window creation.
+    let (hwnd_tx, hwnd_rx) = mpsc::channel();
+    if args.presenter != Presenter::Gdi {
+        let opts = flip::Options { tearing: args.tearing, interval: args.interval, timed: args.timing_log.is_some() };
+        flip::spawn(shared.clone(), hwnd_rx, opts);
+    }
+    ui::run(shared, args, hwnd_tx);
+}

@@ -1,0 +1,9 @@
+[package]
+name = "paint-core"
+description = "paintSimple's document, view geometry, rasterisers and undo: no Win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

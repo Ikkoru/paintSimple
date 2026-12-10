@@ -1,0 +1,9 @@
+# Link with MSVC v143. The Build Tools 2026 default is v145, which this
+# machine's notes say never to use (it miscompiles libde265); rustc's
+# and the cc crate's MSVC discovery both honour VCToolsVersion.
+[env]
+VCToolsVersion = "14.44.35207"
+
+# Static CRT: one exe that runs without the VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

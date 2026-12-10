@@ -1,9 +1,31 @@
-# paint
+# paintSimple
 
-A native, Windows-only replacement for Microsoft Paint: Windows 98-style, self-drawn UI, Rust on raw Win32 through Microsoft's `windows` crate, no GUI framework.
+A native, Windows-only replacement for Microsoft Paint: Windows 98-style, self-drawn UI, Rust on raw Win32 through Microsoft's `windows` crate, no GUI framework. paintSimple is a working name.
 
 - [PLAN.md](PLAN.md) holds the decisions, architecture, scope and milestones. Read it before any work; a change to a decision goes there, with its reason.
 - [research/](research/) holds the evidence behind the plan, one topic per file; [research/jspaint-map.md](research/jspaint-map.md) maps jspaint's code with `file:line` references.
 - `..\jspaint` is the behaviour spec (MIT, mapped at commit `53be67ab`): read it, never edit it. Ported code keeps jspaint's MIT notice.
 - ReactOS Paint is LGPL: read it for classic Paint's behaviour, never copy or translate its code.
-- Build traps on this PC: `.cargo/config.toml` must pin `VCToolsVersion = "14.44.35207"` (otherwise cargo links with v145); the manifest is embedded through a `.rc` file, since an absolute `/MANIFESTINPUT:` path breaks at the comma in this folder's path.
+
+## Layout
+
+- `crates/core` (`paint-core`): document, view geometry, rasterisers, software rendering. `#![forbid(unsafe_code)]`; everything in it runs under `cargo test`.
+- `crates/app` (`paintsimple`, builds `paintSimple.exe`): the Win32 shell. Every `unsafe` block carries a `// SAFETY:` comment; clippy enforces it.
+- `tools/harness` (`psh`): start-up and click-to-photon measurement. A cargo project of its own, built from its folder; its README has the commands.
+- `research/probes/`: the planning phase's start-up probes, kept as the evidence behind [languages.md](research/languages.md).
+
+## Build and check
+
+```powershell
+cargo build --release
+```
+
+```powershell
+cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace
+```
+
+Build traps on this PC: `.cargo/config.toml` pins `VCToolsVersion = "14.44.35207"` (otherwise cargo links with v145) and the static CRT, and the manifest goes in through `crates/app/app.rc`. `py -3 research/probes/pe_info.py target/release/paintSimple.exe` shows the linker version and imports: expect 14.44 and no `VCRUNTIME140.dll`.
+
+## Running it in tests
+
+The options for tests and measurement are in [crates/app/src/args.rs](crates/app/src/args.rs) (`--presenter`, `--pos`, `--noactivate`, `--exit-after-first-frame`, `--timing-log` and others). Open test windows with `--noactivate` at a `--pos` on a chosen monitor; drive them by posting mouse messages to the `paintSimple.View` window, which leaves the real cursor alone. `SendInput` moves the user's mouse: ask before using it.

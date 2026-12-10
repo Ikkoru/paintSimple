@@ -4,7 +4,7 @@
 //! Ported from the flattener in WPF's MIL (`bezier.cpp`, by way of the
 //! `wpf-gpu-raster` crate's `bezier.rs`), which keeps GDI's algorithm and
 //! documents GDI's own constants beside the ones WPF switched to; the
-//! constants here are GDI's. That code is:
+//! constants here are GDI's (see `THIRD-PARTY-NOTICES.md`). That code is:
 //!
 //! Copyright (c) .NET Foundation and Contributors. Licensed under the MIT
 //! License: Permission is hereby granted, free of charge, to any person

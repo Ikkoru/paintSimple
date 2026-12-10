@@ -65,7 +65,7 @@ In `GM_COMPATIBLE` GDI rounds the points of `Polygon`, `Polyline`, `PolyBezier` 
 | Tool | Call | Pen | Evidence |
 |---|---|---|---|
 | Pencil, Line | `LineTo`, then the end pixel | cosmetic, or solid of the chosen width | ReactOS `drawing.cpp:27-30` |
-| Curve | `PolyBezier`; with three points `[p0, p2, p2, p1]`, with four `[p0, p2, p3, p1]` | solid | ReactOS `mouse.cpp:921-928`. jspaint draws a quadratic at the three-point stage instead (`tools.js:895-902`) |
+| Curve | `PolyBezier`; with three points `[p0, p2, p2, p1]`, with four `[p0, p2, p3, p1]` | solid | ReactOS `mouse.cpp:921-928`. jspaint's three-point stage is the same cubic: its `draw_quadratic_curve` (`tools.js:895-902`) draws a cubic with both control points at the bend point (`image-manipulation.js:1155-1157`) |
 | Rectangle, Ellipse, Rounded Rectangle | `Rectangle`, `Ellipse`, `RoundRect(.., 16, 16)` | inside frame | below |
 | Polygon | `Polygon`, fill mode `ALTERNATE` | solid | below |
 

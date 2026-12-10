@@ -4,13 +4,13 @@ A native, Windows-only replacement for Microsoft Paint: Windows 98-style, self-d
 
 - [PLAN.md](PLAN.md) holds the decisions, architecture, scope and milestones. Read it before any work; a change to a decision goes there, with its reason.
 - [research/](research/) holds the evidence behind the plan, one topic per file; [research/jspaint-map.md](research/jspaint-map.md) maps jspaint's code with `file:line` references.
-- `..\jspaint` is the behaviour spec (MIT, mapped at commit `53be67ab`): read it, never edit it. A source file holding ported code says so at its top and points to [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which carries jspaint's licence.
+- `..\jspaint` is the behaviour spec (MIT, mapped at commit `53be67ab`): read it, never edit it. A source file holding ported code says so at its top and points to [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which carries the licence of every project code is ported from.
 - ReactOS Paint is LGPL: read it for classic Paint's behaviour, never copy or translate its code.
 
 ## Layout
 
 - `crates/core` (`paint-core`): document, view geometry, coverage masks, rasterisers, fills, brushes, undo history, software rendering. `#![forbid(unsafe_code)]`; everything in it runs under `cargo test`.
-- `crates/gdi-oracle`: test-only; draws through GDI into a DIB section and compares paint-core's rasterisers with it, pixel for pixel.
+- `crates/gdi-oracle`: test-only; draws through GDI into a DIB section and compares paint-core's rasterisers with it, pixel for pixel and path vertex for vertex. The million-case runs: `cargo test --release -p gdi-oracle --tests -- --ignored --nocapture`. [research/gdi-raster.md](research/gdi-raster.md) records the GDI rules and Paint's pen choices.
 - `crates/app` (`paintsimple`, builds `paintSimple.exe`): the Win32 shell. Every `unsafe` block carries a `// SAFETY:` comment; clippy enforces it.
 - `tools/harness` (`psh`): start-up and click-to-photon measurement. A cargo project of its own, built from its folder; its README has the commands.
 - `research/probes/`: the planning phase's start-up probes, kept as the evidence behind [languages.md](research/languages.md).

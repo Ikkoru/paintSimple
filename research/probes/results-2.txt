@@ -1,0 +1,72 @@
+### rust-win32/target/release/probe-rust-win32.exe
+rust-win32 dpi=96 c=3
+  first paint done : median    26.4  min    23.4  max    40.8  (n=20)
+  after DwmFlush   : median    38.8  min    30.1  max    55.7  (n=20)
+  wall to exit     : median    51.2  min    42.4  max    83.2  (n=20)
+  first run first paint: 24.6 ms
+### cpp-win32/build-ninja/probe_cpp.exe
+cpp-win32 dpi=96
+  first paint done : median    29.0  min    24.8  max    36.8  (n=20)
+  after DwmFlush   : median    38.4  min    32.4  max    56.6  (n=20)
+  wall to exit     : median    56.0  min    44.3  max    74.3  (n=20)
+  first run first paint: 35.6 ms
+### cs-aot-win32/bin/Release/net10.0/win-x64/publish/ProbeAot.exe
+cs-win32-aot dpi=96
+  first paint done : median    32.5  min    27.4  max    42.0  (n=20)
+  after DwmFlush   : median    49.6  min    33.3  max    61.3  (n=20)
+  wall to exit     : median    65.1  min    46.2  max    99.0  (n=20)
+  first run first paint: 35.6 ms
+### rust-d2d/target/release/probe-rust-d2d.exe
+rust-d2d-flip setup_ms=183.5
+  first paint done : median   207.7  min   196.9  max   250.1  (n=20)
+  after DwmFlush   : median   218.4  min   203.3  max   264.2  (n=20)
+  wall to exit     : median   252.8  min   237.2  max  1031.7  (n=20)
+  first run first paint: 218.9 ms
+### rust-winit-sb/target/release/probe-rust-winit-sb.exe
+rust-winit-softbuffer scale=1
+  first paint done : median    52.1  min    48.1  max    92.1  (n=20)
+  after DwmFlush   : median    68.1  min    52.6  max   102.3  (n=20)
+  wall to exit     : median    83.4  min    64.7  max   131.1  (n=20)
+  first run first paint: 49.4 ms
+### rust-egui-glow/target/release/probe-rust-egui-glow.exe
+probe-rust-egui-glow ppp=1
+  first paint done : median   206.1  min   200.1  max   316.9  (n=20)
+  after DwmFlush   : median   219.7  min   209.1  max   329.1  (n=20)
+  wall to exit     : median   325.7  min   308.9  max   435.1  (n=20)
+  first run first paint: 316.9 ms
+### rust-egui-wgpu/target/release/probe-rust-egui-wgpu.exe
+probe-rust-egui-wgpu ppp=1
+  first paint done : median   475.7  min   456.8  max   536.6  (n=20)
+  after DwmFlush   : median   488.9  min   468.5  max   555.6  (n=20)
+  wall to exit     : median   650.2  min   631.8  max   732.1  (n=20)
+  first run first paint: 526.2 ms
+### rust-iced/target/release/probe-rust-iced.exe
+rust-iced 
+  first paint done : median   639.4  min   612.9  max   693.4  (n=20)
+  after DwmFlush   : median   652.2  min   623.9  max   704.3  (n=20)
+  wall to exit     : median   795.2  min   721.4  max  1115.6  (n=20)
+  first run first paint: 644.2 ms
+### rust-slint/target/release/probe-rust-slint.exe
+rust-slint api=GraphicsAPI::NativeOpenGL
+  first paint done : median   257.1  min   244.0  max   760.4  (n=20)
+  after DwmFlush   : median   270.4  min   250.7  max   766.7  (n=20)
+  wall to exit     : median   372.5  min   344.3  max   988.0  (n=20)
+  first run first paint: 760.4 ms
+### cs-winforms/out-jit/ProbeWinForms.exe
+cs-winforms-jit dpi=96
+  first paint done : median   119.2  min   111.1  max   140.4  (n=20)
+  after DwmFlush   : median   135.6  min   116.7  max   149.8  (n=20)
+  wall to exit     : median   167.0  min   150.9  max   188.4  (n=20)
+  first run first paint: 123.1 ms
+### cs-winforms/out-r2r/ProbeWinForms.exe
+cs-winforms-jit dpi=96
+  first paint done : median   116.2  min   109.8  max   127.3  (n=20)
+  after DwmFlush   : median   133.0  min   117.0  max   136.6  (n=20)
+  wall to exit     : median   167.2  min   148.8  max   179.1  (n=20)
+  first run first paint: 121.1 ms
+### cs-winforms-aot/out-aot/ProbeWinFormsAot.exe
+cs-winforms-aot dpi=96
+  first paint done : median    54.7  min    50.2  max    87.9  (n=20)
+  after DwmFlush   : median    63.7  min    55.2  max    95.5  (n=20)
+  wall to exit     : median    86.9  min    77.7  max   139.2  (n=20)
+  first run first paint: 87.9 ms

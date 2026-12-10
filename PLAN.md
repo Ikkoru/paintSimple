@@ -1,0 +1,135 @@
+# Plan: a native classic Paint for Windows
+
+Status: planning done, implementation not started. The evidence behind each decision is in [research/](research/): [foundations.md](research/foundations.md) (what to start from), [jspaint-map.md](research/jspaint-map.md) (jspaint's code and features, with `file:line` references), [languages.md](research/languages.md) (language and GUI stack, start-up measured on this PC) and [performance.md](research/performance.md) (input, drawing, presentation, measurement).
+
+## Goal
+
+A native, Windows-only replacement for Microsoft Paint, for personal use and possibly published on GitHub later: a minimal Windows 95/98-style interface with MS Paint's tools and behaviour, at or above MS Paint's speed and responsiveness, plus improvements. jspaint (MIT, cloned at `..\jspaint`) is the behaviour spec and the source of the algorithms ported.
+
+## Decisions
+
+| Topic | Decision | Why | Source |
+| --- | --- | --- | --- |
+| Platforms | Windows only (Windows 11 x64) | Win32 gives full control of input and presentation | user |
+| Basis | A new program. jspaint's MIT code is ported as the behaviour spec; ReactOS Paint (LGPL) is read as a reference for classic Paint's Win32 behaviour, never copied or translated | ReactOS Paint is the only native classic-Paint codebase, but its licence would bind the project to LGPL/GPL, and its DPI handling, renderer, undo and UI would be rewritten anyway | user, from foundations.md |
+| Licence | MIT, with jspaint's notice kept for the ported code | | user |
+| Language | Rust (stable, MSVC target) with Microsoft's `windows` crate; no GUI framework | 26 ms to first frame measured here (Windows 11 Paint shows its window at about 426 ms); the program owns its message loop and presentation, which every Rust GUI framework takes away; strongest compiler checks for AI-written code | user, from languages.md |
+| Window frame | Windows 98-style title bar drawn by the program, in the theme's colours, with Windows 11 snap layouts on the maximise button | | user |
+| Art | jspaint's bitmaps (Microsoft-derived tool icons, cursors, option sprites, history icons) while the project is personal; replaced before any publication (see Assets) | | user |
+| Transparency | In the first version: documents with alpha are opened, edited and saved with alpha intact (jspaint's transparent-document mode) | MS Paint flattens PNG alpha | user |
+| 100% zoom | One image pixel is one physical screen pixel at every DPI. On the 200% monitor an image looks half the size it does on the 100% monitors | | user |
+| UI scale | Integer factor `max(1, round(dpi / 96))`, recomputed when the window crosses monitors; pixel-art UI drawn at that factor, text at the exact DPI | Integer factors keep the Win98 pixel art crisp | decided here |
+| Canvas resize handles | All 8 handles drag. Top or left grows or crops the canvas on that side, shifting the content | | user |
+| Pixel output | Classic Paint's (GDI's) rules win where jspaint differs: 1-pixel outlines (jspaint uses WebGL's line rule), how a Bézier is flattened (jspaint draws 100 straight segments), line end points. The curve's one-bend stage is a cubic with the bend point doubled in both jspaint and ReactOS Paint, so it stays that. GDI is the test oracle | It replaces MS Paint, and GDI can be called in tests to compare against | decided here |
+| Windows integration | Right-click > Edit on images; Open with, optionally default for chosen image types. No `mspaint` Run alias | | user |
+
+## Architecture
+
+Detailed reasoning: [performance.md](research/performance.md) (pipeline) and [languages.md](research/languages.md) (stack).
+
+- **Threads.** The UI thread owns the window procedure and never blocks: it drains `WM_MOUSEMOVE` as it arrives and does only tiny work per message (one line segment into the document, a dirty-tile mark). A render thread presents. Workers run anything that can take longer than a frame: fill on large regions, stretch, rotate, codecs, undo compression.
+- **Input.** Plain `WM_MOUSEMOVE` with `SetCapture`, coordinates through `GET_X_LPARAM`; no raw input (it floods with high-polling-rate mice), no `GetMouseMovePointsEx` (unreliable across mixed-DPI monitors). `WM_CAPTURECHANGED` cancels the stroke. Pen through `WM_POINTER` history.
+- **Document.** One contiguous 32-bit BGRA buffer, with a 64x64 tile grid over it for dirty tracking, undo and GPU upload. Opaque documents keep alpha at 255.
+- **Presentation.** A D3D11 flip-model swap chain on a child window covering only the canvas view (frame-latency waitable object, maximum latency 1), drawing the visible image region with nearest-neighbour sampling (box-filtered below 100%), the pixel grid and all overlays in one shader. A GDI presenter behind the same interface draws the first frame while the D3D11 device is created on a worker (165 ms on this PC) and is the fallback without a GPU. Present only when something changed.
+- **Overlays never touch the document.** Shape previews are rasterised by the same code that commits them, into a bounding-box buffer; a floating selection is its own buffer plus mask, moved by an offset; marching ants and handles are drawn in screen space.
+- **Undo.** Copy-on-first-write of touched tiles, stored at commit as XOR deltas compressed with LZ4 on a worker; the same delta undoes and redoes, so jspaint's history tree needs nothing extra. Invertible operations (invert, flips, 90-degree rotations) store no pixels. History is capped in bytes (default a quarter of RAM), not steps.
+- **UI.** Everything self-drawn, Win98-style: title bar (`WM_NCCALCSIZE`/`WM_NCHITTEST`, `HTMAXBUTTON` for snap layouts), menu bar and popup menus with keyboard access, tool box, options area, colour box, status bar, scroll bars, dialogs. A small widget layer, themed from the Windows system-colour names jspaint's schemes use ([jspaint-map.md](research/jspaint-map.md) section 5).
+- **Services.** Codecs through WIC, plus own writers for ICO/CUR and a quantiser for indexed saves; text tool through GDI into a DIB (aliased, or grayscale antialiased, never ClearType); clipboard writes "PNG" + `CF_DIBV5` and reads them in that order; `IFileOpenDialog`/`IFileSaveDialog`; drag-and-drop of files.
+- **Crates.** A core crate (document, tools, rasterisers, undo, codecs' pixel logic) with `#![forbid(unsafe_code)]`, testable without a window; a Win32 shell crate where all `unsafe` FFI lives, each block justified (`clippy::undocumented_unsafe_blocks`); a measurement-harness crate.
+- **Start-up budget.** Under 100 ms to a usable window: user32, gdi32 and comctl32 only before the first paint; WIC, D3D11, DirectWrite, the font list, dialogs and OLE loaded on first use; a file named on the command line decoded on a worker in parallel with window creation.
+
+## Scope
+
+### Core: MS Paint 98 behaviour, ported from jspaint
+
+The 16 tools with their options and modifiers; File New/Open/Save/Save As/Exit; Edit Undo/Repeat/Cut/Copy/Paste/Clear Selection/Select All/Copy To/Paste From; View Tool Box/Color Box/Status Bar/Text Toolbar, Zoom (Normal, Large, Zoom To Window, Custom, Show Grid, Show Thumbnail), View Bitmap; Image Flip/Rotate, Stretch/Skew, Invert Colors, Attributes, Clear Image, Draw Opaque; Colors Edit/Get/Save. Full list with jspaint's implementation: [jspaint-map.md](research/jspaint-map.md) section 2.
+
+### Added
+
+- **Resize handle follows the visible edge.** When an edge of the image is on screen but its midpoint is not, the edge's middle handle sits at the middle of the edge's visible part: the intersection of the edge with the view, recomputed on scroll, resize and zoom. Fully visible edges look as before.
+- **Zoom to Window button** in the tool box, calling the same function as View > Zoom > Zoom To Window (fit the whole image in the canvas view, floored to a whole percent).
+- **All 8 canvas handles resize** (see Decisions); the view scrolls so the content under the pointer stays put.
+- **Ctrl+Mousewheel zooms** at the pointer; one notch is a 1.5x step, finer for precision touchpads. Plain wheel scrolls, Shift+wheel scrolls sideways.
+- **Transparency editing** (see Decisions).
+
+### jspaint extras: proposed defaults
+
+Not on the removal list and not core MS Paint ([jspaint-map.md](research/jspaint-map.md) section 3.2). These are defaults chosen here; any can be flipped.
+
+| Feature | Default |
+| --- | --- |
+| History window and non-linear undo (branches kept) | Keep: the undo design supports it at no extra cost |
+| Local autosave | Keep as crash recovery: unsaved work written in the background to `%LOCALAPPDATA%`, offered at the next start; no Manage Storage |
+| Black-and-white mode with jspaint's threshold and dither dialog | Keep |
+| Third colour (Ctrl+click a swatch, Ctrl+draw) | Keep |
+| Several tools selected at once (Shift-click in the tool box) | Drop |
+| Ctrl+Select crops; Shift+Fill replaces a colour everywhere | Keep |
+| Arbitrary-angle rotation; stretch above 500%; free zoom percent and zoom below 100% | Keep |
+| +/- resize brushes and selections; Ctrl+, and Ctrl+. rotate | Keep |
+| Fullscreen (F11) | Keep |
+| Vertical Color Box | Drop |
+| Vertical text | Stretch goal |
+| Head Tracker; Project News, update check, menu badges; pride-month title; Konami easter egg | Drop |
+| About box | Keep a minimal one under Extras: version, licence, credits (jspaint) |
+| Drag-and-drop open | Keep (files) |
+| Palette formats for Get/Save Colors | RIFF `.pal` (MS Paint's) and GIMP `.gpl` |
+| Windows `.theme` loading; PDF open; palette from indexed images | Drop |
+| Read formats | PNG, BMP, JPEG, GIF, TIFF, ICO and WebP through WIC (WebP needs Microsoft's Store extension, installed here); CUR by a small own reader if WIC refuses it; BMP depths and compressions WIC lacks, if any, by the core's own reader |
+| Save formats | PNG, BMP 1/4/8/24/32-bit, JPEG, GIF, TIFF, ICO; WebP is read-only (WIC has no WebP encoder) |
+| Recent files | Keep (File menu, native list) |
+| Grid from 400% zoom | Keep (MS Paint's rule) |
+| Text antialiasing | A toggle in the Fonts toolbar; default aliased, as in classic Paint |
+
+### Removed
+
+Touch features; Load from URL; File > Upload to Imgur; printing; Set as wallpaper; links that open a web image in the app; multi-user collaboration; Extras > Draw Randomly; every theme except Classic Light, Classic Dark and Occult; Extras > Enlarge UI; Extras > Dwell Clicker; Extras > Speech Recognition; Extras > Quick Undo Button; animated GIF from document history; spellcheck; Help; links; every language except English. Also everything browser- or Electron-specific ([jspaint-map.md](research/jspaint-map.md) section 1.7). The code each item touches: [jspaint-map.md](research/jspaint-map.md) section 3.1.
+
+### Stretch goals
+
+Middle-drag (or Space+drag) panning; Image > Resize with smooth (bilinear/bicubic) resampling beside the pixel-exact Stretch; layers; vertical text; more palette formats; images dragged in from browsers; the colour under the pointer in the status bar.
+
+## Pixel output and behaviour reference
+
+- **Order of authority**: this plan's additions and removals, then classic Paint (GDI's rasterisation rules), then jspaint.
+- **GDI as oracle**: each rasteriser (line, rectangle, ellipse, rounded rectangle, polygon, curve, thick outlines) has a differential test against GDI drawing into a DIB section over many random inputs. The rasterisers themselves are native Rust: GDI clears alpha and costs a call per primitive.
+- **jspaint as spec** for everything GDI doesn't define: tool options, modifiers, selection behaviour, brush shapes and stamping, airbrush density, dialogs, menus ([jspaint-map.md](research/jspaint-map.md) sections 2 and 7.2).
+- **Behaviour checklist**: jspaint-map section 2 plus the 16 scenarios of js216/mspaint ([foundations.md](research/foundations.md)), turned into replay tests that drive the app with `SendInput` and compare pixels.
+
+## Assets
+
+- jspaint's Microsoft-derived bitmaps are used while the project is personal ([jspaint-map.md](research/jspaint-map.md) section 6 lists each file and its origin). They live in one folder of their own, listed in an asset manifest that records each file's origin, so the publishing check can name every one still in use.
+- Before anything is published: tool icons rasterised from jspaint's MIT SVGs and hand-corrected, new cursors, option sprites and history icons; Classic Dark credited to its CC BY-SA 3.0 scheme (tpenguinltg) or recoloured; Occult's scheme checked or recoloured; long status-bar descriptions reworded. Message-box icons and sounds come from Windows at run time from the start.
+
+## Windows integration
+
+- Windows 11 Paint (`Microsoft.Paint` 11.2609) is installed; `mspaint.exe` is only its app execution alias. The image "Edit" entry is Paint's packaged COM verb `EditInPaint` (CLSID `2430F218-B743-4FD6-97BF-5C76541B4AE9`); there is no static `shell\edit` key under `HKCR\SystemFileAssociations\image`. PNG's default handler is IrfanView.
+- The app installs and uninstalls its own per-user keys from a menu item: an `edit` verb under `HKCU\Software\Classes\SystemFileAssociations\image\shell`, and an `Applications\<exe>` entry with `SupportedTypes` plus `OpenWithProgids` for Open with. Hiding Paint's own "Edit with Paint" by listing its CLSID under `HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked` is untested for a packaged verb; tried in the integration milestone.
+
+## Toolchain and repository
+
+- Rust stable, `x86_64-pc-windows-msvc`. The project path's comma is harmless to cargo; the one trap is an absolute `/MANIFESTINPUT:` linker argument (LNK1117), so the manifest is embedded through a `.rc` file.
+- `.cargo/config.toml` pins the MSVC v143 linker (`[env] VCToolsVersion = "14.44.35207"`); unpinned, cargo links with the Build Tools' default v145.
+- Static CRT (`+crt-static`), so the exe is one file without the VC++ redistributable.
+- Few, stable dependencies: `windows`/`windows-sys`, `lz4_flex` (or equivalent), `embed-resource`. No GUI framework.
+- Checks: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (includes the GDI differential tests).
+- The start-up probes and timing scripts are kept in [research/probes/](research/probes/).
+
+## Milestones
+
+Each ends when its "done when" is shown by running it, not by reading code.
+
+1. **Repository and skeleton.** Cargo workspace (core, shell, harness), pins, manifest, lints, project `CLAUDE.md`. Done when a blank per-monitor-v2 window builds in release here and the checks pass.
+2. **Prototype the risky parts.** Own window procedure with integer UI scale crossing the 100% and 200% monitors; GDI first frame with the D3D11 device on a worker; the flip-model canvas child window; pencil strokes into a BGRA document; zoom (Ctrl+wheel) and scrolling; the measurement harness (start-up through `CreateProcess` and window events; click-to-photon through `SendInput` and Desktop Duplication). Settles [performance.md](research/performance.md) section 9: device-creation timing, whether the child swap chain gets an overlay plane on the RTX 3080 (landscape and the rotated portrait monitor), GDI against flip-model latency. Done when a usable window appears in under 100 ms and the default presenter is chosen from measurements.
+3. **Document core.** Rasterisers with their GDI differential tests, flood fill (span fill, exact colour, 4-connected), brushes, undo deltas and the history tree, transparency semantics. Done when the tests pass, including a random-replay test that undoes everything back to the original bytes and redoes to the final ones.
+4. **Tools.** All 16 tools and their options; selections (rectangle and free-form, opaque and transparent, move, stretch, smear, stamp, arrow-key nudge, Ctrl+Select crop); text tool; magnifier; colour box and Pick Color; the 8 canvas handles with the visible-edge midpoint; the Zoom to Window button. Done when the behaviour checklist passes.
+5. **Win98 chrome and themes.** Title bar with snap layouts, menus with keyboard access, tool box, options area, colour box, status bar, scroll bars, the dialog framework; Classic Light, Classic Dark, Occult. Done when every menu item works by mouse and keyboard in all three themes at 100% and 200%.
+6. **Files and dialogs.** WIC open/save, BMP depths with quantiser, ICO/CUR, clipboard, Copy To/Paste From, Get/Save Colors, drag-and-drop, recent files, settings, crash recovery; Attributes, Stretch/Skew, Flip/Rotate, Edit Colors, Custom Zoom, History windows. Done when round-trip tests pass for every format and the dialogs match jspaint's options.
+7. **Integration and measurement.** Edit verb and Open with (install and uninstall); the full comparison with Windows 11 Paint, jspaint and, if obtained, classic Paint ([performance.md](research/performance.md) section 8); fixes for whatever the numbers show. Done when the comparison table is filled in and the app is at or below MS Paint on every row.
+8. **Before publishing** (only if publishing): replace the Microsoft-derived art, check every file's licence, write the README.
+
+## Later decisions
+
+- **The program's name** (and so the exe and settings folder names). Needed by milestone 1; a working name until then.
+- **Classic mspaint.exe for the benchmarks**: extracting it from Microsoft's own Windows 10 ISO is the clean source; whether your Windows licence covers that is your call (milestone 7).
+- **Measurement tools to download**, each to approve: PresentMon, the Windows ADK's WPR/WPA, RAMMap (milestone 7; milestone 2 manages with the harness alone).
+- **Hiding Windows 11 Paint's "Edit with Paint"** entry, if the Blocked key works on it (milestone 7).

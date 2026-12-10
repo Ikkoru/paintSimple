@@ -292,13 +292,16 @@ Fill (10000x10000 white, maze and noise images), stretch to 50% and 200%, rotate
 
 ## 9. Open questions and gaps
 
-To settle with a small prototype before committing the design:
+The prototype settled four questions; the figures are in [measurements.md](measurements.md).
 
-- D3D11 device and swap-chain creation time on this PC, and whether a device created on a worker thread is ready before the first paint.
-- Whether a child-window flip-model swap chain gets `Hardware Composed: Independent Flip` on the RTX 3080, on the landscape monitor and on the rotated portrait one, and whether Desktop Duplication prevents it.
-- Composed-mode latency of the flip-model presenter against the GDI presenter in the same build (expected equal; Chad Austin's Terminal data says check).
-- Whether `Present(0)` without tearing lowers composed-mode latency compared with `Present(1)` and the waitable object.
+- **Device creation.** `D3D11CreateDevice` on a worker started with the process returned 164-212 ms after process creation in every logged run, and the swap chain took 2.7-4.7 ms more. The first GDI paint comes at about 35 ms, so the device is never ready for it: the GDI first frame is needed.
+- **Independent flip for a child-window swap chain.** Yes, on the 100% landscape monitor and on the rotated 200% portrait one, as DXGI's `GetFrameStatisticsMedia` reports it (an overlay plane was also reported). Desktop Duplication forces composition while it runs.
+- **Composed latency, flip-model against GDI.** Not equal: composed, the flip-model presenter shows a click 5.8-6.7 ms sooner at the median and 8.1-8.6 ms sooner at p95.
+- **`Present(0)` against `Present(1)`, composed.** `Present(0)` is 1.3 ms faster at the median and 3.8 ms at p95, and costs nothing while idle, since frames are drawn only on change.
+
+Still open:
+
+- The latency of the swap chain in independent flip, which Desktop Duplication cannot see; PresentMon could, if it works on build 26300 (issue #748).
 - The classic Paint behaviours listed in test (5) of section 8.2.
-- PresentMon on build 26300 (issue #748).
 
 Not found (the shared web-search budget ran out before these could be pursued further): measured `WM_MOUSEMOVE` losses at 1, 4 and 8 kHz; mouse-to-`WM_MOUSEMOVE` latency; any measured GDI `BitBlt`/`StretchDIBits` throughput; the present model inside Direct2D's `HwndRenderTarget`; how DWM in Windows 11 handles per-monitor refresh rates; the UI stack of Windows 11 Paint; timings of classic Paint's fill, zoom and startup; a current `D3D11CreateDevice` cost; a launch-to-first-paint figure for a Win32 hello-world.

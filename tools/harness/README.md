@@ -104,4 +104,6 @@ Start-Sleep 1.5
 $p.CloseMainWindow()
 ```
 
+`latency-matrix.ps1` in this folder runs the full comparison: every presenter configuration and the `psh.Target` reference, 900 runs each, on the 100% and the 200% monitor, with each session's present-mode changes from the timing log; its header gives the parameters.
+
 Pick a probe point and the colour the program draws there that nothing else would: a white canvas point can match a window's blank first frame. Measure a portrait or 200% monitor by placing the window there with `--pos`. Read the limits first: latency sessions need to cover a whole composition-clock cycle (`--runs 900` does at the default settle on this PC).

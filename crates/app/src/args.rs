@@ -21,8 +21,11 @@ pub struct Args {
     /// system allows tearing.
     pub tearing: bool,
     /// Flip presenter without tearing: the sync interval passed to
-    /// `Present`. 1 waits for vblank; 0 hands DWM the newest frame at
-    /// once, replacing one still queued.
+    /// `Present`. 0 (the default) hands DWM the newest frame at once,
+    /// replacing one still queued, which shortened click-to-frame in
+    /// research/measurements.md; 1 waits for vblank. Frames are drawn only
+    /// on change and paced by the frame-latency waitable object, so 0
+    /// never spins.
     pub interval: u32,
     /// Outer window rectangle in physical pixels: x, y, width, height.
     pub pos: Option<(i32, i32, i32, i32)>,
@@ -41,7 +44,7 @@ pub fn parse() -> Args {
     let mut a = Args {
         presenter: Presenter::Auto,
         tearing: false,
-        interval: 1,
+        interval: 0,
         pos: None,
         noactivate: false,
         no_transitions: false,
@@ -63,7 +66,7 @@ pub fn parse() -> Args {
                 }
             }
             "--tearing" => a.tearing = true,
-            "--interval" => a.interval = it.next().and_then(|s| s.parse().ok()).unwrap_or(1).min(1),
+            "--interval" => a.interval = it.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(1),
             "--noactivate" => a.noactivate = true,
             "--no-transitions" => a.no_transitions = true,
             "--topmost" => a.topmost = true,

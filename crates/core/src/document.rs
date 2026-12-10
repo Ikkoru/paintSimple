@@ -146,6 +146,36 @@ impl Document {
         self.mark_rect(r);
     }
 
+    /// Row `y` of the image; `y` must be inside it.
+    pub fn row(&self, y: u32) -> &[u32] {
+        let w = self.width as usize;
+        &self.pixels[y as usize * w..(y as usize + 1) * w]
+    }
+
+    /// Sets pixels `x0..x1` of row `y` to `color`, clipped to the image.
+    pub fn hline(&mut self, y: i32, x0: i32, x1: i32, color: u32) {
+        if let Some((_, px)) = self.span_mut(y, x0, x1) {
+            px.fill(color);
+        }
+    }
+
+    /// Pixels `x0..x1` of row `y` clipped to the image, for
+    /// read-modify-write, with the x of the first one; `None` when nothing
+    /// of the run is inside. The run counts as changed.
+    pub fn span_mut(&mut self, y: i32, x0: i32, x1: i32) -> Option<(i32, &mut [u32])> {
+        if y < 0 || y as u32 >= self.height {
+            return None;
+        }
+        let a = x0.max(0);
+        let b = x1.min(self.width as i32);
+        if a >= b {
+            return None;
+        }
+        self.mark_rect(Rect::new(a, y, b - a, 1));
+        let row = y as usize * self.width as usize;
+        Some((a, &mut self.pixels[row + a as usize..row + b as usize]))
+    }
+
     pub fn mark_rect(&mut self, r: Rect) {
         let r = r.intersect(&self.bounds());
         if r.is_empty() {
@@ -235,5 +265,21 @@ mod tests {
         assert_eq!(d.get(99, 99), Some(7));
         assert_eq!(d.get(89, 99), Some(0));
         assert_eq!(d.take_dirty(), vec![Rect::new(64, 64, 36, 36)]);
+    }
+
+    #[test]
+    fn spans_clip_and_mark() {
+        let mut d = Document::new(100, 10, 0);
+        d.take_dirty();
+        d.hline(3, -5, 70, 9);
+        assert_eq!(&d.row(3)[..3], &[9, 9, 9]);
+        assert_eq!(d.row(3)[69], 9);
+        assert_eq!(d.row(3)[70], 0);
+        assert_eq!(d.take_dirty(), vec![Rect::new(0, 0, 100, 10)]);
+        assert!(d.span_mut(10, 0, 5).is_none());
+        assert!(d.span_mut(0, 100, 200).is_none());
+        let (x, px) = d.span_mut(0, 98, 200).unwrap();
+        assert_eq!((x, px.len()), (98, 2));
+        assert_eq!(d.take_dirty(), vec![Rect::new(64, 0, 36, 10)]);
     }
 }

@@ -1,32 +1,24 @@
-//! Rasterisers. Each calls `plot` for every pixel it covers and knows
-//! nothing about colours or the document.
+//! Rasterisers that cover the same pixels as GDI. Each reports pixels to a
+//! [`Sink`](crate::Sink) (or a per-pixel callback) and knows nothing about
+//! colours or the document. `research/gdi-raster.md` records the GDI rules
+//! they follow and the evidence for each.
 
-/// Bresenham line from `(x0, y0)` to `(x1, y1)`, both ends included, as
-/// jspaint's pencil draws (`bresenham_line`). Classic Paint draws through
-/// GDI, whose cosmetic-line rule differs from this on some half-way
-/// pixels; matching it exactly belongs to the rasteriser tests against GDI.
+pub mod bezier;
+pub mod line;
+pub mod polygon;
+pub mod shapes;
+pub mod wide;
+
+/// A coordinate in 28.4 fixed point (sixteenths of a pixel), the
+/// precision GDI keeps device coordinates in.
+pub type Fix = i32;
+
+/// The line from `(x0, y0)` to `(x1, y1)` with both ends, one pixel wide,
+/// pixel by pixel from the start: GDI's `LineTo` (which leaves out the
+/// end) followed by the end pixel, as Paint's pencil and Line tool draw.
 pub fn line(x0: i32, y0: i32, x1: i32, y1: i32, mut plot: impl FnMut(i32, i32)) {
-    let dx = (x1 - x0).abs();
-    let dy = -(y1 - y0).abs();
-    let sx = if x0 < x1 { 1 } else { -1 };
-    let sy = if y0 < y1 { 1 } else { -1 };
-    let mut err = dx + dy;
-    let (mut x, mut y) = (x0, y0);
-    loop {
-        plot(x, y);
-        if x == x1 && y == y1 {
-            break;
-        }
-        let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
-            x += sx;
-        }
-        if e2 <= dx {
-            err += dx;
-            y += sy;
-        }
-    }
+    let mut sink = |y: i32, a: i32, b: i32| (a..b).for_each(|x| plot(x, y));
+    line::line_spans(x0, y0, x1, y1, &mut sink);
 }
 
 #[cfg(test)]
@@ -46,7 +38,7 @@ mod tests {
 
     #[test]
     fn includes_both_ends_and_is_8_connected() {
-        for &(x0, y0, x1, y1) in &[(0, 0, 10, 3), (5, 5, -7, 2), (0, 0, 0, -9), (2, 1, 9, 9)] {
+        for &(x0, y0, x1, y1) in &[(0, 0, 10, 3), (5, 5, -7, 2), (0, 0, 0, -9), (2, 1, 9, 9), (4, 0, -4, 8)] {
             let p = pts(x0, y0, x1, y1);
             assert_eq!(p.first(), Some(&(x0, y0)));
             assert_eq!(p.last(), Some(&(x1, y1)));
@@ -56,5 +48,16 @@ mod tests {
                 assert!((w[0].0 - w[1].0).abs() <= 1 && (w[0].1 - w[1].1).abs() <= 1);
             }
         }
+    }
+
+    #[test]
+    fn halfway_points_go_to_the_upper_or_left_pixel() {
+        // Where the line crosses a pixel column exactly between two
+        // centres GDI lights the upper pixel, in either direction (a
+        // Bresenham walk from the left lights the lower one).
+        assert_eq!(pts(0, 0, 2, 1), vec![(0, 0), (1, 0), (2, 1)]);
+        assert_eq!(pts(2, 1, 0, 0), vec![(2, 1), (1, 0), (0, 0)]);
+        // A taller line: the left pixel.
+        assert_eq!(pts(0, 0, 1, 2), vec![(0, 0), (0, 1), (1, 2)]);
     }
 }

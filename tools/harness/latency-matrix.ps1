@@ -36,7 +36,7 @@ foreach ($m in $Monitor) {
     $log = Join-Path $dir "lat-$m-$name.timing"
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     if ($configs[$name]) {
-      $p = Start-Process -FilePath $app -ArgumentList "--noactivate --topmost --no-transitions --pos $pos $($configs[$name]) --timing-log `"$log`"" -PassThru
+      $p = Start-Process -FilePath $app -ArgumentList "--noactivate --topmost --pos $pos $($configs[$name]) --timing-log `"$log`"" -PassThru
       $class = 'paintSimple.View'
     } else {
       $p = Start-Process -FilePath $psh -ArgumentList "target --pos $pos --seconds 600 --no-transitions" -PassThru -WindowStyle Hidden

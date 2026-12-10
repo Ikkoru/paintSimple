@@ -30,11 +30,13 @@ pub struct Args {
     /// Outer window rectangle in physical pixels: x, y, width, height.
     pub pos: Option<(i32, i32, i32, i32)>,
     pub noactivate: bool,
-    /// Show the window without DWM's open animation, which hides a new
-    /// window's first frames (start-up measurement needs them).
-    pub no_transitions: bool,
+    /// Keep DWM's window transitions, which are off by default: the open
+    /// animation shows a new window's content in its own colours only once
+    /// it ends. For comparisons with programs that keep them.
+    pub transitions: bool,
     pub topmost: bool,
-    pub zoom: f64,
+    /// Starting zoom in percent.
+    pub zoom_pct: u32,
     pub size: (u32, u32),
     pub exit_after_first_frame: bool,
     pub timing_log: Option<PathBuf>,
@@ -47,9 +49,9 @@ pub fn parse() -> Args {
         interval: 0,
         pos: None,
         noactivate: false,
-        no_transitions: false,
+        transitions: false,
         topmost: false,
-        zoom: 1.0,
+        zoom_pct: 100,
         // jspaint's default canvas size.
         size: (683, 384),
         exit_after_first_frame: false,
@@ -68,7 +70,7 @@ pub fn parse() -> Args {
             "--tearing" => a.tearing = true,
             "--interval" => a.interval = it.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(1),
             "--noactivate" => a.noactivate = true,
-            "--no-transitions" => a.no_transitions = true,
+            "--transitions" => a.transitions = true,
             "--topmost" => a.topmost = true,
             "--exit-after-first-frame" => a.exit_after_first_frame = true,
             "--pos" => {
@@ -78,7 +80,7 @@ pub fn parse() -> Args {
                     a.pos = Some((x, y, w, h));
                 }
             }
-            "--zoom" => a.zoom = it.next().and_then(|s| s.parse().ok()).unwrap_or(1.0),
+            "--zoom" => a.zoom_pct = it.next().and_then(|s| s.parse().ok()).unwrap_or(100),
             "--size" => {
                 let s = it.next().unwrap_or_default();
                 if let Some((w, h)) = s.split_once(['x', 'X'])

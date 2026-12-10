@@ -89,13 +89,13 @@ Start-Sleep 1
 
 ## Measuring paintSimple
 
-paintSimple's drawing window has class `paintSimple.View`; its measurement options are listed in [crates/app/src/args.rs](../../crates/app/src/args.rs). `--no-transitions` turns off its open animation, which start-up measurement needs; `--topmost` keeps other windows from covering it during a latency session; `--timing-log <file>` records, among its own start-up marks, every change of the swap chain's present mode (composed, overlay, independent flip). Its release build is `target\release\paintSimple.exe` under the repository root.
+paintSimple's drawing window has class `paintSimple.View`; its measurement options are listed in [crates/app/src/args.rs](../../crates/app/src/args.rs). It turns off DWM's open animation for its own window unless started with `--transitions`; `--topmost` keeps other windows from covering it during a latency session; `--timing-log <file>` records, among its own start-up marks, every change of the swap chain's present mode (composed, overlay, independent flip). Its release build is `target\release\paintSimple.exe` under the repository root.
 
 ```powershell
 $app = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\target\release\paintSimple.exe"
 
 # start-up to window and to the first frame showing the grey workspace right of the new image
-& $psh startup --exe $app --args "--noactivate --topmost --no-transitions --pos 100,100,1000,700 --presenter gdi" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '750,100' --expect 808080
+& $psh startup --exe $app --args "--noactivate --topmost --pos 100,100,1000,700 --presenter gdi" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '750,100' --expect 808080
 
 # click to frame: start paintSimple, measure, close it
 $p = Start-Process $app -ArgumentList '--noactivate --topmost --pos 100,100,1000,700 --presenter flip' -PassThru

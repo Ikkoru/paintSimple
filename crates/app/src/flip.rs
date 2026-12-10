@@ -329,19 +329,29 @@ impl Presenter {
             self.dc.BeginDraw();
             self.dc.Clear(Some(&self.workspace));
             let (ox, oy) = view.origin();
-            let z = view.zoom as f32;
-            let dest = D2D_RECT_F {
-                left: ox as f32,
-                top: oy as f32,
-                right: ox as f32 + view.image_w as f32 * z,
-                bottom: oy as f32 + view.image_h as f32 * z,
-            };
-            let interp = if view.zoom >= 1.0 {
+            // The destination covers whole screen pixels, the ones whose
+            // centres fall inside the image (as `render_region` draws it),
+            // so D2D does not blend a part-covered edge pixel with the
+            // background. The source rectangle keeps the exact scale.
+            let (sw, sh) = (view.image_screen_w(), view.image_screen_h());
+            let dest =
+                D2D_RECT_F { left: ox as f32, top: oy as f32, right: (ox + sw) as f32, bottom: (oy + sh) as f32 };
+            // At a zoom that is not a whole multiple, a screen pixel whose
+            // centre lands exactly on the boundary of two image pixels can
+            // show the other one than `render_region` does: the GPU samples
+            // with limited sub-texel precision, and a nudge of the source
+            // rectangle moved near-ties instead. Exact agreement needs the
+            // shader presenter, which maps with `View`'s integer arithmetic
+            // and reads texels with `Load`.
+            let pct = view.zoom_pct as f32;
+            let src =
+                D2D_RECT_F { left: 0.0, top: 0.0, right: sw as f32 * 100.0 / pct, bottom: sh as f32 * 100.0 / pct };
+            let interp = if view.zoom_pct >= 100 {
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
             } else {
                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
             };
-            self.dc.DrawBitmap(&self.doc_bmp, Some(&dest), 1.0, interp, None, None);
+            self.dc.DrawBitmap(&self.doc_bmp, Some(&dest), 1.0, interp, Some(&src), None);
             self.dc.EndDraw(None, None)?;
 
             let hr = if self.tearing {

@@ -296,8 +296,8 @@ The prototype settled four questions; the figures are in [measurements.md](measu
 
 - **Device creation.** `D3D11CreateDevice` on a worker started with the process returned 164-212 ms after process creation in every logged run, and the swap chain took 2.7-4.7 ms more. The first GDI paint comes at about 35 ms, so the device is never ready for it: the GDI first frame is needed.
 - **Independent flip for a child-window swap chain.** Yes, on the 100% landscape monitor and on the rotated 200% portrait one, as DXGI's `GetFrameStatisticsMedia` reports it (an overlay plane was also reported). Desktop Duplication forces composition while it runs.
-- **Composed latency, flip-model against GDI.** Not equal: composed, the flip-model presenter shows a click 5.8-6.7 ms sooner at the median and 8.1-8.6 ms sooner at p95.
-- **`Present(0)` against `Present(1)`, composed.** `Present(0)` is 1.3 ms faster at the median and 3.8 ms at p95, and costs nothing while idle, since frames are drawn only on change.
+- **Composed latency, flip-model against GDI.** Not equal: composed, the flip-model presenter with `Present(1)` shows a click 4.8-6.7 ms sooner at the median and 7.2-8.1 ms sooner at p95, on the two monitors.
+- **`Present(0)` against `Present(1)`, composed.** `Present(0)` is 1.3-2.7 ms faster at the median and 3.8-4.1 ms at p95, and costs nothing while idle, since frames are drawn only on change.
 
 Still open:
 

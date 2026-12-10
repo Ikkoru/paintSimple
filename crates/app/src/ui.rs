@@ -249,8 +249,7 @@ impl App {
             Some((x, y)) => format!("{x},{y}"),
             None => String::new(),
         };
-        let z = self.view.zoom * 100.0;
-        let zoom = if (z - z.round()).abs() < 0.05 { format!("{}%", z.round()) } else { format!("{z:.1}%") };
+        let zoom = format!("{}%", self.view.zoom_pct);
         chrome::State { message, position, zoom, primary: self.primary, secondary: self.secondary }
     }
 }
@@ -396,7 +395,7 @@ fn on_wheel(wp: WPARAM, lp: LPARAM, horizontal: bool) {
             if steps == 0 {
                 return false;
             }
-            a.view.zoom_at(View::ladder_step(a.view.zoom, steps), pt.x, pt.y);
+            a.view.zoom_at(View::ladder_step(a.view.zoom_pct, steps), pt.x, pt.y);
             true
         });
         if zoomed == Some(true) {
@@ -536,7 +535,7 @@ fn on_chrome_click(x: i32, y: i32, right: bool) {
             false
         }
         Hit::Fit => {
-            a.view.zoom = a.view.fit_zoom();
+            a.view.zoom_pct = a.view.fit_zoom();
             a.view.scroll_x = 0;
             a.view.scroll_y = 0;
             a.view.clamp_scroll();
@@ -770,7 +769,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
     let view = *shared.view.lock().unwrap();
     let flip = if args.presenter == Presenter::Gdi { Flip::Off } else { Flip::Pending };
     let noactivate = args.noactivate;
-    if args.no_transitions {
+    if !args.transitions {
         let off = BOOL(1);
         // SAFETY: a live window of ours; the value is a local BOOL. Only
         // the window's own process can turn its animation off.

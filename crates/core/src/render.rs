@@ -62,7 +62,7 @@ mod tests {
         doc.put(1, 1, 0xFF00_0000);
         let mut view = View::new(4, 3, 2);
         view.set_viewport(20, 12);
-        view.zoom = 3.0;
+        view.zoom_pct = 300;
         let mut out = vec![0u32; 20 * 12];
         render_region(&doc, &view, Rect::new(0, 0, 20, 12), 0x1234, &mut out, 20);
         let at = |x: usize, y: usize| out[y * 20 + x];

@@ -44,24 +44,23 @@ The program's own `--timing-log` marks agree: process creation to the first GDI 
 
 ## paintSimple click-to-photon
 
-Build `0029730`, zoom 1, posted clicks (`psh latency`, which skips the input stack: real clicks take longer by the same amount for every presenter). Windows topmost and not activated: 1000x700 at (100,100) on DISPLAY2, 1600x1200 at (2100,200) on DISPLAY1. 900 runs per session, one composition-clock cycle; `tools/harness/latency-matrix.ps1` runs the whole set. ms:
+Zoom 1, posted clicks (`psh latency`, which skips the input stack: real clicks take longer by the same amount for every presenter). Windows topmost and not activated: 1000x700 at (100,100) on DISPLAY2, 1600x1200 at (2100,200) on DISPLAY1. 900 runs per session, one composition-clock cycle; `tools/harness/latency-matrix.ps1` runs the whole set. DISPLAY2 measured on build `0029730`, DISPLAY1 on `de22ce1` (same presenters; only the default sync interval differs, and every session names its own). ms:
 
-| Presenter | Monitor | Runs | median | p95 | min | max | median in refreshes |
-|---|---|---|---|---|---|---|---|
-| `gdi` | DISPLAY2 | 900 | 19.37 | 30.49 | 2.07 | 34.90 | 1.16 |
-| `flip`, `Present(1)` | DISPLAY2 | 900 | 12.63 | 22.39 | 2.03 | 30.29 | 0.76 |
-| `flip`, `Present(0)` | DISPLAY2 | 900 | 11.31 | 18.57 | 1.93 | 21.34 | 0.68 |
-| `flip`, tearing allowed | DISPLAY2 | 900 | 10.79 | 18.50 | 1.81 | 20.83 | 0.65 |
-| `psh target` (bare GDI reference) | DISPLAY2 | 900 | 17.72 | 30.47 | 2.73 | 35.86 | 1.06 |
-| `gdi` | DISPLAY1 | 900 | 17.99 | 29.03 | 3.38 | 34.86 | 1.08 |
-| `flip`, `Present(1)` | DISPLAY1 | 714 of 900 | 12.16 | 20.42 | 1.71 | 26.86 | 0.73 |
+| Presenter | Monitor | median | p95 | min | max | median in refreshes |
+|---|---|---|---|---|---|---|
+| `gdi` | DISPLAY2 | 19.37 | 30.49 | 2.07 | 34.90 | 1.16 |
+| `flip`, `Present(1)` | DISPLAY2 | 12.63 | 22.39 | 2.03 | 30.29 | 0.76 |
+| `flip`, `Present(0)` | DISPLAY2 | 11.31 | 18.57 | 1.93 | 21.34 | 0.68 |
+| `flip`, tearing allowed | DISPLAY2 | 10.79 | 18.50 | 1.81 | 20.83 | 0.65 |
+| `psh target` (bare GDI reference) | DISPLAY2 | 17.72 | 30.47 | 2.73 | 35.86 | 1.06 |
+| `gdi` | DISPLAY1 | 17.56 | 29.55 | 2.68 | 35.70 | 1.05 |
+| `flip`, `Present(1)` | DISPLAY1 | 12.77 | 22.37 | 2.01 | 27.38 | 0.77 |
+| `flip`, `Present(0)` | DISPLAY1 | 10.04 | 18.23 | 1.75 | 19.96 | 0.60 |
+| `flip`, tearing allowed | DISPLAY1 | 10.24 | 18.13 | 1.65 | 19.99 | 0.61 |
+| `psh target` (bare GDI reference) | DISPLAY1 | 18.95 | 30.15 | 1.77 | 35.67 | 1.14 |
 
-No misses in any DISPLAY2 session or in DISPLAY1 `gdi`. The displays went to sleep (15-minute idle timeout) during the DISPLAY1 `flip` session: its last 186 runs missed, and DISPLAY1's `Present(0)`, tearing and reference sessions got no frames. Those still need a run with the screens on:
+No misses in any session.
 
-```powershell
-& "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\tools\harness\latency-matrix.ps1" -Out "$env:TEMP\latency-display1.txt" -Monitor DISPLAY1
-```
+**How the flip frames reached the screen.** On DISPLAY2 every flip session's timing log shows the swap chain in independent flip from its first frame until the harness began duplicating, about 1.7 s after launch, then composed for the rest of the session: Desktop Duplication forces composition. The DISPLAY1 sessions' logs show independent flip and no switch afterwards, yet a 60-click check on DISPLAY1 right after them switched to composed at 1.7 s, as DISPLAY2 does; so whether the DISPLAY1 flip sessions ran composed is not settled. Without duplication the child-window swap chain runs as independent flip (or on an overlay plane, which DXGI also reported in some runs), whose latency this method cannot see; it skips DWM's composition pass, so it is expected to be lower, not measured.
 
-**How the flip frames reached the screen.** Every flip session's timing log shows the swap chain in independent flip from its first frame until the harness began duplicating, about 1.5 s after launch, then composed for the rest of the session. Desktop Duplication forces composition, so every flip figure above is a composed-mode figure; without duplication the child-window swap chain runs as independent flip (or on an overlay plane, which DXGI also reported in earlier runs), whose latency this method cannot see; it skips DWM's composition pass, so it is expected to be lower, not measured.
-
-**What it shows.** Composed, the flip-model swap chain shows a click sooner than GDI on both monitors: by 6.7 ms (DISPLAY2) and 5.8 ms (DISPLAY1) at the median, by 8.1 and 8.6 ms at p95. paintSimple's GDI figures sit 1.7 ms above the bare GDI reference window on DISPLAY2, so the gap comes from how DWM presents GDI drawing, not from paintSimple's own drawing. `Present(0)` takes a further 1.3 ms off the median and 3.8 ms off p95; allowing tearing adds little while composed. With `Present(0)` the program used no CPU time while idle (3 s, measured).
+**What it shows.** The flip-model swap chain with `Present(0)` shows a click sooner than GDI on both monitors: by 8.1 ms (DISPLAY2) and 7.5 ms (DISPLAY1) at the median, by 11.9 and 11.3 ms at p95. `Present(0)` against `Present(1)` takes 1.3 and 2.7 ms off the median, 3.8 and 4.1 ms off p95; allowing tearing on top changes less than 0.6 ms. paintSimple's GDI figures sit within 1.7 ms of the bare GDI reference window (above it on DISPLAY2, below on DISPLAY1), so the gap between the presenters comes from how DWM presents GDI drawing, not from paintSimple's own drawing. With `Present(0)` the program used no CPU time while idle (3 s, measured).

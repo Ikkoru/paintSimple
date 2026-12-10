@@ -27,7 +27,7 @@ fn main() {
     let (w, h) = args.size;
     let doc = Document::new(w, h, 0xFFFF_FFFF);
     let mut view = View::new(w as i32, h as i32, 4);
-    view.zoom = View::legal_zoom(args.zoom);
+    view.zoom_pct = View::legal_zoom(args.zoom_pct);
     let shared = Arc::new(Shared::new(doc, view));
 
     // Start the GPU device now so its creation overlaps window creation.

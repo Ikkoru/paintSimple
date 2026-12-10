@@ -3,45 +3,33 @@
 //!
 //! The image's top-left corner sits `pad` pixels in from the content's
 //! top-left; when the content is smaller than the viewport it stays at the
-//! top left, as in classic Paint. Above 100% zoom is always a whole number,
-//! so every image pixel is the same number of screen pixels wide; below
-//! 100% the presenter smooths, so fractions are fine there.
+//! top left, as in classic Paint.
+//!
+//! Zoom is a whole percent, so the mapping between screen and image is
+//! exact integer arithmetic. A screen pixel shows the image pixel under its
+//! centre, the rule nearest-neighbour sampling on a GPU follows too. At a
+//! zoom that is not a whole multiple (119%, say) image pixels are drawn one
+//! screen pixel wider here and there, as in IrfanView.
 
 use crate::Rect;
 
-pub const MIN_ZOOM: f64 = 1.0 / 16.0;
-pub const MAX_ZOOM: f64 = 80.0;
+pub const MIN_ZOOM: u32 = 3;
+pub const MAX_ZOOM: u32 = 8000;
 
-/// The zoom levels a wheel notch steps through.
-const LADDER: [f64; 23] = [
-    1.0 / 16.0,
-    1.0 / 8.0,
-    1.0 / 6.0,
-    1.0 / 4.0,
-    1.0 / 3.0,
-    1.0 / 2.0,
-    2.0 / 3.0,
-    1.0,
-    2.0,
-    3.0,
-    4.0,
-    5.0,
-    6.0,
-    8.0,
-    10.0,
-    12.0,
-    16.0,
-    20.0,
-    24.0,
-    32.0,
-    40.0,
-    48.0,
-    64.0,
+/// The zooms, in percent, that a wheel notch steps through: relative steps
+/// of about 1.2 that land on whole multiples wherever one is near. Above 100% the steps up to 400% keep the jump from a large image
+/// at 100% small; from 400% up every entry is a whole multiple, so the
+/// pixel grid stays even. The owner's IrfanView list, extended from 4000%
+/// by doubling the octave below it to keep jspaint's 80x maximum.
+const LADDER: [u32; 44] = [
+    3, 4, 5, 6, 8, 9, 11, 13, 16, 19, 23, 28, 33, 40, 50, 58, 69, 83, 100, 119, 142, 170, 200, 245, 300, 346, 400, 500,
+    600, 700, 800, 1000, 1200, 1400, 1700, 2000, 2400, 2800, 3300, 4000, 4800, 5600, 6600, 8000,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    pub zoom: f64,
+    /// Zoom in percent, within `MIN_ZOOM..=MAX_ZOOM`.
+    pub zoom_pct: u32,
     pub scroll_x: i32,
     pub scroll_y: i32,
     pub viewport_w: i32,
@@ -53,21 +41,38 @@ pub struct View {
 
 impl View {
     pub fn new(image_w: i32, image_h: i32, pad: i32) -> Self {
-        Self { zoom: 1.0, scroll_x: 0, scroll_y: 0, viewport_w: 0, viewport_h: 0, pad, image_w, image_h }
+        Self { zoom_pct: 100, scroll_x: 0, scroll_y: 0, viewport_w: 0, viewport_h: 0, pad, image_w, image_h }
     }
 
-    /// Normalises a requested zoom: clamped, and whole above 100%.
-    pub fn legal_zoom(z: f64) -> f64 {
-        let z = z.clamp(MIN_ZOOM, MAX_ZOOM);
-        if z >= 1.0 { z.floor() } else { z }
+    pub fn legal_zoom(pct: u32) -> u32 {
+        pct.clamp(MIN_ZOOM, MAX_ZOOM)
+    }
+
+    /// The zoom as a factor, for the GPU presenter's destination rectangle.
+    pub fn scale(&self) -> f64 {
+        self.zoom_pct as f64 / 100.0
+    }
+
+    /// Screen offset from the image's left (or top) edge of the first
+    /// screen pixel whose centre lies at or past image coordinate `i`:
+    /// ceil(i * zoom - 1/2).
+    fn image_to_offset(&self, i: i32) -> i32 {
+        let num = 2 * i as i64 * self.zoom_pct as i64 - 100;
+        (num + 199).div_euclid(200) as i32
+    }
+
+    /// The image coordinate under the centre of the screen pixel at offset
+    /// `d` from the image's edge: floor((d + 1/2) / zoom).
+    fn offset_to_image(&self, d: i32) -> i32 {
+        ((2 * d as i64 + 1) * 50).div_euclid(self.zoom_pct as i64) as i32
     }
 
     pub fn image_screen_w(&self) -> i32 {
-        ((self.image_w as f64 * self.zoom).ceil() as i32).max(1)
+        self.image_to_offset(self.image_w).max(1)
     }
 
     pub fn image_screen_h(&self) -> i32 {
-        ((self.image_h as f64 * self.zoom).ceil() as i32).max(1)
+        self.image_to_offset(self.image_h).max(1)
     }
 
     pub fn content_w(&self) -> i32 {
@@ -117,13 +122,14 @@ impl View {
     /// result is outside `0..image_w` / `0..image_h`.
     pub fn screen_to_image(&self, sx: i32, sy: i32) -> (i32, i32) {
         let (ox, oy) = self.origin();
-        (((sx - ox) as f64 / self.zoom).floor() as i32, ((sy - oy) as f64 / self.zoom).floor() as i32)
+        (self.offset_to_image(sx - ox), self.offset_to_image(sy - oy))
     }
 
-    /// The first screen column and row covered by an image pixel.
+    /// The first screen column and row covered by an image pixel. Below
+    /// 100% some pixels cover none: theirs is the next pixel's.
     pub fn image_to_screen(&self, ix: i32, iy: i32) -> (i32, i32) {
         let (ox, oy) = self.origin();
-        (ox + (ix as f64 * self.zoom).ceil() as i32, oy + (iy as f64 * self.zoom).ceil() as i32)
+        (ox + self.image_to_offset(ix), oy + self.image_to_offset(iy))
     }
 
     /// The screen rectangle covering an image rectangle (for invalidation),
@@ -145,42 +151,47 @@ impl View {
         ))
     }
 
-    /// Zooms so the image point under the view-client point `(ax, ay)`
-    /// stays under it.
-    pub fn zoom_at(&mut self, new_zoom: f64, ax: i32, ay: i32) {
-        let new_zoom = Self::legal_zoom(new_zoom);
+    /// Zooms so the image point under the centre of the view-client pixel
+    /// `(ax, ay)` stays under it.
+    pub fn zoom_at(&mut self, new_pct: u32, ax: i32, ay: i32) {
+        let new_pct = Self::legal_zoom(new_pct);
         let (ox, oy) = self.origin();
-        let ix = (ax - ox) as f64 / self.zoom;
-        let iy = (ay - oy) as f64 / self.zoom;
-        self.zoom = new_zoom;
-        self.scroll_x = (self.pad as f64 + ix * new_zoom - ax as f64).round() as i32;
-        self.scroll_y = (self.pad as f64 + iy * new_zoom - ay as f64).round() as i32;
+        let old = self.zoom_pct as f64;
+        let new = new_pct as f64;
+        // Image coordinate under the anchor pixel's centre, then the
+        // origin that puts it back under that centre at the new zoom.
+        let ix = (ax - ox) as f64 + 0.5;
+        let iy = (ay - oy) as f64 + 0.5;
+        self.zoom_pct = new_pct;
+        self.scroll_x = (self.pad as f64 + ix * new / old - ax as f64 - 0.5).round() as i32;
+        self.scroll_y = (self.pad as f64 + iy * new / old - ay as f64 - 0.5).round() as i32;
         self.clamp_scroll();
     }
 
-    /// The zoom `steps` ladder entries away from `zoom` (positive zooms
+    /// The zoom `steps` ladder entries away from `pct` (positive zooms
     /// in). From a zoom between entries, the first step lands on the next
     /// entry in that direction.
-    pub fn ladder_step(zoom: f64, steps: i32) -> f64 {
-        let mut z = zoom;
+    pub fn ladder_step(pct: u32, steps: i32) -> u32 {
+        let mut z = pct;
         for _ in 0..steps.unsigned_abs() {
             z = if steps > 0 {
-                LADDER.iter().copied().find(|&l| l > z * (1.0 + 1e-9)).unwrap_or(MAX_ZOOM)
+                LADDER.iter().copied().find(|&l| l > z).unwrap_or(MAX_ZOOM)
             } else {
-                LADDER.iter().rev().copied().find(|&l| l < z * (1.0 - 1e-9)).unwrap_or(MIN_ZOOM)
+                LADDER.iter().rev().copied().find(|&l| l < z).unwrap_or(MIN_ZOOM)
             };
         }
         Self::legal_zoom(z)
     }
 
-    /// View > Zoom > Zoom To Window: the largest zoom at which the whole
-    /// image fits in the viewport, whole above 100% and a whole percent
-    /// below it.
-    pub fn fit_zoom(&self) -> f64 {
-        let aw = (self.viewport_w - 2 * self.pad).max(1) as f64;
-        let ah = (self.viewport_h - 2 * self.pad).max(1) as f64;
-        let z = (aw / self.image_w as f64).min(ah / self.image_h as f64);
-        if z >= 1.0 { Self::legal_zoom(z) } else { Self::legal_zoom((z * 100.0).floor() / 100.0) }
+    /// View > Zoom > Zoom To Window: the largest whole percent at which the
+    /// whole image fits in the viewport.
+    pub fn fit_zoom(&self) -> u32 {
+        let aw = (self.viewport_w - 2 * self.pad).max(1);
+        let ah = (self.viewport_h - 2 * self.pad).max(1);
+        // Largest p with image_to_offset(image_w) <= aw, i.e.
+        // ceil(w * p / 100 - 1/2) <= aw, i.e. w * p <= 100 * aw + 50.
+        let fit = |avail: i32, size: i32| ((100 * avail as i64 + 50) / size.max(1) as i64) as u32;
+        Self::legal_zoom(fit(aw, self.image_w).min(fit(ah, self.image_h)))
     }
 }
 
@@ -195,31 +206,73 @@ mod tests {
     }
 
     #[test]
-    fn mapping_round_trips_at_whole_zooms() {
+    fn mapping_round_trips_at_whole_multiples() {
         let mut v = view();
-        for z in [1.0, 2.0, 3.0, 8.0, 80.0] {
-            v.zoom = z;
+        for z in [100, 200, 300, 800, 8000] {
+            v.zoom_pct = z;
             v.scroll_x = 37;
             v.scroll_y = 5;
             for ix in [0, 1, 7, 682] {
                 let (sx, sy) = v.image_to_screen(ix, ix % 384);
                 assert_eq!(v.screen_to_image(sx, sy), (ix, ix % 384));
                 // The last screen column of the pixel maps back to it too.
-                let last = sx + z as i32 - 1;
+                let last = sx + z as i32 / 100 - 1;
                 assert_eq!(v.screen_to_image(last, sy).0, ix);
+                assert_eq!(v.screen_to_image(last + 1, sy).0, ix + 1);
             }
+        }
+    }
+
+    /// At every zoom, the screen columns showing image pixel `ix` are
+    /// exactly `image_to_screen(ix) .. image_to_screen(ix + 1)`, and each
+    /// shows the pixel under its centre.
+    #[test]
+    fn columns_partition_the_image_at_every_zoom() {
+        let mut v = View::new(300, 10, 0);
+        for z in [MIN_ZOOM, 7, 33, 58, 99, 100, 119, 142, 245, 346, 333, 1700] {
+            v.zoom_pct = z;
+            let mut covered = 0;
+            for ix in 0..300 {
+                let a = v.image_to_screen(ix, 0).0;
+                let b = v.image_to_screen(ix + 1, 0).0;
+                assert!(b >= a);
+                for sx in a..b {
+                    assert_eq!(v.screen_to_image(sx, 0).0, ix, "zoom {z}, column {sx}");
+                    let centre = (sx as f64 + 0.5) * 100.0 / z as f64;
+                    assert_eq!(centre.floor() as i32, ix, "zoom {z}, column {sx}");
+                }
+                covered += b - a;
+            }
+            assert_eq!(covered, v.image_screen_w(), "zoom {z}");
+        }
+    }
+
+    #[test]
+    fn uneven_pixels_differ_by_at_most_one() {
+        let mut v = View::new(100, 10, 0);
+        for z in [119, 142, 170, 245, 346] {
+            v.zoom_pct = z;
+            let widths: Vec<i32> =
+                (0..100).map(|i| v.image_to_screen(i + 1, 0).0 - v.image_to_screen(i, 0).0).collect();
+            let lo = z as i32 / 100;
+            assert!(widths.iter().all(|&w| w == lo || w == lo + 1), "zoom {z}: {widths:?}");
         }
     }
 
     #[test]
     fn zoom_at_keeps_the_anchor_pixel() {
-        let mut v = view();
-        let anchor = (300, 200);
-        let before = v.screen_to_image(anchor.0, anchor.1);
-        v.zoom_at(8.0, anchor.0, anchor.1);
-        assert_eq!(v.screen_to_image(anchor.0, anchor.1), before);
-        v.zoom_at(1.0, anchor.0, anchor.1);
-        assert_eq!(v.screen_to_image(anchor.0, anchor.1), before);
+        for (a, b) in [(100, 800), (100, 119), (119, 245), (100, 33), (346, 8000)] {
+            let mut v = view();
+            v.zoom_pct = a;
+            let anchor = (300, 200);
+            let before = v.screen_to_image(anchor.0, anchor.1);
+            v.zoom_at(b, anchor.0, anchor.1);
+            if v.scroll_x > 0 && v.scroll_x < v.max_scroll_x() && v.scroll_y > 0 && v.scroll_y < v.max_scroll_y() {
+                assert_eq!(v.screen_to_image(anchor.0, anchor.1), before, "{a}% -> {b}%");
+            }
+            v.zoom_at(a, anchor.0, anchor.1);
+            assert_eq!(v.screen_to_image(anchor.0, anchor.1), before, "{a}% -> {b}% -> {a}%");
+        }
     }
 
     #[test]
@@ -227,30 +280,41 @@ mod tests {
         let mut v = view();
         v.scroll_by(1000, 1000);
         assert_eq!((v.scroll_x, v.scroll_y), (0, 0), "image fits at 100%");
-        v.zoom = 4.0;
+        v.zoom_pct = 400;
         v.scroll_by(100_000, -5);
         assert_eq!(v.scroll_x, 683 * 4 + 8 - 800);
         assert_eq!(v.scroll_y, 0);
     }
 
     #[test]
-    fn ladder_steps_and_whole_zoom_above_one() {
-        assert_eq!(View::ladder_step(1.0, 1), 2.0);
-        assert_eq!(View::ladder_step(1.0, -1), 2.0 / 3.0);
-        assert_eq!(View::ladder_step(2.5, 1), 3.0);
-        assert_eq!(View::ladder_step(2.5, -1), 2.0);
-        assert_eq!(View::ladder_step(64.0, 5), MAX_ZOOM);
+    fn ladder_steps() {
+        assert!(LADDER.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!((LADDER[0], LADDER[LADDER.len() - 1]), (MIN_ZOOM, MAX_ZOOM));
+        assert_eq!(View::ladder_step(100, 1), 119);
+        assert_eq!(View::ladder_step(100, 4), 200);
+        assert_eq!(View::ladder_step(100, -1), 83);
+        assert_eq!(View::ladder_step(150, 1), 170);
+        assert_eq!(View::ladder_step(150, -1), 142);
+        assert_eq!(View::ladder_step(6600, 5), MAX_ZOOM);
         assert_eq!(View::ladder_step(MIN_ZOOM, -3), MIN_ZOOM);
-        assert_eq!(View::legal_zoom(3.7), 3.0);
+        assert!(LADDER.iter().filter(|&&z| z >= 400).all(|z| z % 100 == 0));
     }
 
     #[test]
     fn fit_zoom() {
         let mut v = View::new(100, 50, 4);
         v.set_viewport(808, 1000);
-        assert_eq!(v.fit_zoom(), 8.0);
+        assert_eq!(v.fit_zoom(), 800);
+        // 800 px of room for 683: 117.1%, and at 117% the image fits.
+        let mut v = View::new(683, 384, 4);
+        v.set_viewport(808, 1000);
+        assert_eq!(v.fit_zoom(), 117);
+        v.zoom_pct = v.fit_zoom();
+        assert!(v.content_w() <= 808);
+        v.zoom_pct += 1;
+        assert!(v.content_w() > 808);
         let mut v = View::new(4000, 3000, 4);
         v.set_viewport(808, 1000);
-        assert_eq!(v.fit_zoom(), 0.2);
+        assert_eq!(v.fit_zoom(), 20);
     }
 }

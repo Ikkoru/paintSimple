@@ -1,0 +1,540 @@
+//! The tool windows: the Fonts toolbar (View > Text Toolbar, shown while
+//! a text box is open), the document history (Edit > History) and the
+//! thumbnail (View > Zoom > Show Thumbnail). Each is a `panel` tool
+//! window; this module opens and closes them as the app's state asks and
+//! keeps what they show up to date.
+//!
+//! The history window follows jspaint's `show_document_history`
+//! (`src/functions.js`; see THIRD-PARTY-NOTICES.md): a linear timeline
+//! or a tree of every state, the current one bold, those off its branch
+//! grey; choosing one goes to it. The thumbnail follows jspaint's: the
+//! part of the picture the view shows, at 100%.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+use paint_core::editor::Font;
+use paint_core::render::{Scene, render_region};
+use paint_core::{Editor, History, NodeId, Rect, Response, ToolId, View};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DEFAULT_CHARSET, DeleteDC, EnumFontFamiliesExW, LOGFONTW, TEXTMETRICW,
+};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+use crate::art;
+use crate::draw::Painter;
+use crate::panel::{self, Action, Art, Control, Event, Form, IDCANCEL, Item, Logic, Spec};
+use crate::widgets::Filter;
+
+const FONTS: &str = "fonts";
+const HISTORY: &str = "history";
+const THUMBNAIL: &str = "thumbnail";
+
+thread_local! {
+    /// The installed font families, listed on first use.
+    static FAMILIES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// Where each tool window was last, for the rest of the session.
+    static PLACES: RefCell<HashMap<&'static str, (i32, i32)>> = RefCell::new(HashMap::new());
+    static TREE_MODE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn remember(key: &'static str) {
+    if let Some(r) = panel::tool_rect(key) {
+        PLACES.with(|p| p.borrow_mut().insert(key, (r.left, r.top)));
+    }
+}
+
+/// Where a tool window opens: where it was, or at `(dx, dy)` (at 100%)
+/// from the main window's top-left corner.
+fn place(key: &'static str, main: HWND, dx: i32, dy: i32) -> (i32, i32) {
+    if let Some(p) = PLACES.with(|p| p.borrow().get(key).copied()) {
+        return p;
+    }
+    let mut r = RECT::default();
+    // SAFETY: plain queries on our own window.
+    let s = unsafe {
+        let _ = GetWindowRect(main, &mut r);
+        ((GetDpiForWindow(main) + 48) / 96).max(1) as i32
+    };
+    (r.left + dx * s, r.top + dy * s)
+}
+
+fn close(key: &'static str) {
+    remember(key);
+    panel::close_tool(key);
+}
+
+/// Opens or closes the tool windows to match View's settings and the
+/// editor, and refreshes what they show.
+pub fn sync() {
+    let main = crate::ui::main_window();
+    if main.is_invalid() {
+        return;
+    }
+    let parts = crate::ui::parts();
+    let Some((has_text, font)) = crate::ui::with_editor(|ed, _| (ed.has_text_box(), ed.font().clone())) else {
+        return;
+    };
+
+    let fonts_wanted = parts.text_toolbar && has_text;
+    match (fonts_wanted, panel::tool(FONTS).is_some()) {
+        (true, false) => open_fonts(main, &font),
+        (false, true) => close(FONTS),
+        (true, true) => refresh_fonts(&font),
+        (false, false) => {}
+    }
+    match (parts.thumbnail, panel::tool(THUMBNAIL).is_some()) {
+        (true, false) => open_thumbnail(main),
+        (false, true) => close(THUMBNAIL),
+        _ => {}
+    }
+    refresh_history(false);
+}
+
+/// After an editor event: the tool windows follow the editor.
+pub fn after_response(r: &Response) {
+    sync();
+    if r.dirty.is_some() || r.redraw_all || r.view_changed {
+        view_moved();
+    }
+}
+
+/// The view or the picture changed: the thumbnail repaints. Safe inside
+/// the app state's borrow: it only queues the repaint.
+pub fn view_moved() {
+    if let Some(h) = panel::tool(THUMBNAIL) {
+        panel::invalidate_window(h);
+    }
+}
+
+// ---- The Fonts toolbar.
+
+const FAMILY: u32 = 1;
+const SIZE: u32 = 2;
+const BOLD: u32 = 3;
+const ITALIC: u32 = 4;
+const UNDERLINE: u32 = 5;
+const SMOOTH: u32 = 6;
+/// The point sizes offered, as Paint's list; any from 8 to 72 can be typed.
+const SIZES: [u32; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+const MIN_SIZE: u32 = 8;
+const MAX_SIZE: u32 = 72;
+
+/// The antialiasing toggle's picture: an "A" with grey edges.
+const SMOOTH_ART: [&str; 11] = [
+    "......k......",
+    ".....gkg.....",
+    ".....kgk.....",
+    "....gk.kg....",
+    "....k...k....",
+    "...gk...kg...",
+    "...kkkkkkk...",
+    "..gk.....kg..",
+    "..k.......k..",
+    ".gk.......kg.",
+    "kkk.......kkk",
+];
+
+unsafe extern "system" fn add_family(lf: *const LOGFONTW, _tm: *const TEXTMETRICW, _kind: u32, lp: LPARAM) -> i32 {
+    // SAFETY: EnumFontFamiliesExW passes a valid LOGFONTW, and `lp` is
+    // the address of the Vec given below, alive for the enumeration.
+    unsafe {
+        let names = &mut *(lp.0 as *mut Vec<String>);
+        let face = &(*lf).lfFaceName;
+        let n = face.iter().position(|&c| c == 0).unwrap_or(face.len());
+        let name = String::from_utf16_lossy(&face[..n]);
+        // "@" names are the same faces turned for vertical text.
+        if !name.is_empty() && !name.starts_with('@') {
+            names.push(name);
+        }
+    }
+    1
+}
+
+/// The installed font families, sorted, listed once per session.
+fn families() -> Vec<String> {
+    FAMILIES.with(|f| {
+        f.borrow_mut()
+            .get_or_insert_with(|| {
+                let mut names: Vec<String> = Vec::new();
+                let lf = LOGFONTW { lfCharSet: DEFAULT_CHARSET, ..Default::default() };
+                // SAFETY: a memory DC for the enumeration, deleted after;
+                // the callback writes only into `names`.
+                unsafe {
+                    let dc = CreateCompatibleDC(None);
+                    EnumFontFamiliesExW(dc, &lf, Some(add_family), LPARAM(&raw mut names as isize), 0);
+                    let _ = DeleteDC(dc);
+                }
+                names.sort_by_key(|n| n.to_lowercase());
+                names.dedup();
+                names
+            })
+            .clone()
+    })
+}
+
+struct FontsLogic {
+    /// The font the toolbar shows: the editor's.
+    shown: Font,
+}
+
+impl FontsLogic {
+    /// Applies `font` to the text box once the toolbar is free, then
+    /// gives the keyboard back to the picture.
+    fn apply(&mut self, form: &Form, font: Font) -> Action {
+        self.shown = font.clone();
+        let hwnd = form.hwnd;
+        Action::Later(Box::new(move || {
+            crate::ui::editor_do(|ed, _| ed.set_font(font));
+            panel::give_back_focus(hwnd);
+        }))
+    }
+
+    fn show(&self, form: &mut Form) {
+        let f = &self.shown;
+        form.set_text(FAMILY, &f.family);
+        form.set_text(SIZE, &f.size_pt.to_string());
+        form.set_checked(BOLD, f.bold);
+        form.set_checked(ITALIC, f.italic);
+        form.set_checked(UNDERLINE, f.underline);
+        form.set_checked(SMOOTH, f.antialias);
+    }
+}
+
+impl Logic for FontsLogic {
+    fn event(&mut self, form: &mut Form, id: u32, e: Event) -> Action {
+        let mut font = self.shown.clone();
+        match (id, e) {
+            (IDCANCEL, Event::Click) => {
+                Action::Later(Box::new(|| {
+                    let p = crate::ui::parts();
+                    crate::ui::set_parts(crate::ui::Parts { text_toolbar: false, ..p });
+                }))
+            }
+            (FAMILY, Event::Selected(_) | Event::Commit) => {
+                let typed = form.text(FAMILY);
+                match families().into_iter().find(|f| f.eq_ignore_ascii_case(typed.trim())) {
+                    Some(name) => {
+                        font.family = name;
+                        self.apply(form, font)
+                    }
+                    None => {
+                        self.show(form);
+                        Action::None
+                    }
+                }
+            }
+            (SIZE, Event::Selected(_) | Event::Commit) => match form.text(SIZE).trim().parse::<u32>() {
+                Ok(n) if (MIN_SIZE..=MAX_SIZE).contains(&n) => {
+                    font.size_pt = n;
+                    self.apply(form, font)
+                }
+                _ => {
+                    self.show(form);
+                    Action::None
+                }
+            },
+            (BOLD, Event::Click) => {
+                font.bold = form.checked(BOLD);
+                self.apply(form, font)
+            }
+            (ITALIC, Event::Click) => {
+                font.italic = form.checked(ITALIC);
+                self.apply(form, font)
+            }
+            (UNDERLINE, Event::Click) => {
+                font.underline = form.checked(UNDERLINE);
+                self.apply(form, font)
+            }
+            (SMOOTH, Event::Click) => {
+                font.antialias = form.checked(SMOOTH);
+                self.apply(form, font)
+            }
+            _ => Action::None,
+        }
+    }
+}
+
+fn open_fonts(main: HWND, font: &Font) {
+    let tt = |i: i32| Art::Sprite(&art::TEXT_TOOLS, (16 * i, 0, 16, 15));
+    let sizes: Vec<String> = SIZES.iter().map(u32::to_string).collect();
+    let controls = vec![
+        Control::combo(FAMILY, (4, 4, 160, 21), families(), &font.family, true, Filter::Any, 12),
+        Control::combo(SIZE, (168, 4, 40, 21), sizes, &font.size_pt.to_string(), true, Filter::Digits, 10),
+        Control::toggle(BOLD, (214, 3, 23, 22), tt(0), font.bold, "Bold"),
+        Control::toggle(ITALIC, (237, 3, 23, 22), tt(1), font.italic, "Italic"),
+        Control::toggle(UNDERLINE, (260, 3, 23, 22), tt(2), font.underline, "Underline"),
+        Control::toggle(SMOOTH, (289, 3, 23, 22), Art::Rows(&SMOOTH_ART), font.antialias, "Smooth"),
+    ];
+    let spec = Spec::tool("Fonts", 316, 29, false);
+    let pos = place(FONTS, main, 72, 64);
+    panel::open_tool(main, FONTS, spec, controls, Box::new(FontsLogic { shown: font.clone() }), pos);
+}
+
+fn refresh_fonts(font: &Font) {
+    panel::with_tool::<FontsLogic, _>(FONTS, |logic, form| {
+        if logic.shown != *font {
+            logic.shown = font.clone();
+            logic.show(form);
+        }
+    });
+}
+
+// ---- The history window.
+
+const MODE: u32 = 1;
+const LIST: u32 = 2;
+
+struct HistoryLogic {
+    /// The states in the list's order.
+    ids: Vec<NodeId>,
+    /// What the list was built from: the current state and the count.
+    built: Option<(NodeId, usize)>,
+}
+
+impl Logic for HistoryLogic {
+    fn event(&mut self, _form: &mut Form, id: u32, e: Event) -> Action {
+        match (id, e) {
+            (IDCANCEL, Event::Click) => {
+                remember(HISTORY);
+                Action::Close
+            }
+            (MODE, Event::Selected(k)) => {
+                TREE_MODE.set(k == 1);
+                self.built = None;
+                Action::Later(Box::new(|| refresh_history(true)))
+            }
+            (LIST, Event::Selected(k) | Event::Activate(k)) => {
+                let Some(&node) = self.ids.get(k) else { return Action::None };
+                Action::Later(Box::new(move || crate::ui::editor_do(|ed, _| ed.go_to(node))))
+            }
+            _ => Action::None,
+        }
+    }
+}
+
+/// The history's states in the window's order, as jspaint lists them:
+/// each subtree after its children (post-order), then reversed for the
+/// tree, or sorted oldest first for the timeline. With each, its depth.
+pub fn history_order<M>(h: &History<M>, tree: bool) -> Vec<(NodeId, i32)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(h.root(), 0, false)];
+    while let Some((id, depth, expanded)) = stack.pop() {
+        if expanded {
+            out.push((id, depth));
+            continue;
+        }
+        stack.push((id, depth, true));
+        for &c in h.children(id).iter().rev() {
+            stack.push((c, depth + 1, false));
+        }
+    }
+    if tree {
+        out.reverse();
+    } else {
+        out.sort_by_key(|&(id, _)| id);
+    }
+    out
+}
+
+/// The list's lines and the current state's place in it.
+fn history_items<M>(h: &History<M>, tree: bool) -> (Vec<NodeId>, Vec<Item>, Option<usize>) {
+    let current = h.current();
+    let mut ancestors = Vec::new();
+    let mut at = h.parent(current);
+    while let Some(a) = at {
+        ancestors.push(a);
+        at = h.parent(a);
+    }
+    let order = history_order(h, tree);
+    let mut ids = Vec::with_capacity(order.len());
+    let mut items = Vec::with_capacity(order.len());
+    let mut sel = None;
+    for (k, &(id, depth)) in order.iter().enumerate() {
+        let name = h.name(id);
+        let text = if id == h.root() { format!("{name} (Start of History)") } else { name.to_string() };
+        let icon = ToolId::ALL
+            .iter()
+            .position(|t| t.name() == name)
+            .map(|i| Art::Sprite(&art::TOOLS, (16 * i as i32, 0, 16, 16)));
+        if id == current {
+            sel = Some(k);
+        }
+        ids.push(id);
+        items.push(Item {
+            text,
+            indent: if tree { depth * 8 } else { 0 },
+            icon,
+            bold: id == current,
+            dim: id != current && !ancestors.contains(&id),
+        });
+    }
+    (ids, items, sel)
+}
+
+/// Rebuilds the history list if the history moved or grew (or `force`).
+fn refresh_history(force: bool) {
+    if panel::tool(HISTORY).is_none() {
+        return;
+    }
+    let tree = TREE_MODE.get();
+    let Some(stamp) = crate::ui::with_editor(|ed, _| (ed.history().current(), ed.history().node_count())) else {
+        return;
+    };
+    let stale = panel::with_tool::<HistoryLogic, _>(HISTORY, |logic, _| force || logic.built != Some(stamp));
+    if stale != Some(true) {
+        return;
+    }
+    let Some((ids, items, sel)) = crate::ui::with_editor(|ed: &mut Editor, _| history_items(ed.history(), tree))
+    else {
+        return;
+    };
+    panel::with_tool::<HistoryLogic, _>(HISTORY, |logic, form| {
+        logic.ids = ids;
+        logic.built = Some(stamp);
+        form.set_list(LIST, items, sel);
+    });
+}
+
+/// Edit > History: opens the history window, or brings it forward.
+pub fn show_history(main: HWND) {
+    if panel::tool(HISTORY).is_some() {
+        refresh_history(true);
+        return;
+    }
+    let modes = vec!["Linear timeline".to_string(), "Tree".to_string()];
+    let mode = if TREE_MODE.get() { "Tree" } else { "Linear timeline" };
+    let controls = vec![
+        Control::combo(MODE, (10, 10, 140, 21), modes, mode, false, Filter::Any, 2),
+        Control::list(LIST, (10, 40, 270, 290), false),
+    ];
+    let spec = Spec::tool("Document History", 290, 340, false);
+    let pos = place(HISTORY, main, 300, 60);
+    let logic = HistoryLogic { ids: Vec::new(), built: None };
+    if let Some(h) = panel::open_tool(main, HISTORY, spec, controls, Box::new(logic), pos) {
+        panel::with_form(h, |form| form.focus_on(LIST));
+    }
+    refresh_history(true);
+}
+
+// ---- The thumbnail.
+
+/// The editor as a scene without its marks (selection outlines,
+/// handles): the thumbnail shows the picture only.
+struct Plain<'a>(&'a Editor);
+
+impl Scene for Plain<'_> {
+    fn size(&self) -> (u32, u32) {
+        Scene::size(self.0)
+    }
+
+    fn compose_row(&self, y: u32, x0: u32, out: &mut [u32]) {
+        Scene::compose_row(self.0, y, x0, out);
+    }
+}
+
+/// The view a thumbnail `w` x `h` pixels shows at 100%: scrolled to the
+/// same fraction as the main view, as jspaint's thumbnail is.
+pub fn thumbnail_view(main: &View, w: i32, h: i32) -> View {
+    let mut v = View::new(main.image_w, main.image_h, 0);
+    v.zoom_pct = 100;
+    v.set_viewport(w, h);
+    let frac = |scroll: i32, max: i32| if max > 0 { f64::from(scroll) / f64::from(max) } else { 0.0 };
+    v.scroll_x = (frac(main.scroll_x, main.max_scroll_x()) * f64::from(v.max_scroll_x())).round() as i32;
+    v.scroll_y = (frac(main.scroll_y, main.max_scroll_y()) * f64::from(v.max_scroll_y())).round() as i32;
+    v.clamp_scroll();
+    v
+}
+
+struct ThumbnailLogic {
+    buf: Vec<u32>,
+}
+
+impl Logic for ThumbnailLogic {
+    fn event(&mut self, _form: &mut Form, id: u32, e: Event) -> Action {
+        match (id, e) {
+            (IDCANCEL, Event::Click) => Action::Later(Box::new(|| {
+                let p = crate::ui::parts();
+                crate::ui::set_parts(crate::ui::Parts { thumbnail: false, ..p });
+            })),
+            _ => Action::None,
+        }
+    }
+
+    fn paint(&mut self, p: &mut Painter, _form: &Form, _id: u32, r: RECT) {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        self.buf.resize((w * h) as usize, 0);
+        let bg = p.t.workspace;
+        let buf = &mut self.buf;
+        let drawn = crate::ui::with_editor(|ed, view| {
+            let tv = thumbnail_view(view, w, h);
+            render_region(&Plain(ed), &tv, Rect::new(0, 0, w, h), bg, buf, w as usize);
+        });
+        if drawn.is_some() {
+            p.put(r.left, r.top, w, h, &self.buf, w as usize);
+        } else {
+            p.fill(r, bg);
+        }
+    }
+}
+
+fn open_thumbnail(main: HWND) {
+    let mut spec = Spec::tool("Thumbnail", 108, 92, true);
+    spec.min_size = (52, 36);
+    let pos = place(THUMBNAIL, main, 420, 90);
+    let logic = ThumbnailLogic { buf: Vec::new() };
+    panel::open_tool(main, THUMBNAIL, spec, vec![Control::fill(1)], Box::new(logic), pos);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paint_core::Document;
+
+    /// A history root -> a -> b, then back to a and a new branch c:
+    /// the timeline lists by age, the tree each branch's newest first.
+    #[test]
+    fn history_orders() {
+        let mut doc = Document::new(4, 4, 0xFFFF_FFFF);
+        let mut h: History<()> = History::new(&doc, "New", ());
+        let a = h.commit(&mut doc, "Pencil", ());
+        let b = h.commit(&mut doc, "Brush", ());
+        h.undo(&mut doc);
+        let c = h.commit(&mut doc, "Text", ());
+        let root = h.root();
+        let linear: Vec<NodeId> = history_order(&h, false).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(linear, [root, a, b, c]);
+        let tree = history_order(&h, true);
+        assert_eq!(tree, [(root, 0), (a, 1), (c, 2), (b, 2)]);
+
+        let (ids, items, sel) = history_items(&h, true);
+        assert_eq!(ids[sel.unwrap()], c);
+        assert_eq!(items[0].text, "New (Start of History)");
+        assert!(items[sel.unwrap()].bold);
+        // b is off the current branch: grey; a is an ancestor: not.
+        let at = |id| ids.iter().position(|&x| x == id).unwrap();
+        assert!(items[at(b)].dim && !items[at(a)].dim);
+        assert_eq!(items[at(c)].indent, 16);
+        assert!(items[at(a)].icon.is_some() && items[0].icon.is_none());
+    }
+
+    #[test]
+    fn thumbnail_follows_the_scroll_fraction() {
+        let mut main = View::new(1000, 800, 4);
+        main.set_viewport(300, 200);
+        main.zoom_pct = 200;
+        main.scroll_x = main.max_scroll_x();
+        main.scroll_y = 0;
+        let t = thumbnail_view(&main, 108, 92);
+        assert_eq!((t.scroll_x, t.scroll_y), (1000 - 108, 0));
+        // An image the thumbnail holds whole is not scrolled.
+        let small = View::new(50, 40, 4);
+        let t = thumbnail_view(&small, 108, 92);
+        assert_eq!((t.scroll_x, t.scroll_y), (0, 0));
+    }
+}

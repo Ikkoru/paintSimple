@@ -54,6 +54,18 @@ pub static AIRBRUSH_SIZES: Sprite = sprite!("options-airbrush-size");
 /// Opaque above transparent, 35 x 23 each, sharing row 22.
 pub static TRANSPARENCY: Sprite = sprite!("options-transparency");
 
+/// The program's icon, 16 x 16 and 32 x 32.
+pub static ICON_16: Sprite = sprite!("icon-16");
+pub static ICON_32: Sprite = sprite!("icon-32");
+/// The Fonts toolbar's Bold, Italic, Underline (and vertical text,
+/// unused) pictures, 16 x 15 each, left to right.
+pub static TEXT_TOOLS: Sprite = sprite!("text-tools");
+/// The Stretch and Skew dialog's pictures, 32 x 32 each.
+pub static STRETCH_X: Sprite = sprite!("transforms/stretch-x");
+pub static STRETCH_Y: Sprite = sprite!("transforms/stretch-y");
+pub static SKEW_X: Sprite = sprite!("transforms/skew-x");
+pub static SKEW_Y: Sprite = sprite!("transforms/skew-y");
+
 pub static CURSOR_PRECISE: Sprite = sprite!("cursors/precise");
 pub static CURSOR_PRECISE_DOTTED: Sprite = sprite!("cursors/precise-dotted");
 pub static CURSOR_PENCIL: Sprite = sprite!("cursors/pencil");
@@ -78,6 +90,12 @@ mod tests {
         assert_eq!((MAGNIFICATION.w, MAGNIFICATION.h), (92, 9));
         assert_eq!((AIRBRUSH_SIZES.w, AIRBRUSH_SIZES.h), (72, 24));
         assert_eq!((TRANSPARENCY.w, TRANSPARENCY.h), (35, 45));
+        assert_eq!((ICON_16.w, ICON_16.h), (16, 16));
+        assert_eq!((ICON_32.w, ICON_32.h), (32, 32));
+        assert_eq!((TEXT_TOOLS.w, TEXT_TOOLS.h), (186, 15));
+        for c in [&STRETCH_X, &STRETCH_Y, &SKEW_X, &SKEW_Y] {
+            assert_eq!((c.w, c.h), (32, 32));
+        }
         for c in [
             &CURSOR_PRECISE,
             &CURSOR_PRECISE_DOTTED,

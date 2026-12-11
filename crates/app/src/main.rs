@@ -13,17 +13,23 @@ mod canvas_gpu;
 mod chrome;
 mod clipboard;
 mod codec;
+mod colorpick;
 mod commands;
 mod cursor;
 mod dialogs;
+mod draw;
 mod files;
 mod flip;
+mod frame;
 mod gdi;
 mod integration;
+mod panel;
 mod shared;
 mod text;
 mod timing;
+mod toolwin;
 mod ui;
+mod widgets;
 
 use std::sync::{Arc, mpsc};
 

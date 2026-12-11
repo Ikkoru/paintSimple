@@ -42,6 +42,10 @@ pub struct Args {
     pub timing_log: Option<PathBuf>,
 }
 
+/// jspaint's default canvas size: a new picture's, and Image > Attributes'
+/// Default.
+pub const DEFAULT_SIZE: (u32, u32) = (683, 384);
+
 pub fn parse() -> Args {
     let mut a = Args {
         presenter: Presenter::Auto,
@@ -52,8 +56,7 @@ pub fn parse() -> Args {
         transitions: false,
         topmost: false,
         zoom_pct: 100,
-        // jspaint's default canvas size.
-        size: (683, 384),
+        size: DEFAULT_SIZE,
         exit_after_first_frame: false,
         timing_log: None,
     };

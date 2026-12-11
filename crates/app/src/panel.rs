@@ -1,0 +1,2806 @@
+//! Windows 98 dialog boxes and tool windows, drawn by the program: a
+//! frame, a caption with a close button, and controls (push buttons,
+//! check boxes, radio buttons, group boxes, labels, edit boxes, combo
+//! boxes with drop-down lists, list boxes, toggle buttons, pictures and
+//! areas a dialog draws itself). Every control lives in one window: a
+//! [`Form`] holds them, the focus and the layout; a dialog's [`Logic`]
+//! answers their events.
+//!
+//! Keyboard handling follows Windows dialogs: Tab and Shift+Tab move
+//! between tab stops, the arrow keys move within a group of radio
+//! buttons, Space presses the focused button, Enter the default one (or
+//! the focused one), Esc Cancel, and Alt with a label's underlined letter
+//! (or the letter alone where the focus takes no text) acts on the
+//! control the label names.
+//!
+//! A dialog runs its own modal loop ([`modal`]) with the main window and
+//! the tool windows disabled. Tool windows ([`open_tool`]) are modeless,
+//! do not take activation from the main window unless a click lands in
+//! a text field, and draw their caption active while the app is.
+//!
+//! Re-entrancy: a panel's state sits in a `RefCell`, borrowed while one
+//! of its messages is handled. Work that sends messages back to the
+//! panel or calls into the rest of the app (capturing the mouse, opening
+//! the drop-down list, applying a dialog's choice, a nested message box)
+//! is queued as an [`Op`] and runs after the borrow ends.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, ClientToScreen, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, EndPaint, GetMonitorInfoW, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetActiveWindow, SetCapture, VIRTUAL_KEY,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCaretBlinkTime, GetClientRect,
+    GetCursorPos, GetMessageW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_IBEAM, IsWindow, KillTimer, LoadCursorW, MA_ACTIVATE,
+    MA_NOACTIVATE, MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::art::Sprite;
+use crate::draw::{
+    self, ARROW_DOWN, Align, CAPTION_BUTTON, CHECK_SIZE, Caption, Fonts, Glyph, Painter, RADIO_SIZE,
+    SMALL_CAPTION_BUTTON, Surface, contains, height, inset, offset, rc, scaled, width, xywh,
+};
+use crate::widgets::{Filter, ScrollBar, ScrollPart, TextField, mnemonic};
+
+pub const IDOK: u32 = 1;
+pub const IDCANCEL: u32 = 2;
+
+const DIALOG_CLASS: PCWSTR = w!("paintSimple.Dialog");
+const TOOL_CLASS: PCWSTR = w!("paintSimple.Tool");
+const DROP_CLASS: PCWSTR = w!("paintSimple.DropList");
+const CARET_TIMER: usize = 1;
+/// A scroll bar's width and its arrow buttons' height, at 100%.
+const SCROLL_W: i32 = 16;
+/// A combo box's drop-down button's width, at 100%.
+const COMBO_BUTTON: i32 = 16;
+/// The text box's left margin inside an edit box's border, at 100%.
+const TEXT_MARGIN: i32 = 2;
+const ARROW_UP: [&str; 4] = ["...k...", "..kkk..", ".kkkkk.", "kkkkkkk"];
+
+/// A panel's kind of window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// A modal dialog: a dialog frame, a full caption with a close
+    /// button.
+    Dialog,
+    /// A tool window: a thin caption with a small close button.
+    Tool,
+    /// A tool window the user can resize by its border.
+    ToolSizable,
+}
+
+impl Style {
+    /// The frame's thickness at 100%: a dialog frame, or a sizing frame.
+    fn border(self) -> i32 {
+        if self == Style::Dialog { 3 } else { 4 }
+    }
+
+    fn caption(self) -> i32 {
+        if self == Style::Dialog { 18 } else { 15 }
+    }
+
+    fn close_button(self) -> ((i32, i32), Glyph) {
+        if self == Style::Dialog { (CAPTION_BUTTON, Glyph::Close) } else { (SMALL_CAPTION_BUTTON, Glyph::SmallClose) }
+    }
+
+    fn is_tool(self) -> bool {
+        self != Style::Dialog
+    }
+}
+
+/// What a panel looks like before its controls.
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub title: String,
+    pub style: Style,
+    /// The content's size, at 100%.
+    pub size: (i32, i32),
+    /// The smallest content a sizable tool window keeps, at 100%.
+    pub min_size: (i32, i32),
+    /// The close button works (a message box asking Yes or No has none
+    /// that does).
+    pub can_close: bool,
+}
+
+impl Spec {
+    pub fn dialog(title: &str, w: i32, h: i32) -> Self {
+        Self { title: title.into(), style: Style::Dialog, size: (w, h), min_size: (w, h), can_close: true }
+    }
+
+    pub fn tool(title: &str, w: i32, h: i32, sizable: bool) -> Self {
+        let style = if sizable { Style::ToolSizable } else { Style::Tool };
+        Self { title: title.into(), style, size: (w, h), min_size: (w, h), can_close: true }
+    }
+}
+
+/// Pixel art for a toggle button, a picture or a list item.
+#[derive(Clone, Copy)]
+pub enum Art {
+    /// Part `(x, y, w, h)` of a sprite; its black pixels take the theme's
+    /// text colour.
+    Sprite(&'static Sprite, (i32, i32, i32, i32)),
+    /// Rows of `k` (text colour) and `g` (shadow colour).
+    Rows(&'static [&'static str]),
+}
+
+impl Art {
+    fn size(&self) -> (i32, i32) {
+        match self {
+            Art::Sprite(_, (_, _, w, h)) => (*w, *h),
+            Art::Rows(rows) => (rows.first().map_or(0, |r| r.len() as i32), rows.len() as i32),
+        }
+    }
+
+    fn draw(&self, p: &mut Painter, x: i32, y: i32, enabled: bool) {
+        let t = p.t;
+        let ink = |c: u32| if c == 0xFF00_0000 { t.text } else { c };
+        if !enabled {
+            let s = p.s;
+            match self {
+                Art::Sprite(sp, part) => {
+                    p.sprite(sp, *part, x + s, y + s, |_| t.hilight);
+                    p.sprite(sp, *part, x, y, |_| t.shadow);
+                }
+                Art::Rows(rows) => {
+                    p.glyph(rows, x + s, y + s, |ch| (ch != b'.').then_some(t.hilight));
+                    p.glyph(rows, x, y, |ch| (ch != b'.').then_some(t.shadow));
+                }
+            }
+            return;
+        }
+        match self {
+            Art::Sprite(sp, part) => p.sprite(sp, *part, x, y, ink),
+            Art::Rows(rows) => p.glyph(rows, x, y, |ch| match ch {
+                b'k' => Some(t.text),
+                b'g' => Some(t.shadow),
+                _ => None,
+            }),
+        }
+    }
+}
+
+/// A list box's line.
+#[derive(Clone, Default)]
+pub struct Item {
+    pub text: String,
+    /// Pixels in from the left, at 100%.
+    pub indent: i32,
+    pub icon: Option<Art>,
+    pub bold: bool,
+    /// Greyed: not on the path to the current state.
+    pub dim: bool,
+}
+
+pub enum Kind {
+    Label { align: Align, wrap: bool },
+    /// A push button; the default one answers Enter.
+    Button { default: bool },
+    Check { checked: bool },
+    /// A radio button; the buttons with the same `group` exclude each
+    /// other and share one tab stop.
+    Radio { checked: bool, group: u32 },
+    Group,
+    /// An etched horizontal line.
+    Separator,
+    Edit { field: TextField, scroll: i32 },
+    Combo { field: TextField, scroll: i32, items: Vec<String>, editable: bool, rows: i32 },
+    /// `highlight`: the chosen line shows in the selection colours;
+    /// otherwise only the focus rectangle marks it.
+    List { items: Vec<Item>, sel: Option<usize>, bar: ScrollBar, highlight: bool },
+    Toggle { on: bool, art: Art },
+    Image(Art),
+    /// A system icon, `size` square at 100%.
+    Icon(windows::Win32::UI::WindowsAndMessaging::HICON, i32),
+    /// Drawn and handled by the dialog's [`Logic`]; `fill` makes it
+    /// cover the whole content area.
+    Custom { focusable: bool, fill: bool },
+}
+
+pub struct Control {
+    /// How the dialog's logic names it; 0 for controls it never asks
+    /// about.
+    pub id: u32,
+    pub kind: Kind,
+    /// At 100%, from the content's top-left corner.
+    pub rect: RECT,
+    pub text: String,
+    pub enabled: bool,
+    /// Takes no focus when clicked: a toolbar's button.
+    pub no_focus: bool,
+    /// A click on it while it is disabled still reaches the logic, as
+    /// jspaint's greyed rotation angles choose Rotate by angle.
+    pub wake: bool,
+}
+
+impl Control {
+    pub fn new(id: u32, kind: Kind, (x, y, w, h): (i32, i32, i32, i32), text: &str) -> Self {
+        Self { id, kind, rect: xywh(x, y, w, h), text: text.into(), enabled: true, no_focus: false, wake: false }
+    }
+
+    pub fn label(text: &str, r: (i32, i32, i32, i32)) -> Self {
+        Self::new(0, Kind::Label { align: Align::Left, wrap: false }, r, text)
+    }
+
+    pub fn label_id(id: u32, text: &str, r: (i32, i32, i32, i32), align: Align) -> Self {
+        Self::new(id, Kind::Label { align, wrap: false }, r, text)
+    }
+
+    pub fn wrapped(id: u32, text: &str, r: (i32, i32, i32, i32)) -> Self {
+        Self::new(id, Kind::Label { align: Align::Left, wrap: true }, r, text)
+    }
+
+    pub fn button(id: u32, text: &str, r: (i32, i32, i32, i32)) -> Self {
+        Self::new(id, Kind::Button { default: false }, r, text)
+    }
+
+    pub fn default_button(id: u32, text: &str, r: (i32, i32, i32, i32)) -> Self {
+        Self::new(id, Kind::Button { default: true }, r, text)
+    }
+
+    pub fn check(id: u32, text: &str, r: (i32, i32, i32, i32), checked: bool) -> Self {
+        Self::new(id, Kind::Check { checked }, r, text)
+    }
+
+    pub fn radio(id: u32, text: &str, r: (i32, i32, i32, i32), group: u32, checked: bool) -> Self {
+        Self::new(id, Kind::Radio { checked, group }, r, text)
+    }
+
+    pub fn group(text: &str, r: (i32, i32, i32, i32)) -> Self {
+        Self::new(0, Kind::Group, r, text)
+    }
+
+    pub fn separator(r: (i32, i32, i32, i32)) -> Self {
+        Self::new(0, Kind::Separator, r, "")
+    }
+
+    pub fn edit(id: u32, r: (i32, i32, i32, i32), text: &str, filter: Filter, max_len: usize) -> Self {
+        Self::new(id, Kind::Edit { field: TextField::new(text, filter, max_len), scroll: 0 }, r, "")
+    }
+
+    pub fn combo(
+        id: u32,
+        r: (i32, i32, i32, i32),
+        items: Vec<String>,
+        text: &str,
+        editable: bool,
+        filter: Filter,
+        rows: i32,
+    ) -> Self {
+        let field = TextField::new(text, filter, 0);
+        Self::new(id, Kind::Combo { field, scroll: 0, items, editable, rows }, r, "")
+    }
+
+    pub fn list(id: u32, r: (i32, i32, i32, i32), highlight: bool) -> Self {
+        Self::new(id, Kind::List { items: Vec::new(), sel: None, bar: ScrollBar::default(), highlight }, r, "")
+    }
+
+    pub fn toggle(id: u32, r: (i32, i32, i32, i32), art: Art, on: bool, tip: &str) -> Self {
+        let mut c = Self::new(id, Kind::Toggle { on, art }, r, tip);
+        c.no_focus = true;
+        c
+    }
+
+    pub fn image(art: Art, (x, y): (i32, i32)) -> Self {
+        let (w, h) = art.size();
+        Self::new(0, Kind::Image(art), (x, y, w, h), "")
+    }
+
+    pub fn icon(icon: windows::Win32::UI::WindowsAndMessaging::HICON, (x, y): (i32, i32), size: i32) -> Self {
+        Self::new(0, Kind::Icon(icon, size), (x, y, size, size), "")
+    }
+
+    pub fn custom(id: u32, r: (i32, i32, i32, i32), focusable: bool) -> Self {
+        Self::new(id, Kind::Custom { focusable, fill: false }, r, "")
+    }
+
+    pub fn fill(id: u32) -> Self {
+        Self::new(id, Kind::Custom { focusable: false, fill: true }, (0, 0, 0, 0), "")
+    }
+
+    pub fn disabled(mut self) -> Self {
+        self.enabled = false;
+        self
+    }
+
+    pub fn waking(mut self) -> Self {
+        self.wake = true;
+        self
+    }
+
+    fn interactive(&self) -> bool {
+        !matches!(self.kind, Kind::Label { .. } | Kind::Group | Kind::Separator | Kind::Image(_) | Kind::Icon(..))
+    }
+
+    fn takes_text(&self) -> bool {
+        matches!(self.kind, Kind::Edit { .. } | Kind::Combo { editable: true, .. })
+    }
+}
+
+/// What happened to a control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A button was pressed; a check box, radio button or toggle changed.
+    Click,
+    /// An edit box's or combo box's text changed by typing.
+    Changed,
+    /// A combo box's or list box's line was chosen.
+    Selected(usize),
+    /// A list box's line was double-clicked, or Enter pressed on it.
+    Activate(usize),
+    /// Enter in an edit box or combo box: `Action::Pass` lets the default
+    /// button have it.
+    Commit,
+    /// The pointer over a custom control: pixels from its top-left.
+    Mouse(Mouse, i32, i32),
+    /// A key while a custom control has the focus.
+    Key(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouse {
+    Down,
+    DoubleClick,
+    Move,
+    Up,
+}
+
+/// What the panel does after an event.
+pub enum Action {
+    None,
+    /// Not handled: the panel's own handling goes ahead.
+    Pass,
+    /// Ends the dialog, or closes the tool window.
+    Close,
+    /// Runs once the panel's state is free: anything that calls into the
+    /// rest of the app or opens another window.
+    Later(Box<dyn FnOnce()>),
+}
+
+/// For getting a dialog's logic back as its own type.
+pub trait AsAny: Any {
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+impl<T: Any> AsAny for T {
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// A dialog's behaviour: what its controls do, and how its custom
+/// controls look.
+pub trait Logic: AsAny {
+    fn event(&mut self, form: &mut Form, id: u32, e: Event) -> Action;
+
+    /// Draws custom control `id` in `r` (client pixels).
+    fn paint(&mut self, _p: &mut Painter, _form: &Form, _id: u32, _r: RECT) {}
+
+    /// A sizable tool window changed size.
+    fn resized(&mut self, _form: &mut Form) {}
+}
+
+/// A panel's controls, focus and layout.
+pub struct Form {
+    pub hwnd: HWND,
+    /// The UI scale.
+    pub s: i32,
+    pub controls: Vec<Control>,
+    pub focus: Option<usize>,
+    pub fonts: Fonts,
+    /// The content area, in client pixels.
+    pub content: RECT,
+    resize: Option<(i32, i32)>,
+}
+
+impl Form {
+    pub fn new(controls: Vec<Control>, s: i32) -> Self {
+        Self {
+            hwnd: HWND::default(),
+            s,
+            controls,
+            focus: None,
+            fonts: draw::fonts(96 * s as u32),
+            content: RECT::default(),
+            resize: None,
+        }
+    }
+
+    pub fn index(&self, id: u32) -> Option<usize> {
+        if id == 0 { None } else { self.controls.iter().position(|c| c.id == id) }
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Control> {
+        self.index(id).map(|i| &self.controls[i])
+    }
+
+    pub fn get_mut(&mut self, id: u32) -> Option<&mut Control> {
+        self.index(id).map(|i| &mut self.controls[i])
+    }
+
+    /// An edit box's or combo box's text, or another control's label.
+    pub fn text(&self, id: u32) -> String {
+        match self.get(id).map(|c| (&c.kind, &c.text)) {
+            Some((Kind::Edit { field, .. } | Kind::Combo { field, .. }, _)) => field.text(),
+            Some((_, t)) => t.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// The text as a number, if it is one.
+    pub fn number(&self, id: u32) -> Option<f64> {
+        self.text(id).trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+
+    pub fn set_text(&mut self, id: u32, text: &str) {
+        let Some(i) = self.index(id) else { return };
+        match &mut self.controls[i].kind {
+            Kind::Edit { field, scroll } | Kind::Combo { field, scroll, .. } => {
+                field.set_text(text);
+                *scroll = 0;
+                self.fix_scroll(i);
+            }
+            _ => self.controls[i].text = text.into(),
+        }
+    }
+
+    pub fn checked(&self, id: u32) -> bool {
+        matches!(
+            self.get(id).map(|c| &c.kind),
+            Some(Kind::Check { checked: true } | Kind::Radio { checked: true, .. } | Kind::Toggle { on: true, .. })
+        )
+    }
+
+    /// Checks or clears a check box, radio button or toggle; checking a
+    /// radio button clears the others of its group.
+    pub fn set_checked(&mut self, id: u32, on: bool) {
+        let Some(i) = self.index(id) else { return };
+        self.set_checked_at(i, on);
+    }
+
+    fn set_checked_at(&mut self, i: usize, on: bool) {
+        let group = match &mut self.controls[i].kind {
+            Kind::Check { checked } => {
+                *checked = on;
+                None
+            }
+            Kind::Toggle { on: o, .. } => {
+                *o = on;
+                None
+            }
+            Kind::Radio { checked, group } => {
+                *checked = on;
+                on.then_some(*group)
+            }
+            _ => None,
+        };
+        if let Some(g) = group {
+            for (j, c) in self.controls.iter_mut().enumerate() {
+                if let Kind::Radio { checked, group } = &mut c.kind
+                    && *group == g
+                    && j != i
+                {
+                    *checked = false;
+                }
+            }
+        }
+    }
+
+    pub fn set_enabled(&mut self, id: u32, on: bool) {
+        if let Some(c) = self.get_mut(id) {
+            c.enabled = on;
+        }
+    }
+
+    pub fn enabled(&self, id: u32) -> bool {
+        self.get(id).is_some_and(|c| c.enabled)
+    }
+
+    /// Moves the focus to `id`, selecting an edit box's text, as Tab does.
+    pub fn focus_on(&mut self, id: u32) {
+        if let Some(i) = self.index(id) {
+            self.focus_select(i);
+        }
+    }
+
+    fn focus_select(&mut self, i: usize) {
+        self.focus = Some(i);
+        if let Kind::Edit { field, .. } | Kind::Combo { field, editable: true, .. } = &mut self.controls[i].kind {
+            field.select_all();
+            self.fix_scroll(i);
+        }
+    }
+
+    pub fn select_all(&mut self, id: u32) {
+        if let Some(Kind::Edit { field, .. } | Kind::Combo { field, .. }) = self.get_mut(id).map(|c| &mut c.kind) {
+            field.select_all();
+        }
+    }
+
+    /// A combo box's lines.
+    pub fn set_items(&mut self, id: u32, items: Vec<String>) {
+        if let Some(Kind::Combo { items: it, .. }) = self.get_mut(id).map(|c| &mut c.kind) {
+            *it = items;
+        }
+    }
+
+    pub fn items(&self, id: u32) -> &[String] {
+        match self.get(id).map(|c| &c.kind) {
+            Some(Kind::Combo { items, .. }) => items,
+            _ => &[],
+        }
+    }
+
+    /// A list box's lines and chosen line, which scrolls into view.
+    pub fn set_list(&mut self, id: u32, items: Vec<Item>, sel: Option<usize>) {
+        let Some(i) = self.index(id) else { return };
+        if let Kind::List { items: it, sel: s, .. } = &mut self.controls[i].kind {
+            *it = items;
+            *s = sel;
+        }
+        self.sync_list(i);
+        if let (Some(k), Kind::List { bar, .. }) = (sel, &mut self.controls[i].kind) {
+            bar.show(k as i32);
+        }
+    }
+
+    pub fn list_sel(&self, id: u32) -> Option<usize> {
+        match self.get(id).map(|c| &c.kind) {
+            Some(Kind::List { sel, .. }) => *sel,
+            _ => None,
+        }
+    }
+
+    /// Asks for the content to become `w` x `h` (at 100%).
+    pub fn set_size(&mut self, w: i32, h: i32) {
+        self.resize = Some((w, h));
+    }
+
+    /// A rectangle at 100% in content coordinates, in client pixels.
+    pub fn px(&self, r: RECT) -> RECT {
+        offset(scaled(r, self.s), self.content.left, self.content.top)
+    }
+
+    /// Control `i`'s rectangle in client pixels.
+    pub fn rect(&self, i: usize) -> RECT {
+        match self.controls[i].kind {
+            Kind::Custom { fill: true, .. } => self.content,
+            _ => self.px(self.controls[i].rect),
+        }
+    }
+
+    pub fn rect_of(&self, id: u32) -> Option<RECT> {
+        self.index(id).map(|i| self.rect(i))
+    }
+
+    fn focusable(&self, i: usize) -> bool {
+        let c = &self.controls[i];
+        c.enabled
+            && !c.no_focus
+            && match c.kind {
+                Kind::Button { .. }
+                | Kind::Check { .. }
+                | Kind::Radio { .. }
+                | Kind::Edit { .. }
+                | Kind::Combo { .. }
+                | Kind::List { .. }
+                | Kind::Toggle { .. } => true,
+                Kind::Custom { focusable, .. } => focusable,
+                _ => false,
+            }
+    }
+
+    /// A radio group has one tab stop: its checked button, or its first
+    /// one while none is checked.
+    fn tab_stop(&self, i: usize) -> bool {
+        if !self.focusable(i) {
+            return false;
+        }
+        let Kind::Radio { checked, group } = self.controls[i].kind else { return true };
+        if checked {
+            return true;
+        }
+        let members: Vec<usize> = (0..self.controls.len())
+            .filter(|&j| matches!(self.controls[j].kind, Kind::Radio { group: g, .. } if g == group))
+            .filter(|&j| self.focusable(j))
+            .collect();
+        let any_checked = members.iter().any(|&j| matches!(self.controls[j].kind, Kind::Radio { checked: true, .. }));
+        !any_checked && members.first() == Some(&i)
+    }
+
+    /// Tab (forward) or Shift+Tab: the next tab stop, wrapping.
+    pub fn tab(&mut self, back: bool) -> Option<usize> {
+        let n = self.controls.len();
+        if n == 0 {
+            return None;
+        }
+        let start = self.focus.unwrap_or(if back { 0 } else { n - 1 });
+        for k in 1..=n {
+            let i = if back { (start + n * 2 - k) % n } else { (start + k) % n };
+            if self.tab_stop(i) {
+                self.focus_select(i);
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// The radio button after (`dir` 1) or before (-1) `i` in its group,
+    /// wrapping, skipping disabled ones.
+    fn radio_step(&self, i: usize, dir: i32) -> Option<usize> {
+        let Kind::Radio { group, .. } = self.controls[i].kind else { return None };
+        let members: Vec<usize> = (0..self.controls.len())
+            .filter(|&j| matches!(self.controls[j].kind, Kind::Radio { group: g, .. } if g == group))
+            .filter(|&j| self.focusable(j) || j == i)
+            .collect();
+        let at = members.iter().position(|&j| j == i)? as i32;
+        let n = members.len() as i32;
+        let next = members[(at + dir).rem_euclid(n) as usize];
+        (next != i).then_some(next)
+    }
+
+    /// The control a mnemonic letter acts on: the control itself, or for
+    /// a label or group box the next control that takes the focus.
+    /// Several with one letter take turns, from the focus on.
+    fn mnemonic_target(&self, ch: char) -> Option<usize> {
+        let ch = ch.to_ascii_lowercase();
+        let n = self.controls.len();
+        let start = self.focus.map_or(0, |f| f + 1);
+        for k in 0..n {
+            let j = (start + k) % n;
+            let c = &self.controls[j];
+            if !c.enabled || c.takes_text() || matches!(c.kind, Kind::List { .. }) || mnemonic(&c.text) != Some(ch) {
+                continue;
+            }
+            return match c.kind {
+                Kind::Label { .. } | Kind::Group => (j + 1..n).find(|&i| self.focusable(i)),
+                _ => Some(j),
+            };
+        }
+        None
+    }
+
+    fn default_button(&self) -> Option<usize> {
+        self.controls.iter().position(|c| matches!(c.kind, Kind::Button { default: true }) && c.enabled)
+    }
+
+    /// The text box of an edit box or editable combo box, in client
+    /// pixels.
+    fn text_area(&self, i: usize) -> RECT {
+        let r = self.rect(i);
+        let s = self.s;
+        let inner = inset(r, 2 * s);
+        let right = match self.controls[i].kind {
+            Kind::Combo { .. } => inner.right - COMBO_BUTTON * s - s,
+            _ => inner.right - s,
+        };
+        rc(inner.left + TEXT_MARGIN * s, inner.top, right, inner.bottom)
+    }
+
+    fn combo_button(&self, i: usize) -> RECT {
+        let inner = inset(self.rect(i), 2 * self.s);
+        rc(inner.right - COMBO_BUTTON * self.s, inner.top, inner.right, inner.bottom)
+    }
+
+    /// Scrolls an edit box's text so its caret shows.
+    fn fix_scroll(&mut self, i: usize) {
+        let area = self.text_area(i);
+        let font = self.fonts.normal;
+        if let Kind::Edit { field, scroll } | Kind::Combo { field, scroll, .. } = &mut self.controls[i].kind {
+            let edges = draw::char_edges(font, &field.text());
+            let w = width(&area).max(1);
+            let x = edges[field.caret().min(edges.len() - 1)];
+            let total = *edges.last().unwrap_or(&0);
+            if x - *scroll > w - self.s {
+                *scroll = x - w + self.s;
+            }
+            if x < *scroll {
+                *scroll = x;
+            }
+            *scroll = (*scroll).min((total - w + self.s).max(0)).max(0);
+        }
+    }
+
+    /// A list box's lines area, line height and lines shown.
+    fn list_metrics(&self, i: usize) -> (RECT, i32, i32) {
+        let inner = inset(self.rect(i), 2 * self.s);
+        let Kind::List { items, bar, .. } = &self.controls[i].kind else { return (inner, 1, 1) };
+        let line = list_line(items, self.fonts.line, self.s);
+        let rows = (height(&inner) / line).max(1);
+        let lines = if bar.total > rows { rc(inner.left, inner.top, inner.right - SCROLL_W * self.s, inner.bottom) } else { inner };
+        (lines, line, rows)
+    }
+
+    fn sync_list(&mut self, i: usize) {
+        let (_, _, rows) = self.list_metrics(i);
+        if let Kind::List { items, bar, .. } = &mut self.controls[i].kind {
+            bar.total = items.len() as i32;
+            bar.page = rows;
+            bar.set_pos(bar.pos);
+        }
+    }
+}
+
+/// A list's line height: room for a 16-pixel icon if any line has one.
+fn list_line(items: &[Item], font_line: i32, s: i32) -> i32 {
+    if items.iter().any(|it| it.icon.is_some()) { font_line.max(16 * s) + 4 * s } else { font_line }
+}
+
+/// What the mouse holds down in a panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    /// The close button, and whether the pointer is over it.
+    Close(bool),
+    /// A button, check box, radio button or toggle.
+    Control(usize, bool),
+    /// Selecting text in an edit box.
+    Text(usize),
+    /// A list's scroll-bar thumb: the position and pointer y it started at.
+    Thumb(usize, i32, i32),
+    /// A list's scroll-bar arrow or track.
+    Bar(usize, ScrollPart),
+    /// Choosing lines in a list.
+    Rows(usize),
+    Custom(usize),
+}
+
+/// A combo box's open drop-down list.
+struct Drop {
+    hwnd: HWND,
+    ctl: usize,
+    hover: Option<usize>,
+    bar: ScrollBar,
+    line: i32,
+    /// The thumb held: position and pointer y it started at.
+    thumb: Option<(i32, i32)>,
+}
+
+/// Work that runs after a panel's state is released.
+enum Op {
+    Capture,
+    Release,
+    OpenDrop(usize),
+    CloseDrop,
+    Close,
+    Later(Box<dyn FnOnce()>),
+    /// Gives activation back to the main window (a tool window's Esc, or
+    /// a font chosen).
+    ReturnFocus,
+    Resize,
+    Caret(bool),
+}
+
+struct Panel {
+    spec: Spec,
+    form: Form,
+    logic: Box<dyn Logic>,
+    /// A tool window's name, for finding it; empty for dialogs.
+    key: &'static str,
+    /// A dialog's caption is active.
+    active: bool,
+    has_focus: bool,
+    press: Option<Press>,
+    /// Space held on a button.
+    key_press: Option<usize>,
+    drop: Option<Drop>,
+    ops: Vec<Op>,
+    /// A dialog's modal loop ends.
+    done: bool,
+    caret_on: bool,
+    high_surrogate: Option<u16>,
+    /// The client area's size in pixels.
+    size: (i32, i32),
+}
+
+/// An open panel: its window, its tool-window name (empty for a
+/// dialog), kept outside its state so finding it never needs a borrow.
+struct Entry {
+    hwnd: HWND,
+    key: &'static str,
+    cell: Rc<RefCell<Panel>>,
+}
+
+thread_local! {
+    static PANELS: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+    static SURFACE: RefCell<Surface> = RefCell::new(Surface::new());
+    static REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn lookup(hwnd: HWND) -> Option<Rc<RefCell<Panel>>> {
+    PANELS.with(|p| p.borrow().iter().find(|e| e.hwnd == hwnd).map(|e| e.cell.clone()))
+}
+
+fn remove(hwnd: HWND) -> Option<Rc<RefCell<Panel>>> {
+    PANELS.with(|p| {
+        let mut p = p.borrow_mut();
+        let i = p.iter().position(|e| e.hwnd == hwnd)?;
+        Some(p.remove(i).cell)
+    })
+}
+
+fn scale_for(dpi: u32) -> i32 {
+    (((dpi + 48) / 96) as i32).max(1)
+}
+
+fn key_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: reads this thread's keyboard state.
+    unsafe { GetKeyState(vk.0 as i32) < 0 }
+}
+
+fn point_from(lp: LPARAM) -> (i32, i32) {
+    ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
+fn invalidate(hwnd: HWND) {
+    // SAFETY: only queues a WM_PAINT; a stale handle fails harmlessly.
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+}
+
+impl Panel {
+    fn s(&self) -> i32 {
+        self.form.s
+    }
+
+    /// The window's size for a content size at 100%.
+    fn window_size(style: Style, (w, h): (i32, i32), s: i32) -> (i32, i32) {
+        let b = style.border() * s;
+        (w * s + 2 * b, h * s + 2 * b + style.caption() * s)
+    }
+
+    fn caption_rect(&self) -> RECT {
+        let s = self.s();
+        let b = self.spec.style.border() * s;
+        rc(b, b, self.size.0 - b, b + self.spec.style.caption() * s)
+    }
+
+    fn close_rect(&self) -> RECT {
+        let s = self.s();
+        let c = self.caption_rect();
+        let ((bw, bh), _) = self.spec.style.close_button();
+        let top = c.top + 2 * s;
+        rc(c.right - 2 * s - bw * s, top, c.right - 2 * s, top + bh * s)
+    }
+
+    fn layout(&mut self) {
+        let s = self.s();
+        let b = self.spec.style.border() * s;
+        let top = b + self.spec.style.caption() * s;
+        self.form.content = rc(b, top, (self.size.0 - b).max(b), (self.size.1 - b).max(top));
+        for i in 0..self.form.controls.len() {
+            if matches!(self.form.controls[i].kind, Kind::List { .. }) {
+                self.form.sync_list(i);
+            }
+        }
+    }
+
+    /// Focus cues show in a dialog, and in a tool window that has the
+    /// keyboard.
+    fn show_focus(&self) -> bool {
+        !self.spec.style.is_tool() || self.has_focus
+    }
+
+    fn fire(&mut self, id: u32, e: Event) -> bool {
+        let a = self.logic.event(&mut self.form, id, e);
+        self.act(a)
+    }
+
+    /// Carries out an action; false when it was `Pass`.
+    fn act(&mut self, a: Action) -> bool {
+        match a {
+            Action::None => {}
+            Action::Pass => return false,
+            Action::Close => self.ops.push(Op::Close),
+            Action::Later(f) => self.ops.push(Op::Later(f)),
+        }
+        if self.form.resize.is_some() {
+            self.ops.push(Op::Resize);
+        }
+        true
+    }
+
+    /// A button, check box, radio button or toggle was pressed.
+    fn activate(&mut self, i: usize) {
+        let id = self.form.controls[i].id;
+        match self.form.controls[i].kind {
+            Kind::Check { checked } => self.form.set_checked_at(i, !checked),
+            Kind::Toggle { on, .. } => self.form.set_checked_at(i, !on),
+            Kind::Radio { .. } => self.form.set_checked_at(i, true),
+            _ => {}
+        }
+        self.fire(id, Event::Click);
+    }
+
+    /// Cancel: the close button, Esc, Alt+F4.
+    fn cancel(&mut self) {
+        if !self.spec.can_close {
+            return;
+        }
+        if let Some(i) = self.form.index(IDCANCEL)
+            && !self.form.controls[i].enabled
+        {
+            return;
+        }
+        self.fire(IDCANCEL, Event::Click);
+    }
+
+    fn hit_control(&self, x: i32, y: i32) -> Option<usize> {
+        (0..self.form.controls.len()).rev().find(|&i| {
+            let c = &self.form.controls[i];
+            c.interactive() && (c.enabled || c.wake) && contains(&self.form.rect(i), x, y)
+        })
+    }
+
+    fn take_focus(&mut self, i: usize) {
+        if self.form.focusable(i) {
+            self.form.focus = Some(i);
+        }
+    }
+
+    fn text_index(&self, i: usize, x: i32) -> usize {
+        let area = self.form.text_area(i);
+        match &self.form.controls[i].kind {
+            Kind::Edit { field, scroll } | Kind::Combo { field, scroll, .. } => {
+                let edges = draw::char_edges(self.form.fonts.normal, &field.text());
+                TextField::index_at(&edges, x - area.left + scroll)
+            }
+            _ => 0,
+        }
+    }
+
+    fn field_mut(&mut self, i: usize) -> Option<&mut TextField> {
+        match &mut self.form.controls[i].kind {
+            Kind::Edit { field, .. } | Kind::Combo { field, .. } => Some(field),
+            _ => None,
+        }
+    }
+
+    fn mouse_down(&mut self, x: i32, y: i32, double: bool) {
+        self.caret_on = true;
+        if self.drop.is_some() {
+            self.ops.push(Op::CloseDrop);
+            return;
+        }
+        if self.spec.can_close && contains(&self.close_rect(), x, y) {
+            self.press = Some(Press::Close(true));
+            self.ops.push(Op::Capture);
+            return;
+        }
+        let Some(i) = self.hit_control(x, y) else { return };
+        if !self.form.controls[i].enabled {
+            let id = self.form.controls[i].id;
+            self.fire(id, Event::Click);
+            return;
+        }
+        let r = self.form.rect(i);
+        let s = self.s();
+        match &self.form.controls[i].kind {
+            Kind::Button { .. } | Kind::Check { .. } | Kind::Radio { .. } | Kind::Toggle { .. } => {
+                self.take_focus(i);
+                self.press = Some(Press::Control(i, true));
+                self.ops.push(Op::Capture);
+            }
+            Kind::Combo { editable, .. } if !*editable || contains(&self.form.combo_button(i), x, y) => {
+                self.take_focus(i);
+                self.ops.push(Op::OpenDrop(i));
+            }
+            Kind::Edit { .. } | Kind::Combo { .. } => {
+                self.take_focus(i);
+                let k = self.text_index(i, x);
+                let shift = key_down(VK_SHIFT);
+                if let Some(f) = self.field_mut(i) {
+                    if double { f.select_word(k) } else { f.move_to(k, shift) }
+                }
+                self.form.fix_scroll(i);
+                self.press = Some(Press::Text(i));
+                self.ops.push(Op::Capture);
+            }
+            Kind::List { .. } => {
+                self.take_focus(i);
+                let (lines, line, _) = self.form.list_metrics(i);
+                let inner = inset(r, 2 * s);
+                if x >= lines.right {
+                    let Kind::List { bar, .. } = &mut self.form.controls[i].kind else { return };
+                    let part = bar.part(y - inner.top, height(&inner), SCROLL_W * s);
+                    if part == ScrollPart::Thumb {
+                        self.press = Some(Press::Thumb(i, bar.pos, y));
+                    } else {
+                        bar.apply(part);
+                        self.press = Some(Press::Bar(i, part));
+                    }
+                } else {
+                    self.list_pick(i, y, lines, line, double);
+                    self.press = Some(Press::Rows(i));
+                }
+                self.ops.push(Op::Capture);
+            }
+            Kind::Custom { .. } => {
+                self.take_focus(i);
+                let id = self.form.controls[i].id;
+                let m = if double { Mouse::DoubleClick } else { Mouse::Down };
+                self.fire(id, Event::Mouse(m, x - r.left, y - r.top));
+                self.press = Some(Press::Custom(i));
+                self.ops.push(Op::Capture);
+            }
+            _ => {}
+        }
+    }
+
+    /// Chooses the list line at `y`.
+    fn list_pick(&mut self, i: usize, y: i32, lines: RECT, line: i32, double: bool) {
+        let id = self.form.controls[i].id;
+        let Kind::List { items, sel, bar, .. } = &mut self.form.controls[i].kind else { return };
+        if y < lines.top || y >= lines.bottom {
+            return;
+        }
+        let k = ((y - lines.top) / line + bar.pos) as usize;
+        if k >= items.len() {
+            return;
+        }
+        let changed = *sel != Some(k);
+        *sel = Some(k);
+        if changed {
+            self.fire(id, Event::Selected(k));
+        }
+        if double {
+            self.fire(id, Event::Activate(k));
+        }
+    }
+
+    fn mouse_move(&mut self, x: i32, y: i32) {
+        let s = self.s();
+        match self.press {
+            Some(Press::Close(over)) => {
+                let now = contains(&self.close_rect(), x, y);
+                if now != over {
+                    self.press = Some(Press::Close(now));
+                }
+            }
+            Some(Press::Control(i, over)) => {
+                let now = contains(&self.form.rect(i), x, y);
+                if now != over {
+                    self.press = Some(Press::Control(i, now));
+                }
+            }
+            Some(Press::Text(i)) => {
+                let k = self.text_index(i, x);
+                if let Some(f) = self.field_mut(i) {
+                    f.move_to(k, true);
+                }
+                self.form.fix_scroll(i);
+            }
+            Some(Press::Thumb(i, from, y0)) => {
+                let inner = inset(self.form.rect(i), 2 * s);
+                if let Kind::List { bar, .. } = &mut self.form.controls[i].kind {
+                    let pos = bar.drag(from, y - y0, height(&inner), SCROLL_W * s);
+                    bar.set_pos(pos);
+                }
+            }
+            Some(Press::Rows(i)) => {
+                let (lines, line, _) = self.form.list_metrics(i);
+                self.list_pick(i, y, lines, line, false);
+            }
+            Some(Press::Custom(i)) => {
+                let r = self.form.rect(i);
+                let id = self.form.controls[i].id;
+                self.fire(id, Event::Mouse(Mouse::Move, x - r.left, y - r.top));
+            }
+            Some(Press::Bar(..)) | None => {}
+        }
+    }
+
+    fn mouse_up(&mut self, x: i32, y: i32) {
+        let Some(press) = self.press.take() else { return };
+        self.ops.push(Op::Release);
+        match press {
+            Press::Close(true) => self.cancel(),
+            Press::Control(i, true) => self.activate(i),
+            Press::Custom(i) => {
+                let r = self.form.rect(i);
+                let id = self.form.controls[i].id;
+                self.fire(id, Event::Mouse(Mouse::Up, x - r.left, y - r.top));
+            }
+            _ => {}
+        }
+    }
+
+    fn wheel(&mut self, x: i32, y: i32, delta: i32) {
+        let Some(i) = self.hit_control(x, y) else { return };
+        let steps = -delta / 40;
+        if let Kind::List { bar, .. } = &mut self.form.controls[i].kind {
+            bar.set_pos(bar.pos + steps);
+        }
+    }
+
+    // ---- Keyboard.
+
+    fn key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> bool {
+        self.caret_on = true;
+        let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+        if self.drop.is_some() {
+            return self.drop_key(vk, alt);
+        }
+        let focus = self.form.focus;
+        let combo = focus.filter(|&i| matches!(self.form.controls[i].kind, Kind::Combo { .. }));
+        if let Some(i) = combo
+            && ((alt && (vk == VK_DOWN || vk == VK_UP)) || (vk == VK_F4 && !alt))
+        {
+            self.ops.push(Op::OpenDrop(i));
+            return true;
+        }
+        if alt {
+            if vk == VK_F4 {
+                self.cancel();
+                return true;
+            }
+            return false;
+        }
+        match vk {
+            VK_TAB => {
+                self.form.tab(shift);
+                return true;
+            }
+            VK_ESCAPE => {
+                if self.spec.style.is_tool() {
+                    self.ops.push(Op::ReturnFocus);
+                } else {
+                    self.cancel();
+                }
+                return true;
+            }
+            VK_RETURN => {
+                self.enter();
+                return true;
+            }
+            _ => {}
+        }
+        let Some(i) = focus else { return false };
+        let id = self.form.controls[i].id;
+        if vk == VK_SPACE {
+            match self.form.controls[i].kind {
+                Kind::Button { .. } | Kind::Check { .. } | Kind::Toggle { .. } => {
+                    self.key_press = Some(i);
+                    return true;
+                }
+                Kind::Radio { checked: false, .. } => {
+                    self.activate(i);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        match &self.form.controls[i].kind {
+            Kind::Radio { .. } => {
+                let dir = match vk {
+                    VK_DOWN | VK_RIGHT => 1,
+                    VK_UP | VK_LEFT => -1,
+                    _ => return false,
+                };
+                if let Some(j) = self.form.radio_step(i, dir) {
+                    self.form.focus = Some(j);
+                    self.activate(j);
+                }
+                true
+            }
+            Kind::Combo { .. } if vk == VK_UP || vk == VK_DOWN => {
+                self.combo_step(i, if vk == VK_DOWN { 1 } else { -1 });
+                true
+            }
+            Kind::Edit { .. } | Kind::Combo { editable: true, .. } => self.edit_key(i, vk, ctrl, shift),
+            Kind::List { items, sel, bar, .. } => {
+                let n = items.len() as i32;
+                if n == 0 {
+                    return false;
+                }
+                let cur = sel.map_or(-1, |k| k as i32);
+                let page = bar.page.max(1);
+                let to = match vk {
+                    VK_UP => cur - 1,
+                    VK_DOWN => cur + 1,
+                    VK_PRIOR => cur - page + 1,
+                    VK_NEXT => cur + page - 1,
+                    VK_HOME => 0,
+                    VK_END => n - 1,
+                    _ => return false,
+                };
+                let to = to.clamp(0, n - 1) as usize;
+                if let Kind::List { sel, bar, .. } = &mut self.form.controls[i].kind {
+                    *sel = Some(to);
+                    bar.show(to as i32);
+                }
+                if Some(to) != sel.map(|_| cur as usize) || cur < 0 {
+                    self.fire(id, Event::Selected(to));
+                }
+                true
+            }
+            Kind::Custom { .. } => self.fire(id, Event::Key(vk.0)),
+            _ => false,
+        }
+    }
+
+    fn key_up(&mut self, vk: VIRTUAL_KEY) {
+        if vk == VK_SPACE
+            && let Some(i) = self.key_press.take()
+        {
+            self.activate(i);
+        }
+    }
+
+    fn enter(&mut self) {
+        if let Some(i) = self.form.focus {
+            let id = self.form.controls[i].id;
+            match &self.form.controls[i].kind {
+                Kind::Button { .. } => {
+                    self.activate(i);
+                    return;
+                }
+                Kind::Edit { .. } | Kind::Combo { .. } => {
+                    if self.fire(id, Event::Commit) {
+                        return;
+                    }
+                }
+                Kind::List { sel: Some(k), .. } => {
+                    let k = *k;
+                    self.fire(id, Event::Activate(k));
+                    return;
+                }
+                Kind::Custom { .. } => {
+                    if self.fire(id, Event::Key(VK_RETURN.0)) {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(d) = self.form.default_button() {
+            self.activate(d);
+        }
+    }
+
+    fn edit_key(&mut self, i: usize, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+        let id = self.form.controls[i].id;
+        let hwnd = self.form.hwnd;
+        let Some(f) = self.field_mut(i) else { return false };
+        let changed = match vk {
+            VK_LEFT => {
+                f.left(shift, ctrl);
+                false
+            }
+            VK_RIGHT => {
+                f.right(shift, ctrl);
+                false
+            }
+            VK_HOME => {
+                f.move_to(0, shift);
+                false
+            }
+            VK_END => {
+                let n = f.len();
+                f.move_to(n, shift);
+                false
+            }
+            VK_BACK => f.backspace(),
+            VK_DELETE if shift => {
+                set_clipboard_text(hwnd, &f.selected());
+                f.delete()
+            }
+            VK_DELETE => f.delete(),
+            VK_INSERT if ctrl => {
+                set_clipboard_text(hwnd, &f.selected());
+                false
+            }
+            VK_INSERT if shift => f.insert(&clipboard_text(hwnd)),
+            _ if ctrl && vk.0 == u16::from(b'A') => {
+                f.select_all();
+                false
+            }
+            _ if ctrl && vk.0 == u16::from(b'C') => {
+                set_clipboard_text(hwnd, &f.selected());
+                false
+            }
+            _ if ctrl && vk.0 == u16::from(b'X') => {
+                let sel = f.selected();
+                if !sel.is_empty() {
+                    set_clipboard_text(hwnd, &sel);
+                }
+                f.delete()
+            }
+            _ if ctrl && vk.0 == u16::from(b'V') => f.insert(&clipboard_text(hwnd)),
+            _ => return false,
+        };
+        self.form.fix_scroll(i);
+        if changed {
+            self.fire(id, Event::Changed);
+        }
+        true
+    }
+
+    fn char(&mut self, unit: u16) {
+        self.caret_on = true;
+        let ch = if (0xD800..0xDC00).contains(&unit) {
+            self.high_surrogate = Some(unit);
+            return;
+        } else if (0xDC00..0xE000).contains(&unit) {
+            let Some(hi) = self.high_surrogate.take() else { return };
+            char::decode_utf16([hi, unit]).next().and_then(Result::ok)
+        } else {
+            char::from_u32(u32::from(unit))
+        };
+        let Some(ch) = ch else { return };
+        if (ch as u32) < 0x20 || ch == '\u{7F}' {
+            return;
+        }
+        if let Some(d) = &self.drop {
+            let i = d.ctl;
+            if !self.form.controls[i].takes_text() {
+                self.drop_jump(ch);
+                return;
+            }
+        }
+        let Some(i) = self.form.focus else {
+            self.mnemonic(ch);
+            return;
+        };
+        let id = self.form.controls[i].id;
+        if self.form.controls[i].takes_text() {
+            let mut buf = [0u8; 4];
+            let changed = self.field_mut(i).is_some_and(|f| f.insert(ch.encode_utf8(&mut buf)));
+            self.form.fix_scroll(i);
+            if changed {
+                self.fire(id, Event::Changed);
+            }
+            return;
+        }
+        if let Kind::Combo { items, .. } = &self.form.controls[i].kind {
+            let cur = self.combo_sel(i);
+            if let Some(k) = jump(items, cur, ch) {
+                self.combo_choose(i, k);
+            }
+            return;
+        }
+        self.mnemonic(ch);
+    }
+
+    fn mnemonic(&mut self, ch: char) -> bool {
+        let Some(i) = self.form.mnemonic_target(ch) else { return false };
+        match self.form.controls[i].kind {
+            Kind::Button { .. } => {
+                self.take_focus(i);
+                self.activate(i);
+            }
+            Kind::Check { .. } | Kind::Toggle { .. } => {
+                self.take_focus(i);
+                self.activate(i);
+            }
+            Kind::Radio { .. } => {
+                self.take_focus(i);
+                self.activate(i);
+            }
+            // A custom control that takes no focus acts at once.
+            Kind::Custom { focusable: false, .. } => {
+                let id = self.form.controls[i].id;
+                self.fire(id, Event::Click);
+            }
+            _ => self.form.focus_select(i),
+        }
+        true
+    }
+
+    // ---- Combo boxes.
+
+    /// The line matching a combo box's text.
+    fn combo_sel(&self, i: usize) -> Option<usize> {
+        let Kind::Combo { field, items, .. } = &self.form.controls[i].kind else { return None };
+        let t = field.text();
+        items.iter().position(|it| it.eq_ignore_ascii_case(&t))
+    }
+
+    fn combo_choose(&mut self, i: usize, k: usize) {
+        let id = self.form.controls[i].id;
+        if let Kind::Combo { field, items, scroll, .. } = &mut self.form.controls[i].kind {
+            let Some(text) = items.get(k) else { return };
+            field.set_text(text);
+            field.select_all();
+            *scroll = 0;
+        }
+        self.form.fix_scroll(i);
+        self.fire(id, Event::Selected(k));
+    }
+
+    fn combo_step(&mut self, i: usize, dir: i32) {
+        let n = self.form.items(self.form.controls[i].id).len() as i32;
+        if n == 0 {
+            return;
+        }
+        let k = match self.combo_sel(i) {
+            Some(k) => (k as i32 + dir).clamp(0, n - 1),
+            None => 0,
+        } as usize;
+        if Some(k) != self.combo_sel(i) {
+            self.combo_choose(i, k);
+        }
+    }
+
+    fn drop_key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> bool {
+        let Some(d) = &mut self.drop else { return false };
+        let n = d.bar.total;
+        let cur = d.hover.map_or(-1, |k| k as i32);
+        let page = d.bar.page.max(1);
+        let to = match vk {
+            VK_UP if alt => return self.drop_choose(),
+            VK_DOWN if alt => return self.drop_choose(),
+            VK_F4 => return self.drop_choose(),
+            VK_RETURN => return self.drop_choose(),
+            VK_ESCAPE => {
+                self.ops.push(Op::CloseDrop);
+                return true;
+            }
+            VK_TAB => {
+                self.drop_choose();
+                self.form.tab(key_down(VK_SHIFT));
+                return true;
+            }
+            VK_UP => cur - 1,
+            VK_DOWN => cur + 1,
+            VK_PRIOR => cur - page + 1,
+            VK_NEXT => cur + page - 1,
+            VK_HOME => 0,
+            VK_END => n - 1,
+            _ => {
+                let i = d.ctl;
+                return self.form.controls[i].takes_text() && self.edit_key(i, vk, key_down(VK_CONTROL), key_down(VK_SHIFT));
+            }
+        };
+        if n > 0 {
+            let to = to.clamp(0, n - 1);
+            d.hover = Some(to as usize);
+            d.bar.show(to);
+            invalidate(d.hwnd);
+        }
+        true
+    }
+
+    fn drop_jump(&mut self, ch: char) {
+        let Some(d) = &self.drop else { return };
+        let (i, cur, hwnd) = (d.ctl, d.hover, d.hwnd);
+        let Kind::Combo { items, .. } = &self.form.controls[i].kind else { return };
+        if let Some(k) = jump(items, cur, ch)
+            && let Some(d) = &mut self.drop
+        {
+            d.hover = Some(k);
+            d.bar.show(k as i32);
+            invalidate(hwnd);
+        }
+    }
+
+    /// Takes the highlighted line and closes the list.
+    fn drop_choose(&mut self) -> bool {
+        let Some(d) = &self.drop else { return false };
+        let (i, hover) = (d.ctl, d.hover);
+        self.ops.push(Op::CloseDrop);
+        if let Some(k) = hover {
+            self.combo_choose(i, k);
+        }
+        true
+    }
+
+    fn drop_mouse(&mut self, msg: u32, x: i32, y: i32) {
+        let s = self.s();
+        let Some(d) = &mut self.drop else { return };
+        let mut r = RECT::default();
+        // SAFETY: `r` is a local; the list is our window.
+        let _ = unsafe { GetClientRect(d.hwnd, &mut r) };
+        let inner = inset(r, s);
+        let need_bar = d.bar.total > d.bar.page;
+        let lines = if need_bar { rc(inner.left, inner.top, inner.right - SCROLL_W * s, inner.bottom) } else { inner };
+        let row = |y: i32, d: &Drop| {
+            let k = (y - lines.top) / d.line + d.bar.pos;
+            (y >= lines.top && y < lines.bottom && k < d.bar.total).then_some(k as usize)
+        };
+        let hwnd = d.hwnd;
+        match msg {
+            WM_MOUSEMOVE => {
+                if let Some((from, y0)) = d.thumb {
+                    let pos = d.bar.drag(from, y - y0, height(&inner), SCROLL_W * s);
+                    d.bar.set_pos(pos);
+                } else if contains(&lines, x, y)
+                    && let Some(k) = row(y, d)
+                {
+                    d.hover = Some(k);
+                }
+                invalidate(hwnd);
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                if !contains(&r, x, y) {
+                    self.ops.push(Op::CloseDrop);
+                    return;
+                }
+                if need_bar && x >= lines.right {
+                    let part = d.bar.part(y - inner.top, height(&inner), SCROLL_W * s);
+                    if part == ScrollPart::Thumb {
+                        d.thumb = Some((d.bar.pos, y));
+                    } else {
+                        d.bar.apply(part);
+                    }
+                } else if let Some(k) = row(y, d) {
+                    d.hover = Some(k);
+                }
+                invalidate(hwnd);
+            }
+            WM_LBUTTONUP => {
+                if d.thumb.take().is_some() {
+                    return;
+                }
+                if contains(&lines, x, y) && row(y, d).is_some() {
+                    self.drop_choose();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn drop_wheel(&mut self, delta: i32) {
+        if let Some(d) = &mut self.drop {
+            d.bar.set_pos(d.bar.pos - delta / 40);
+            invalidate(d.hwnd);
+        }
+    }
+
+    // ---- Painting.
+
+    fn paint(&mut self, p: &mut Painter) {
+        let s = self.s();
+        let t = p.t;
+        let whole = rc(0, 0, self.size.0, self.size.1);
+        p.fill(whole, t.face);
+        p.window_edge(whole);
+        let active = if self.spec.style.is_tool() { crate::frame::app_active() } else { self.active };
+        let close = self.close_rect();
+        let (_, glyph) = self.spec.style.close_button();
+        let pressed = self.press == Some(Press::Close(true));
+        let caption = Caption {
+            rect: self.caption_rect(),
+            title: &self.spec.title,
+            active,
+            icon: None,
+            buttons: vec![(glyph, close, pressed)],
+        };
+        p.caption(&caption, self.form.fonts.bold);
+        if !self.spec.can_close {
+            p.caption_button(close, glyph, false, false);
+        }
+        let outline = match self.form.focus {
+            Some(f) if matches!(self.form.controls[f].kind, Kind::Button { .. }) && self.show_focus() => Some(f),
+            _ => self.form.default_button(),
+        };
+        for i in 0..self.form.controls.len() {
+            self.paint_control(p, i, outline == Some(i));
+        }
+        let _ = s;
+    }
+
+    fn paint_control(&mut self, p: &mut Painter, i: usize, outline: bool) {
+        let s = self.s();
+        let t = p.t;
+        let fonts = self.form.fonts;
+        let focused = self.show_focus() && self.form.focus == Some(i);
+        let pressed = self.press == Some(Press::Control(i, true)) || self.key_press == Some(i);
+        let r = self.form.rect(i);
+        let caret = focused && self.caret_on && (self.has_focus || crate::ui::noactivate());
+        let c = &self.form.controls[i];
+        match &c.kind {
+            Kind::Label { align, wrap } => {
+                // Wrapped text is prose, never a label with a mnemonic.
+                let flags = if *wrap {
+                    DT_WORDBREAK | DT_NOPREFIX | align.flags()
+                } else {
+                    DT_SINGLELINE | DT_VCENTER | align.flags()
+                };
+                p.label_with(r, &c.text, fonts.normal, c.enabled, flags);
+            }
+            Kind::Button { .. } => {
+                let face = p.push_button(r, outline, pressed);
+                let face = if pressed { offset(face, s, s) } else { face };
+                p.label(face, &c.text, fonts.normal, c.enabled, Align::Center);
+                if focused {
+                    p.focus_rect(inset(offset(r, if pressed { s } else { 0 }, 0), 4 * s), t.text);
+                }
+            }
+            Kind::Check { checked } => {
+                p.check_box(r.left, r.top + (height(&r) - CHECK_SIZE * s) / 2, *checked, c.enabled, pressed);
+                paint_option_text(p, rc(r.left + 17 * s, r.top, r.right, r.bottom), &c.text, fonts, c.enabled, focused);
+            }
+            Kind::Radio { checked, .. } => {
+                p.radio(r.left, r.top + (height(&r) - RADIO_SIZE * s) / 2, *checked, c.enabled, pressed);
+                paint_option_text(p, rc(r.left + 16 * s, r.top, r.right, r.bottom), &c.text, fonts, c.enabled, focused);
+            }
+            Kind::Group => p.group_box(r, &c.text, fonts.normal, fonts.line, c.enabled),
+            Kind::Separator => {
+                p.fill(rc(r.left, r.top, r.right, r.top + s), t.shadow);
+                p.fill(rc(r.left, r.top + s, r.right, r.top + 2 * s), t.hilight);
+            }
+            Kind::Edit { field, scroll } => {
+                p.sunken(r);
+                p.fill(inset(r, 2 * s), if c.enabled { t.window } else { t.face });
+                let area = self.form.text_area(i);
+                paint_field(p, area, field, *scroll, fonts, c.enabled, focused, caret);
+            }
+            Kind::Combo { field, scroll, editable, .. } => {
+                p.sunken(r);
+                let inner = inset(r, 2 * s);
+                p.fill(inner, if c.enabled { t.window } else { t.face });
+                let btn = self.form.combo_button(i);
+                let open = self.drop.as_ref().is_some_and(|d| d.ctl == i);
+                p.fill(btn, t.face);
+                let d = if open {
+                    p.frame(btn, t.shadow);
+                    s
+                } else {
+                    p.window_edge(btn);
+                    0
+                };
+                let gx = btn.left + (width(&btn) - 7 * s) / 2 + d;
+                let gy = btn.top + (height(&btn) - 4 * s) / 2 + d;
+                let ink = if c.enabled { t.text } else { t.gray_text };
+                p.glyph(&ARROW_DOWN, gx, gy, |ch| (ch == b'k').then_some(ink));
+                if *editable {
+                    let area = self.form.text_area(i);
+                    paint_field(p, area, field, *scroll, fonts, c.enabled, focused, caret);
+                } else {
+                    let area = rc(inner.left + s, inner.top + s, btn.left - s, inner.bottom - s);
+                    let mut ink = if c.enabled { t.window_text } else { t.gray_text };
+                    if focused {
+                        p.fill(area, t.selection);
+                        ink = t.selection_text;
+                    }
+                    p.text(
+                        rc(area.left + s, area.top, area.right, area.bottom),
+                        &field.text(),
+                        fonts.normal,
+                        ink,
+                        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                    );
+                    if focused {
+                        p.focus_rect(area, t.selection_text);
+                    }
+                }
+            }
+            Kind::List { items, sel, bar, highlight } => {
+                p.sunken(r);
+                let inner = inset(r, 2 * s);
+                let line = list_line(items, fonts.line, s);
+                let shown = if *highlight { *sel } else { None };
+                paint_list(p, inner, items, shown, *sel, focused, bar, line, fonts, c.enabled);
+            }
+            Kind::Toggle { on, art } => {
+                p.fill(r, t.face);
+                if *on {
+                    p.toggled(r);
+                } else if pressed {
+                    p.ring(r, t.shadow, t.hilight);
+                    p.ring(inset(r, s), t.dk_shadow, t.light);
+                } else {
+                    p.raised(r);
+                }
+                let (aw, ah) = art.size();
+                let d = if *on || pressed { s } else { 0 };
+                let x = r.left + (width(&r) - aw * s) / 2 + d;
+                let y = r.top + (height(&r) - ah * s) / 2 + d;
+                art.draw(p, x, y, c.enabled);
+            }
+            Kind::Image(art) => art.draw(p, r.left, r.top, c.enabled),
+            Kind::Icon(icon, size) => p.icon(*icon, r.left, r.top, size * s),
+            Kind::Custom { .. } => {
+                let id = c.id;
+                self.logic.paint(p, &self.form, id, r);
+            }
+        }
+    }
+
+    fn paint_drop(&self, p: &mut Painter, w: i32, h: i32) {
+        let Some(d) = &self.drop else { return };
+        let s = self.s();
+        let t = p.t;
+        let whole = rc(0, 0, w, h);
+        p.frame(whole, t.dk_shadow);
+        let Kind::Combo { items, .. } = &self.form.controls[d.ctl].kind else { return };
+        let items: Vec<Item> = items.iter().map(|it| Item { text: it.clone(), ..Default::default() }).collect();
+        paint_list(p, inset(whole, s), &items, d.hover, None, false, &d.bar, d.line, self.form.fonts, true);
+    }
+}
+
+/// A check box's or radio button's text, with its focus rectangle.
+fn paint_option_text(p: &mut Painter, r: RECT, text: &str, fonts: Fonts, enabled: bool, focused: bool) {
+    let s = p.s;
+    p.label(r, text, fonts.normal, enabled, Align::Left);
+    if focused {
+        let (w, h) = draw::measure(fonts.normal, text, true);
+        let top = r.top + (height(&r) - h) / 2;
+        let t = p.t;
+        p.focus_rect(rc(r.left - 2 * s, top - s, r.left + w + 2 * s, top + h + s), t.text);
+    }
+}
+
+/// An edit box's text, selection and caret in `area`.
+#[expect(clippy::too_many_arguments, reason = "the field's parts and how it shows")]
+fn paint_field(
+    p: &mut Painter,
+    area: RECT,
+    field: &TextField,
+    scroll: i32,
+    fonts: Fonts,
+    enabled: bool,
+    focused: bool,
+    caret: bool,
+) {
+    let t = p.t;
+    let s = p.s;
+    let text = field.text();
+    let edges = draw::char_edges(fonts.normal, &text);
+    let line = fonts.line;
+    let top = area.top + (height(&area) - line) / 2;
+    let x0 = area.left - scroll;
+    let flags = DT_SINGLELINE | DT_NOPREFIX | DT_LEFT | DT_NOCLIP;
+    p.clip(Some(area));
+    let ink = if enabled { t.window_text } else { t.gray_text };
+    let end = *edges.last().unwrap_or(&0);
+    p.text(rc(x0, top, x0 + end + 1, top + line), &text, fonts.normal, ink, flags);
+    let sel = field.selection();
+    if focused && !sel.is_empty() {
+        let (a, b) = (x0 + edges[sel.start], x0 + edges[sel.end]);
+        let band = rc(a.max(area.left), top, b.min(area.right), top + line);
+        p.fill(band, t.selection);
+        let part: String = text.chars().skip(sel.start).take(sel.len()).collect();
+        p.text(rc(a, top, b + 1, top + line), &part, fonts.normal, t.selection_text, flags);
+    }
+    p.clip(None);
+    if caret && sel.is_empty() {
+        let x = x0 + edges[field.caret().min(edges.len() - 1)];
+        if x >= area.left && x < area.right {
+            p.fill(rc(x, top, x + s, top + line), t.window_text);
+        }
+    }
+}
+
+/// A list's lines and scroll bar inside `inner`: `hl` in the selection
+/// colours, `focus` with the focus rectangle when `focused`.
+#[expect(clippy::too_many_arguments, reason = "the list's parts and how it shows")]
+fn paint_list(
+    p: &mut Painter,
+    inner: RECT,
+    items: &[Item],
+    hl: Option<usize>,
+    focus: Option<usize>,
+    focused: bool,
+    bar: &ScrollBar,
+    line: i32,
+    fonts: Fonts,
+    enabled: bool,
+) {
+    let s = p.s;
+    let t = p.t;
+    let need_bar = bar.total > bar.page;
+    let lines = if need_bar { rc(inner.left, inner.top, inner.right - SCROLL_W * s, inner.bottom) } else { inner };
+    p.fill(lines, if enabled { t.window } else { t.face });
+    p.clip(Some(lines));
+    for row in 0..bar.page + 1 {
+        let k = (bar.pos + row) as usize;
+        let Some(it) = items.get(k) else { break };
+        let rr = rc(lines.left, lines.top + row * line, lines.right, lines.top + (row + 1) * line);
+        if rr.top >= lines.bottom {
+            break;
+        }
+        let lit = hl == Some(k);
+        if lit {
+            p.fill(rc(rr.left, rr.top, rr.right, rr.bottom.min(lines.bottom)), t.selection);
+        }
+        let mut x = rr.left + 2 * s + it.indent * s;
+        if let Some(icon) = it.icon {
+            let (_, ih) = icon.size();
+            icon.draw(p, x, rr.top + (line - ih * s) / 2, true);
+            x += 22 * s;
+        }
+        let ink = if lit {
+            t.selection_text
+        } else if !enabled || it.dim {
+            t.gray_text
+        } else {
+            t.window_text
+        };
+        let font = if it.bold { fonts.bold } else { fonts.normal };
+        p.text(
+            rc(x, rr.top, rr.right - s, rr.bottom),
+            &it.text,
+            font,
+            ink,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        if focused && focus == Some(k) {
+            p.focus_rect(rr, if lit { t.selection_text } else { t.window_text });
+        }
+    }
+    p.clip(None);
+    if need_bar {
+        paint_vbar(p, rc(lines.right, inner.top, inner.right, inner.bottom), bar);
+    }
+}
+
+fn paint_vbar(p: &mut Painter, r: RECT, bar: &ScrollBar) {
+    let s = p.s;
+    let t = p.t;
+    let aw = SCROLL_W * s;
+    let up = rc(r.left, r.top, r.right, r.top + aw);
+    let down = rc(r.left, r.bottom - aw, r.right, r.bottom);
+    for (b, rows) in [(up, &ARROW_UP), (down, &ARROW_DOWN)] {
+        p.fill(b, t.face);
+        p.window_edge(b);
+        let (gx, gy) = (b.left + (width(&b) - 7 * s) / 2, b.top + (height(&b) - 4 * s) / 2);
+        p.glyph(rows, gx, gy, |ch| (ch == b'k').then_some(t.text));
+    }
+    p.dither(rc(r.left, up.bottom, r.right, down.top), t.hilight, t.face);
+    let (top, len) = bar.thumb(height(&r), aw);
+    let thumb = rc(r.left, r.top + top, r.right, r.top + top + len);
+    p.fill(thumb, t.face);
+    p.window_edge(thumb);
+}
+
+/// The next line after `cur` starting with `ch`, wrapping.
+fn jump(items: &[String], cur: Option<usize>, ch: char) -> Option<usize> {
+    let n = items.len();
+    let start = cur.map_or(0, |c| c + 1);
+    (0..n).map(|k| (start + k) % n).find(|&k| items[k].chars().next().is_some_and(|c| c.eq_ignore_ascii_case(&ch)))
+}
+
+// ---- Clipboard text.
+
+const CF_UNICODETEXT: u32 = 13;
+
+fn clipboard_text(hwnd: HWND) -> String {
+    let mut out = String::new();
+    // SAFETY: the clipboard is opened and closed here; the data handle is
+    // locked only while its text is read, up to its terminating NUL.
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() || OpenClipboard(Some(hwnd)).is_err() {
+            return out;
+        }
+        if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
+            let g = windows::Win32::Foundation::HGLOBAL(h.0);
+            let p = GlobalLock(g).cast::<u16>();
+            if !p.is_null() {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+                let _ = GlobalUnlock(g);
+            }
+        }
+        let _ = CloseClipboard();
+    }
+    // A single-line field takes the first line.
+    out.lines().next().unwrap_or("").to_string()
+}
+
+fn set_clipboard_text(hwnd: HWND, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: the clipboard is opened and closed here; the memory is
+    // filled within its size while locked, and handed to the clipboard,
+    // which owns it from then on (it is freed here only if that fails).
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) {
+            let p = GlobalLock(g).cast::<u16>();
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
+                let _ = GlobalUnlock(g);
+                if SetClipboardData(CF_UNICODETEXT, Some(windows::Win32::Foundation::HANDLE(g.0))).is_err() {
+                    let _ = GlobalFree(Some(g));
+                }
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+// ---- Windows.
+
+fn register() {
+    if REGISTERED.replace(true) {
+        return;
+    }
+    // SAFETY: class structs are locals; names are static strings.
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        for (class, proc_) in [(DIALOG_CLASS, panel_proc as _), (TOOL_CLASS, panel_proc as _), (DROP_CLASS, drop_proc as _)] {
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_DBLCLKS,
+                lpfnWndProc: Some(proc_),
+                hInstance: hinst.into(),
+                hCursor: arrow,
+                lpszClassName: class,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+        }
+    }
+}
+
+fn set_dwm(hwnd: HWND) {
+    let off = DWMNCRP_DISABLED;
+    let square = DWMWCP_DONOTROUND;
+    // SAFETY: our own window; each value is a local of the attribute's
+    // type and size.
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, (&raw const off).cast(), size_of_val(&off) as u32);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const square).cast(),
+            size_of_val(&square) as u32,
+        );
+    }
+}
+
+/// The work area of the monitor `hwnd` is on.
+fn work_area(hwnd: HWND) -> RECT {
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `mi` is a local with its size set.
+    let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) };
+    mi.rcWork
+}
+
+/// `(x, y)` moved so a `w` x `h` window fits in `area` where it can.
+fn fit(x: i32, y: i32, w: i32, h: i32, area: RECT) -> (i32, i32) {
+    let x = x.min(area.right - w).max(area.left);
+    let y = y.min(area.bottom - h).max(area.top);
+    (x, y)
+}
+
+/// Creates a panel's window, hidden; `pos` is its top-left on screen,
+/// or `None` to centre it on `owner`.
+fn create(
+    owner: HWND,
+    spec: Spec,
+    controls: Vec<Control>,
+    focus: Option<u32>,
+    logic: Box<dyn Logic>,
+    key: &'static str,
+    pos: Option<(i32, i32)>,
+) -> Option<HWND> {
+    register();
+    // SAFETY: plain query; 0 for a null owner falls back to 96 below.
+    let dpi = unsafe { GetDpiForWindow(owner) };
+    let s = scale_for(if dpi == 0 { 96 } else { dpi });
+    let mut form = Form::new(controls, s);
+    let (w, h) = Panel::window_size(spec.style, spec.size, s);
+    let mut or = RECT::default();
+    // SAFETY: `or` is a local.
+    let _ = unsafe { GetWindowRect(owner, &mut or) };
+    let area = work_area(owner);
+    let (x, y) = match pos {
+        Some(p) => p,
+        None => ((or.left + or.right - w) / 2, (or.top + or.bottom - h) / 2),
+    };
+    let (x, y) = fit(x, y, w, h, area);
+    let (class, mut ex, mut style) = match spec.style {
+        Style::Dialog => (DIALOG_CLASS, WINDOW_EX_STYLE(0), WS_POPUP),
+        Style::Tool => (TOOL_CLASS, WS_EX_TOOLWINDOW, WS_POPUP),
+        Style::ToolSizable => (TOOL_CLASS, WS_EX_TOOLWINDOW, WS_POPUP | WS_THICKFRAME),
+    };
+    if crate::ui::topmost() {
+        ex |= WS_EX_TOPMOST;
+    }
+    style |= WINDOW_STYLE(0);
+    let title = HSTRING::from(spec.title.as_str());
+    // SAFETY: a registered class; the title lives until the call returns.
+    // Messages sent during creation find no panel and take the default
+    // paths.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex,
+            class,
+            &title,
+            style,
+            x,
+            y,
+            w,
+            h,
+            Some(owner),
+            None,
+            Some(GetModuleHandleW(None).unwrap_or_default().into()),
+            None,
+        )
+    }
+    .ok()?;
+    set_dwm(hwnd);
+    form.hwnd = hwnd;
+    let mut panel = Panel {
+        spec,
+        form,
+        logic,
+        key,
+        active: false,
+        has_focus: false,
+        press: None,
+        key_press: None,
+        drop: None,
+        ops: Vec::new(),
+        done: false,
+        caret_on: true,
+        high_surrogate: None,
+        size: (w, h),
+    };
+    panel.layout();
+    let first = focus.and_then(|id| panel.form.index(id));
+    match first {
+        Some(i) => panel.form.focus_select(i),
+        None => {
+            if panel.form.controls.iter().any(|c| !c.no_focus && c.interactive()) {
+                panel.form.tab(false);
+            }
+        }
+    }
+    PANELS.with(|p| p.borrow_mut().push(Entry { hwnd, key, cell: Rc::new(RefCell::new(panel)) }));
+    Some(hwnd)
+}
+
+/// Runs a modal dialog over `owner` until its logic closes it, and gives
+/// the logic back. `focus` names the control that starts with the focus
+/// (else the first tab stop).
+pub fn modal<L: Logic>(owner: HWND, spec: Spec, controls: Vec<Control>, focus: Option<u32>, logic: L) -> L {
+    let Some(hwnd) = create(owner, spec, controls, focus, Box::new(logic), "", None) else {
+        panic!("could not create a dialog window");
+    };
+    let noactivate = crate::ui::noactivate();
+    let mut disabled = Vec::new();
+    for w in std::iter::once(owner).chain(tool_windows()) {
+        // SAFETY: our own windows; disabling sends WM_ENABLE, handled
+        // without panel state.
+        unsafe {
+            if IsWindowEnabled(w).as_bool() {
+                let _ = EnableWindow(w, false);
+                disabled.push(w);
+            }
+        }
+    }
+    // SAFETY: our own window.
+    let _ = unsafe { ShowWindow(hwnd, if noactivate { SW_SHOWNOACTIVATE } else { SW_SHOW }) };
+    let mut msg = MSG::default();
+    loop {
+        if lookup(hwnd).is_none_or(|c| c.try_borrow().map(|p| p.done).unwrap_or(false)) {
+            break;
+        }
+        // SAFETY: the standard loop; `msg` is a local.
+        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if r.0 == 0 {
+            // WM_QUIT: hand it on to the main loop.
+            // SAFETY: no pointers.
+            unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+            break;
+        }
+        if r.0 == -1 {
+            break;
+        }
+        // SAFETY: a message from GetMessageW.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    // The owner is enabled again before the dialog goes, so Windows
+    // gives it the activation.
+    for w in disabled.into_iter().rev() {
+        // SAFETY: our own windows.
+        let _ = unsafe { EnableWindow(w, true) };
+    }
+    close_drop(hwnd);
+    // SAFETY: our own window.
+    let _ = unsafe { DestroyWindow(hwnd) };
+    let cell = remove(hwnd).expect("the dialog's state");
+    let panel = Rc::try_unwrap(cell).ok().expect("no other reference to a closed dialog").into_inner();
+    *panel.logic.into_any().downcast::<L>().ok().expect("the dialog's own logic")
+}
+
+/// Opens a tool window named `key` at screen position `pos`, without
+/// activating it.
+pub fn open_tool(
+    owner: HWND,
+    key: &'static str,
+    spec: Spec,
+    controls: Vec<Control>,
+    logic: Box<dyn Logic>,
+    pos: (i32, i32),
+) -> Option<HWND> {
+    if let Some(h) = tool(key) {
+        return Some(h);
+    }
+    let hwnd = create(owner, spec, controls, None, logic, key, Some(pos))?;
+    if let Some(c) = lookup(hwnd) {
+        c.borrow_mut().form.focus = None;
+    }
+    // SAFETY: our own window.
+    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    Some(hwnd)
+}
+
+/// The tool window named `key`, if it is open.
+pub fn tool(key: &str) -> Option<HWND> {
+    PANELS.with(|p| p.borrow().iter().find(|e| !e.key.is_empty() && e.key == key).map(|e| e.hwnd))
+}
+
+pub fn tool_windows() -> Vec<HWND> {
+    PANELS.with(|p| p.borrow().iter().filter(|e| !e.key.is_empty()).map(|e| e.hwnd).collect())
+}
+
+pub fn is_tool_window(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && tool_windows().contains(&hwnd)
+}
+
+/// Closes the tool window named `key`; its logic hears nothing.
+pub fn close_tool(key: &str) {
+    if let Some(h) = tool(key) {
+        close_drop(h);
+        remove(h);
+        // SAFETY: our own window; its state is gone, so its last messages
+        // take the default paths.
+        let _ = unsafe { DestroyWindow(h) };
+    }
+}
+
+/// Runs `f` on an open tool window's logic and controls, then repaints
+/// it. `None` if it is not open, or busy with a message of its own.
+pub fn with_tool<L: Logic, R>(key: &str, f: impl FnOnce(&mut L, &mut Form) -> R) -> Option<R> {
+    let hwnd = tool(key)?;
+    let cell = lookup(hwnd)?;
+    let r = {
+        let mut p = cell.try_borrow_mut().ok()?;
+        let p = &mut *p;
+        let logic = p.logic.as_any_mut().downcast_mut::<L>()?;
+        let r = f(logic, &mut p.form);
+        if p.form.resize.is_some() {
+            p.ops.push(Op::Resize);
+        }
+        r
+    };
+    run_ops(hwnd, &cell);
+    invalidate(hwnd);
+    Some(r)
+}
+
+/// Gives the activation back to the main window if tool window `hwnd`
+/// has it: after a choice in the Fonts toolbar, typing goes on in the
+/// picture.
+pub fn give_back_focus(hwnd: HWND) {
+    let main = crate::ui::main_window();
+    // SAFETY: our own windows; activation stays in the app.
+    unsafe {
+        if GetFocus() == hwnd && !main.is_invalid() {
+            let _ = SetActiveWindow(main);
+        }
+    }
+}
+
+/// Runs `f` on the controls of panel `hwnd` (a dialog or a tool window),
+/// then repaints it; `None` if it is gone or busy.
+pub fn with_form<R>(hwnd: HWND, f: impl FnOnce(&mut Form) -> R) -> Option<R> {
+    let cell = lookup(hwnd)?;
+    let r = f(&mut cell.try_borrow_mut().ok()?.form);
+    run_ops(hwnd, &cell);
+    invalidate(hwnd);
+    Some(r)
+}
+
+/// The app's activation changed: tool windows repaint their captions.
+pub fn app_activation_changed() {
+    for h in tool_windows() {
+        invalidate(h);
+    }
+}
+
+/// Repaints every panel, as after a theme change.
+pub fn repaint_all() {
+    let all: Vec<HWND> = PANELS.with(|p| p.borrow().iter().map(|e| e.hwnd).collect());
+    for h in all {
+        invalidate(h);
+    }
+}
+
+/// The window rectangle of the tool window named `key`.
+pub fn tool_rect(key: &str) -> Option<RECT> {
+    let h = tool(key)?;
+    let mut r = RECT::default();
+    // SAFETY: `r` is a local.
+    unsafe { GetWindowRect(h, &mut r) }.ok()?;
+    Some(r)
+}
+
+fn close_drop(hwnd: HWND) {
+    let Some(cell) = lookup(hwnd) else { return };
+    let drop = cell.try_borrow_mut().ok().and_then(|mut p| p.drop.take());
+    if let Some(d) = drop {
+        // SAFETY: our own windows; the list's state is already gone, so
+        // the messages these send find nothing to do.
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = DestroyWindow(d.hwnd);
+        }
+        invalidate(hwnd);
+    }
+}
+
+fn open_drop(hwnd: HWND, cell: &Rc<RefCell<Panel>>, i: usize) {
+    if cell.borrow().drop.is_some() {
+        close_drop(hwnd);
+        return;
+    }
+    let (r, line, rows, n, sel, s) = {
+        let p = cell.borrow();
+        let Kind::Combo { items, rows, .. } = &p.form.controls[i].kind else { return };
+        let sel = p.combo_sel(i);
+        (p.form.rect(i), p.form.fonts.line, *rows, items.len() as i32, sel, p.s())
+    };
+    if n == 0 {
+        return;
+    }
+    let shown = n.min(rows.max(1));
+    let (w, h) = (width(&r), shown * line + 2 * s);
+    let mut pt = POINT { x: r.left, y: r.bottom };
+    // SAFETY: `pt` is a local.
+    let _ = unsafe { ClientToScreen(hwnd, &mut pt) };
+    let area = work_area(hwnd);
+    let y = if pt.y + h > area.bottom { pt.y - height(&r) - h } else { pt.y };
+    let mut ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+    ex |= WINDOW_EX_STYLE(0);
+    // SAFETY: a registered class; owned by the panel. Messages sent during
+    // creation find no list state yet and take the default paths.
+    let Ok(list) = (unsafe {
+        CreateWindowExW(
+            ex,
+            DROP_CLASS,
+            None,
+            WS_POPUP,
+            pt.x,
+            y,
+            w,
+            h,
+            Some(hwnd),
+            None,
+            Some(GetModuleHandleW(None).unwrap_or_default().into()),
+            None,
+        )
+    }) else {
+        return;
+    };
+    set_dwm(list);
+    {
+        let mut p = cell.borrow_mut();
+        let mut bar = ScrollBar { pos: 0, page: shown, total: n };
+        if let Some(k) = sel {
+            bar.show(k as i32);
+        }
+        p.drop = Some(Drop { hwnd: list, ctl: i, hover: sel, bar, line, thumb: None });
+    }
+    // SAFETY: our own windows. The capture brings clicks outside the list
+    // here, which close it.
+    unsafe {
+        let _ = ShowWindow(list, SW_SHOWNOACTIVATE);
+        SetCapture(list);
+    }
+    invalidate(hwnd);
+}
+
+fn run_ops(hwnd: HWND, cell: &Rc<RefCell<Panel>>) {
+    loop {
+        let ops = match cell.try_borrow_mut() {
+            Ok(mut p) => std::mem::take(&mut p.ops),
+            Err(_) => return,
+        };
+        if ops.is_empty() {
+            return;
+        }
+        for op in ops {
+            match op {
+                // SAFETY: our own window.
+                Op::Capture => unsafe {
+                    SetCapture(hwnd);
+                },
+                // SAFETY: no arguments; the WM_CAPTURECHANGED it sends finds
+                // no press left.
+                Op::Release => unsafe {
+                    let _ = ReleaseCapture();
+                },
+                Op::OpenDrop(i) => open_drop(hwnd, cell, i),
+                Op::CloseDrop => close_drop(hwnd),
+                Op::Close => {
+                    let key = PANELS.with(|p| p.borrow().iter().find(|e| e.hwnd == hwnd).map(|e| e.key));
+                    if let Some(key) = key.filter(|k| !k.is_empty()) {
+                        close_tool(key);
+                        return;
+                    }
+                    if let Ok(mut p) = cell.try_borrow_mut() {
+                        p.done = true;
+                    }
+                }
+                Op::Later(f) => f(),
+                Op::ReturnFocus => give_back_focus(hwnd),
+                Op::Resize => {
+                    let size = cell.try_borrow_mut().ok().and_then(|mut p| {
+                        let (w, h) = p.form.resize.take()?;
+                        p.spec.size = (w, h);
+                        Some(Panel::window_size(p.spec.style, (w, h), p.s()))
+                    });
+                    if let Some((w, h)) = size {
+                        let mut r = RECT::default();
+                        // SAFETY: our own window; WM_SIZE is handled after
+                        // this borrow ended.
+                        unsafe {
+                            let _ = GetWindowRect(hwnd, &mut r);
+                            let (x, y) = fit(r.left, r.top, w, h, work_area(hwnd));
+                            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
+                }
+                Op::Caret(on) => {
+                    // SAFETY: our own window's timer.
+                    unsafe {
+                        if on {
+                            SetTimer(Some(hwnd), CARET_TIMER, GetCaretBlinkTime(), None);
+                        } else {
+                            let _ = KillTimer(Some(hwnd), CARET_TIMER);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `HT*` for a client point of a sizable tool window's border.
+fn sizing_hit(x: i32, y: i32, w: i32, h: i32, b: i32, corner: i32) -> Option<u32> {
+    let (left, right, top, bottom) = (x < b, x >= w - b, y < b, y >= h - b);
+    if !(left || right || top || bottom) {
+        return None;
+    }
+    let (nl, nr, nt, nb) = (x < corner, x >= w - corner, y < corner, y >= h - corner);
+    Some(match () {
+        _ if (top && nl) || (left && nt) => HTTOPLEFT,
+        _ if (top && nr) || (right && nt) => HTTOPRIGHT,
+        _ if (bottom && nl) || (left && nb) => HTBOTTOMLEFT,
+        _ if (bottom && nr) || (right && nb) => HTBOTTOMRIGHT,
+        _ if top => HTTOP,
+        _ if bottom => HTBOTTOM,
+        _ if left => HTLEFT,
+        _ => HTRIGHT,
+    })
+}
+
+extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the default handler, with the message as received.
+    let default = || unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    let Some(cell) = lookup(hwnd) else { return default() };
+    let result = match cell.try_borrow_mut() {
+        Ok(mut p) => handle(&mut p, hwnd, msg, wp, lp),
+        Err(_) => None,
+    };
+    run_ops(hwnd, &cell);
+    match result {
+        Some(r) => r,
+        None => default(),
+    }
+}
+
+/// A panel's messages; `None` sends one on to the default handler.
+fn handle(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    let done = |p: &mut Panel| {
+        invalidate(p.form.hwnd);
+        Some(LRESULT(0))
+    };
+    match msg {
+        WM_NCCALCSIZE if wp.0 != 0 => Some(LRESULT(0)),
+        WM_NCPAINT => Some(LRESULT(0)),
+        WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_NCHITTEST => {
+            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            // SAFETY: `pt` is a local.
+            let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+            let (x, y) = (pt.x, pt.y);
+            let s = p.s();
+            if p.spec.style == Style::ToolSizable {
+                let b = p.spec.style.border() * s;
+                if let Some(ht) = sizing_hit(x, y, p.size.0, p.size.1, b, (15 + 4) * s) {
+                    return Some(LRESULT(ht as isize));
+                }
+            }
+            if contains(&p.caption_rect(), x, y) && !(p.spec.can_close && contains(&p.close_rect(), x, y)) {
+                return Some(LRESULT(HTCAPTION as isize));
+            }
+            Some(LRESULT(HTCLIENT as isize))
+        }
+        // A double-click on the caption would maximise.
+        WM_NCLBUTTONDBLCLK => Some(LRESULT(0)),
+        WM_NCACTIVATE => {
+            let on = wp.0 != 0;
+            if p.spec.style.is_tool() {
+                let other = HWND(lp.0 as *mut _);
+                crate::frame::activation_changed(on, other);
+            } else {
+                p.active = on;
+            }
+            invalidate(hwnd);
+            Some(LRESULT(1))
+        }
+        WM_ACTIVATE if wp.0 & 0xFFFF == 0 => {
+            if p.drop.is_some() {
+                p.ops.push(Op::CloseDrop);
+            }
+            None
+        }
+        WM_MOUSEACTIVATE => {
+            if crate::ui::noactivate() {
+                return Some(LRESULT(MA_NOACTIVATE as isize));
+            }
+            if !p.spec.style.is_tool() {
+                return None;
+            }
+            // A tool window takes activation only for typing into it.
+            let mut pt = POINT::default();
+            // SAFETY: `pt` is a local.
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let typing = p.hit_control(pt.x, pt.y).is_some_and(|i| {
+                p.form.controls[i].takes_text() && !contains(&p.form.combo_button(i), pt.x, pt.y)
+            });
+            Some(LRESULT((if typing { MA_ACTIVATE } else { MA_NOACTIVATE }) as isize))
+        }
+        WM_SETFOCUS => {
+            p.has_focus = true;
+            p.caret_on = true;
+            p.ops.push(Op::Caret(true));
+            done(p)
+        }
+        WM_KILLFOCUS => {
+            p.has_focus = false;
+            p.key_press = None;
+            p.ops.push(Op::Caret(false));
+            if p.drop.is_some() {
+                p.ops.push(Op::CloseDrop);
+            }
+            done(p)
+        }
+        WM_TIMER if wp.0 == CARET_TIMER => {
+            p.caret_on = !p.caret_on;
+            done(p)
+        }
+        WM_SIZE => {
+            p.size = (point_from(lp).0, point_from(lp).1);
+            p.layout();
+            p.logic.resized(&mut p.form);
+            done(p)
+        }
+        WM_GETMINMAXINFO => {
+            let s = p.s();
+            let (w, h) = Panel::window_size(p.spec.style, p.spec.min_size, s);
+            // SAFETY: for WM_GETMINMAXINFO, lParam points at a MINMAXINFO
+            // the handler may change.
+            unsafe {
+                let mm = &mut *(lp.0 as *mut MINMAXINFO);
+                mm.ptMinTrackSize = POINT { x: w, y: h };
+            }
+            Some(LRESULT(0))
+        }
+        WM_DPICHANGED => {
+            let s = scale_for(u32::from((wp.0 & 0xFFFF) as u16));
+            // SAFETY: for WM_DPICHANGED, lParam points at the suggested
+            // window rectangle for the duration of the message.
+            let suggested = unsafe { *(lp.0 as *const RECT) };
+            p.form.s = s;
+            p.form.fonts = draw::fonts(96 * s as u32);
+            p.form.resize = Some(p.spec.size);
+            let (w, h) = Panel::window_size(p.spec.style, p.spec.size, s);
+            p.size = (w, h);
+            p.layout();
+            p.form.resize = None;
+            p.ops.push(Op::Later(Box::new(move || {
+                // SAFETY: our own window; the panel's state is free again.
+                let _ = unsafe {
+                    SetWindowPos(hwnd, None, suggested.left, suggested.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+                };
+            })));
+            done(p)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: `ps` is a local; EndPaint is called below.
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let (w, h) = p.size;
+            SURFACE.with(|surface| {
+                let mut surface = surface.borrow_mut();
+                if w > 0 && h > 0 && surface.reserve(w, h) {
+                    let t = crate::ui::theme();
+                    if let Some(mut painter) = surface.painter(p.s(), t) {
+                        p.paint(&mut painter);
+                        drop(painter);
+                        surface.blit(hdc, 0, 0, rc(0, 0, w, h));
+                    }
+                }
+            });
+            // SAFETY: pairs BeginPaint.
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            Some(LRESULT(0))
+        }
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let mut pt = POINT::default();
+            // SAFETY: `pt` is a local.
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let text = p.hit_control(pt.x, pt.y).is_some_and(|i| {
+                p.form.controls[i].takes_text() && contains(&p.form.text_area(i), pt.x, pt.y)
+            });
+            if text {
+                // SAFETY: a system cursor.
+                unsafe { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()) };
+                return Some(LRESULT(1));
+            }
+            None
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let (x, y) = point_from(lp);
+            p.mouse_down(x, y, msg == WM_LBUTTONDBLCLK);
+            done(p)
+        }
+        WM_MOUSEMOVE => {
+            if p.press.is_some() {
+                let (x, y) = point_from(lp);
+                p.mouse_move(x, y);
+                return done(p);
+            }
+            Some(LRESULT(0))
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point_from(lp);
+            p.mouse_up(x, y);
+            done(p)
+        }
+        WM_CAPTURECHANGED => {
+            if p.press.take().is_some() {
+                return done(p);
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEWHEEL => {
+            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            // SAFETY: `pt` is a local.
+            let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+            let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+            if p.drop.is_some() {
+                p.drop_wheel(delta);
+            } else {
+                p.wheel(pt.x, pt.y, delta);
+            }
+            done(p)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let alt = msg == WM_SYSKEYDOWN;
+            if p.key(VIRTUAL_KEY(wp.0 as u16), alt) {
+                return done(p);
+            }
+            None
+        }
+        WM_KEYUP => {
+            p.key_up(VIRTUAL_KEY(wp.0 as u16));
+            done(p)
+        }
+        WM_CHAR => {
+            p.char(wp.0 as u16);
+            done(p)
+        }
+        WM_SYSCHAR => {
+            if let Some(ch) = char::from_u32(wp.0 as u32)
+                && p.drop.is_none()
+            {
+                p.mnemonic(ch);
+            }
+            done(p)
+        }
+        WM_CLOSE => {
+            p.cancel();
+            done(p)
+        }
+        _ => None,
+    }
+}
+
+extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the default handler, with the message as received.
+    let default = || unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    // SAFETY: plain query on our own window.
+    let owner =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::GW_OWNER) }
+            .unwrap_or_default();
+    let Some(cell) = lookup(owner) else { return default() };
+    let r = match cell.try_borrow_mut() {
+        Ok(mut p) if p.drop.as_ref().is_some_and(|d| d.hwnd == hwnd) => match msg {
+            WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let mut cr = RECT::default();
+                // SAFETY: locals; EndPaint is called below.
+                let hdc = unsafe {
+                    let _ = GetClientRect(hwnd, &mut cr);
+                    BeginPaint(hwnd, &mut ps)
+                };
+                SURFACE.with(|surface| {
+                    let mut surface = surface.borrow_mut();
+                    if surface.reserve(cr.right, cr.bottom)
+                        && let Some(mut painter) = surface.painter(p.s(), crate::ui::theme())
+                    {
+                        p.paint_drop(&mut painter, cr.right, cr.bottom);
+                        drop(painter);
+                        surface.blit(hdc, 0, 0, cr);
+                    }
+                });
+                // SAFETY: pairs BeginPaint.
+                let _ = unsafe { EndPaint(hwnd, &ps) };
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                let (x, y) = point_from(lp);
+                p.drop_mouse(msg, x, y);
+                invalidate(owner);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                p.drop_wheel(((wp.0 >> 16) & 0xFFFF) as i16 as i32);
+                Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED => {
+                // The capture went elsewhere (another app, a click that
+                // activated something): the list closes.
+                p.ops.push(Op::CloseDrop);
+                Some(LRESULT(0))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    run_ops(owner, &cell);
+    r.unwrap_or_else(default)
+}
+
+/// Whether `hwnd` is a live window (a closed tool window's handle is
+/// not).
+pub fn is_window(hwnd: HWND) -> bool {
+    // SAFETY: plain query.
+    unsafe { IsWindow(Some(hwnd)).as_bool() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> Form {
+        Form::new(
+            vec![
+                Control::group("Flip or rotate", (0, 0, 100, 100)),
+                Control::radio(10, "&Flip horizontal", (0, 0, 10, 10), 1, true),
+                Control::radio(11, "Flip &vertical", (0, 0, 10, 10), 1, false),
+                Control::radio(12, "&Rotate by angle", (0, 0, 10, 10), 1, false),
+                Control::radio(20, "&90", (0, 0, 10, 10), 2, true).disabled(),
+                Control::radio(21, "&180", (0, 0, 10, 10), 2, false).disabled(),
+                Control::label("&Width:", (0, 0, 10, 10)),
+                Control::edit(30, (0, 0, 10, 10), "12", Filter::Digits, 0),
+                Control::default_button(IDOK, "OK", (0, 0, 10, 10)),
+                Control::button(IDCANCEL, "Cancel", (0, 0, 10, 10)),
+            ],
+            1,
+        )
+    }
+
+    /// Tab visits the checked radio button of a group, skips the disabled
+    /// group and the labels, and wraps; Shift+Tab goes back.
+    #[test]
+    fn tab_order() {
+        let mut f = form();
+        let ids = |f: &mut Form, back: bool, n: usize| {
+            (0..n).map(|_| f.tab(back).map(|i| f.controls[i].id).unwrap_or(0)).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&mut f, false, 5), [10, 30, IDOK, IDCANCEL, 10]);
+        assert_eq!(ids(&mut f, true, 2), [IDCANCEL, IDOK]);
+        f.set_checked(12, true);
+        assert!(!f.checked(10));
+        f.focus = None;
+        assert_eq!(ids(&mut f, false, 1), [12]);
+    }
+
+    #[test]
+    fn tabbing_into_an_edit_selects_it() {
+        let mut f = form();
+        f.focus_on(10);
+        f.tab(false);
+        let Kind::Edit { field, .. } = &f.controls[7].kind else { panic!() };
+        assert_eq!(field.selection(), 0..2);
+    }
+
+    #[test]
+    fn arrows_walk_a_radio_group() {
+        let f = form();
+        assert_eq!(f.radio_step(1, 1), Some(2));
+        assert_eq!(f.radio_step(3, 1), Some(1), "wraps");
+        assert_eq!(f.radio_step(1, -1), Some(3));
+    }
+
+    #[test]
+    fn mnemonics_find_their_controls() {
+        let mut f = form();
+        assert_eq!(f.mnemonic_target('v'), Some(2));
+        assert_eq!(f.mnemonic_target('R'), Some(3));
+        // A label hands on to the next control that takes the focus.
+        assert_eq!(f.mnemonic_target('w'), Some(7));
+        // Disabled controls do not answer.
+        assert_eq!(f.mnemonic_target('9'), None);
+        f.set_enabled(20, true);
+        assert_eq!(f.mnemonic_target('9'), Some(4));
+        assert_eq!(f.default_button(), Some(8));
+    }
+
+    #[test]
+    fn sizing_hits() {
+        assert_eq!(sizing_hit(0, 0, 100, 100, 4, 19), Some(HTTOPLEFT));
+        assert_eq!(sizing_hit(99, 50, 100, 100, 4, 19), Some(HTRIGHT));
+        assert_eq!(sizing_hit(99, 90, 100, 100, 4, 19), Some(HTBOTTOMRIGHT));
+        assert_eq!(sizing_hit(50, 50, 100, 100, 4, 19), None);
+    }
+
+    #[test]
+    fn first_letter_jumps() {
+        let items: Vec<String> = ["Arial", "Courier", "Calibri", "Tahoma"].map(String::from).to_vec();
+        assert_eq!(jump(&items, None, 'c'), Some(1));
+        assert_eq!(jump(&items, Some(1), 'c'), Some(2));
+        assert_eq!(jump(&items, Some(2), 'c'), Some(1), "wraps");
+        assert_eq!(jump(&items, Some(0), 'z'), None);
+    }
+}

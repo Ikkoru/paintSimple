@@ -26,5 +26,12 @@ py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\crates\app\assets\conver
 | `jspaint/cursors/ew-resize.png` | `images/cursors/ew-resize.png` | as above | Cursor: handles |
 | `jspaint/cursors/nwse-resize.png` | `images/cursors/nwse-resize.png` | as above | Cursor: handles |
 | `jspaint/cursors/nesw-resize.png` | `images/cursors/nesw-resize.png` | as above | Cursor: handles |
+| `jspaint/icon-16.png` | `images/icons/16x16.png` | MS Paint's Windows 98 program icon, added to jspaint in 49264071 ("new old icon") and d31451cf | Title bar icon, taskbar's small icon |
+| `jspaint/icon-32.png` | `images/icons/32x32.png` | as above | Taskbar's large icon, About box |
+| `jspaint/text-tools.png` | `images/text-tools.png` | MS Paint's Fonts toolbar buttons, from the 2014 capture (jspaint commit dc15a395) | Fonts toolbar: Bold, Italic, Underline |
+| `jspaint/transforms/stretch-x.png` | `images/transforms/stretch-x.png` | MS Paint's Stretch and Skew dialog pictures, pixel copies (jspaint commit 7a572f48; source not named) | Stretch and Skew dialog |
+| `jspaint/transforms/stretch-y.png` | `images/transforms/stretch-y.png` | as above | Stretch and Skew dialog |
+| `jspaint/transforms/skew-x.png` | `images/transforms/skew-x.png` | as above | Stretch and Skew dialog |
+| `jspaint/transforms/skew-y.png` | `images/transforms/skew-y.png` | as above | Stretch and Skew dialog |
 
 Not from jspaint: the Zoom To Window button's glyph is this project's own pixel art, defined in [src/chrome.rs](../src/chrome.rs) (`FIT_GLYPH`). The arrow and I-beam pointers are the system's.

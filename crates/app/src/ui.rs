@@ -18,8 +18,8 @@
 //! `SetScrollInfo`, `SetCapture`, `ReleaseCapture`, `UpdateWindow`) run
 //! between borrows, since their messages re-enter the handlers.
 
-use std::cell::RefCell;
-use std::sync::Arc;
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, OnceLock};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -61,7 +61,7 @@ use crate::commands::{self, Command, KeyMods};
 use crate::cursor;
 use crate::flip::Target;
 use crate::gdi::GdiPresenter;
-use crate::shared::{PresentMode, Shared, ThemeId};
+use crate::shared::{CLASSIC_LIGHT, PresentMode, Shared, Theme, ThemeId};
 use crate::timing;
 use crate::{clipboard, dialogs, files, integration};
 
@@ -156,7 +156,8 @@ impl Default for Parts {
             tool_box: true,
             color_box: true,
             status_bar: true,
-            text_toolbar: false,
+            // Shown while a text box is open, as in Paint and jspaint.
+            text_toolbar: true,
             thumbnail: false,
             fullscreen: false,
         }
@@ -165,7 +166,13 @@ impl Default for Parts {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// `--noactivate` and `--topmost`, for windows opened later.
+    static WINDOW_FLAGS: Cell<(bool, bool)> = const { Cell::new((false, false)) };
 }
+
+/// The shared state, for reads that must work while the app state is
+/// borrowed (the theme, from a frame repaint inside a window call).
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
 /// Runs `f` on the app state; `None` before the state exists, and when a
 /// handler re-entered while another holds it (a bug, caught in debug).
@@ -264,6 +271,9 @@ impl App {
             invalidate(self.view_hwnd, None);
         }
         self.invalidate_status();
+        // Only queues a repaint: the thumbnail reads the view when it
+        // paints, outside this borrow.
+        crate::toolwin::view_moved();
     }
 
     fn invalidate_status(&self) {
@@ -420,6 +430,7 @@ fn apply(r: Response) {
         // SAFETY: our own window; WM_PAINT is handled between borrows.
         let _ = unsafe { UpdateWindow(view_hwnd) };
     }
+    crate::toolwin::after_response(&r);
 }
 
 /// Lays out the chrome and moves the canvas area into it.
@@ -899,6 +910,22 @@ pub(crate) fn main_window() -> HWND {
     with_app(|a| a.main).unwrap_or_default()
 }
 
+/// The theme the windows draw in. Reads no app state, so it works from
+/// any handler.
+pub(crate) fn theme() -> &'static Theme {
+    SHARED.get().map_or(&CLASSIC_LIGHT, |s| s.theme())
+}
+
+/// `--noactivate`: windows open without taking the activation.
+pub(crate) fn noactivate() -> bool {
+    WINDOW_FLAGS.get().0
+}
+
+/// `--topmost`: windows open above others.
+pub(crate) fn topmost() -> bool {
+    WINDOW_FLAGS.get().1
+}
+
 /// Runs `f` on the editor and the view. It must send no window messages
 /// (no dialogs, no `SetWindowPos`): see the module comment.
 pub(crate) fn with_editor<R>(f: impl FnOnce(&mut Editor, &mut View) -> R) -> Option<R> {
@@ -958,6 +985,7 @@ pub(crate) fn parts() -> Parts {
 pub(crate) fn set_parts(p: Parts) {
     with_app(|a| a.parts = p);
     layout();
+    crate::toolwin::sync();
 }
 
 /// Extras > Themes: repaints the chrome and the canvas in the new theme.
@@ -971,6 +999,8 @@ pub(crate) fn set_theme(id: ThemeId) {
     };
     invalidate(main, None);
     invalidate(view, None);
+    crate::frame::repaint(main);
+    crate::panel::repaint_all();
     apply(Response { redraw_all: true, chrome: true, ..Default::default() });
 }
 
@@ -1094,6 +1124,18 @@ pub(crate) fn run_command(c: Command) {
                     let colors = ed.colors();
                     ed.set_colors(Colors { primary: c, ..colors })
                 });
+                // As in Paint, the edited colour replaces its swatch: the
+                // first one holding the colour the dialog started from.
+                editor_do(|ed, _| {
+                    let mut palette = ed.palette().to_vec();
+                    match palette.iter().position(|&p| p == initial) {
+                        Some(i) => {
+                            palette[i] = c;
+                            ed.set_palette(palette)
+                        }
+                        None => Response::default(),
+                    }
+                });
             }
         }
         Command::GetColors => files::get_colors(),
@@ -1108,6 +1150,10 @@ pub(crate) fn run_command(c: Command) {
 }
 
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // The frame (caption, border, their buttons) is the program's own.
+    if let Some(r) = crate::frame::handle(hwnd, msg, wp, lp) {
+        return r;
+    }
     match msg {
         WM_SIZE => layout(),
         WM_PAINT => paint_main(hwnd),
@@ -1364,6 +1410,9 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
     let view = *shared.view.lock().unwrap();
     let flip = if args.presenter == Presenter::Gdi { Flip::Off } else { Flip::Pending };
     let noactivate = args.noactivate;
+    WINDOW_FLAGS.set((noactivate, args.topmost));
+    let _ = SHARED.set(shared.clone());
+    crate::frame::init(main);
     if !args.transitions {
         let off = BOOL(1);
         // SAFETY: a live window of ours; the value is a local BOOL. Only

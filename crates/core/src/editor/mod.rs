@@ -997,6 +997,18 @@ impl Editor {
         self.finish(r)
     }
 
+    /// Edit > History: goes to state `node` of the history tree, on any
+    /// branch, as jspaint's history window does.
+    pub fn go_to(&mut self, node: crate::history::NodeId) -> Response {
+        let moves = self.history.contains(node) && node != self.history.current();
+        let mut r = select::before_history_move(self, moves);
+        r.merge(self.commit_pending());
+        if let Some(m) = self.history.go_to(&mut self.doc, node) {
+            r.merge(self.after_move(m));
+        }
+        self.finish(r)
+    }
+
     fn after_move(&mut self, m: crate::Moved) -> Response {
         let mut r = Response { redraw_all: true, status: true, ..Default::default() };
         if m.resized {

@@ -3,15 +3,11 @@
 //!
 //! COM: each entry point initialises COM on its thread for the length of
 //! the call (multithreaded apartment) unless the thread already has an
-//! apartment, so it runs on any thread with nothing set up. The COM
-//! functions are imported from combase.dll, which oleaut32 already loads
-//! at start-up; the `windows` crate's bindings import them from ole32.dll,
-//! which would add a library to every start. windowscodecs.dll loads with
-//! the first factory.
+//! apartment, so it runs on any thread with nothing set up. ole32.dll,
+//! behind the COM calls, is delay-loaded (build.rs); windowscodecs.dll
+//! loads with the first factory.
 
-use std::ffi::c_void;
-use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::ptr::null;
 
 use paint_core::editor::Pixels;
 use windows::Win32::Foundation::{
@@ -25,65 +21,15 @@ use windows::Win32::Graphics::Imaging::{
     IWICImagingFactory, IWICMetadataQueryReader, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
     WICBitmapPaletteTypeCustom, WICComponentEnumerateDefault, WICDecodeMetadataCacheOnDemand, WICDecoder,
 };
-use windows::Win32::System::Com::StructuredStorage::{IPropertyBag2, PROPBAG2, PROPVARIANT};
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, IPropertyBag2, PROPBAG2, PROPVARIANT};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IStream,
+    STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_I2, VT_I4, VT_R4, VT_UI1, VT_UI2, VT_UI4};
-use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, s, w};
+use windows::core::{GUID, IUnknown, Interface, PCWSTR, PWSTR, w};
 
 use super::{Error, util};
-
-/// The COM functions, looked up in combase.dll on first use. Neither an
-/// import of the `windows` crate nor a raw-dylib import serves: both
-/// resolve through the crate's import library, which files them under
-/// ole32.dll, a library not loaded at start-up.
-type FarProc = unsafe extern "system" fn() -> isize;
-type CoInitializeEx = unsafe extern "system" fn(*const c_void, u32) -> HRESULT;
-type CoUninitialize = unsafe extern "system" fn();
-type CoCreateInstance =
-    unsafe extern "system" fn(*const GUID, *mut c_void, u32, *const GUID, *mut *mut c_void) -> HRESULT;
-type CreateStreamOnHGlobal = unsafe extern "system" fn(*mut c_void, BOOL, *mut *mut c_void) -> HRESULT;
-type PropVariantClear = unsafe extern "system" fn(*mut PROPVARIANT) -> HRESULT;
-
-struct ComApi {
-    initialize: CoInitializeEx,
-    uninitialize: CoUninitialize,
-    create_instance: CoCreateInstance,
-    stream_on_hglobal: CreateStreamOnHGlobal,
-    prop_variant_clear: PropVariantClear,
-}
-
-/// A `PROPVARIANT` that is never dropped. Load-bearing: the `windows`
-/// crate's `Drop` for it calls ole32.dll's PropVariantClear, and that one
-/// call would put ole32.dll in the import table, loaded at every start;
-/// values are cleared through `ComApi` instead. `pe_info.py` on a release
-/// build that calls the codec shows whether ole32.dll crept back in.
-type Unclear = std::mem::ManuallyDrop<PROPVARIANT>;
-
-fn com_api() -> Result<&'static ComApi, Error> {
-    static API: OnceLock<Option<ComApi>> = OnceLock::new();
-    let api = API.get_or_init(|| {
-        // SAFETY: loads a system library from System32 and never frees
-        // it, so the addresses stay valid; each address is transmuted to
-        // the signature the function is documented with.
-        unsafe {
-            let m = LoadLibraryExW(w!("combase.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
-            let f = |name| GetProcAddress(m, name);
-            Some(ComApi {
-                initialize: std::mem::transmute::<FarProc, CoInitializeEx>(f(s!("CoInitializeEx"))?),
-                uninitialize: std::mem::transmute::<FarProc, CoUninitialize>(f(s!("CoUninitialize"))?),
-                create_instance: std::mem::transmute::<FarProc, CoCreateInstance>(f(s!("CoCreateInstance"))?),
-                stream_on_hglobal: std::mem::transmute::<FarProc, CreateStreamOnHGlobal>(f(s!(
-                    "CreateStreamOnHGlobal"
-                ))?),
-                prop_variant_clear: std::mem::transmute::<FarProc, PropVariantClear>(f(s!("PropVariantClear"))?),
-            })
-        }
-    });
-    api.as_ref().ok_or_else(|| Error::Message("Windows could not start its imaging components.".to_string()))
-}
 
 // The pixels are copied as BGRA bytes into `u32`s read as 0xAARRGGBB.
 const _: () = assert!(cfg!(target_endian = "little"));
@@ -94,8 +40,8 @@ struct Com(bool);
 
 impl Com {
     fn init() -> Result<Self, Error> {
-        // SAFETY: the reserved argument must be null; no other pointers.
-        let hr = unsafe { (com_api()?.initialize)(null(), COINIT_MULTITHREADED.0 as u32) };
+        // SAFETY: no pointers; the reserved argument is None.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == RPC_E_CHANGED_MODE {
             // The thread is in a single-threaded apartment: WIC's objects
             // work there too, and that apartment is its owner's to end.
@@ -114,7 +60,7 @@ impl Drop for Com {
             // SAFETY: balances this call's successful CoInitializeEx; every
             // COM object of the call is released first (`Wic` drops its
             // factory before its `Com`).
-            unsafe { (com_api().expect("loaded by init").uninitialize)() }
+            unsafe { CoUninitialize() }
         }
     }
 }
@@ -128,21 +74,11 @@ pub struct Wic {
 impl Wic {
     pub fn new() -> Result<Self, Error> {
         let com = Com::init()?;
-        let mut p = null_mut();
-        // SAFETY: the out pointer receives an owned reference to the
-        // interface named by the IID, which `from_raw` takes over.
-        let f = unsafe {
-            (com_api()?.create_instance)(
-                &CLSID_WICImagingFactory,
-                null_mut(),
-                CLSCTX_INPROC_SERVER.0,
-                &IWICImagingFactory::IID,
-                &mut p,
-            )
-            .ok()
-            .map_err(|e| Error::Message(format!("Windows could not start its imaging components: {}", e.message())))?;
-            IWICImagingFactory::from_raw(p)
-        };
+        // SAFETY: creates an in-process object with COM initialised above.
+        let f: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| {
+            Error::Message(format!("Windows could not start its imaging components: {}", e.message()))
+        })?;
         Ok(Self { f, _com: com })
     }
 }
@@ -262,25 +198,20 @@ unsafe fn gif_screen(decoder: &IWICBitmapDecoder, frame: &IWICBitmapFrameDecode,
 /// # Safety
 /// COM is initialised on this thread.
 unsafe fn read_uint(r: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u32> {
-    let mut v = Unclear::new(PROPVARIANT::default());
+    let mut v = PROPVARIANT::default();
     // SAFETY: GetMetadataByName fills `v`; the union member read is the one
-    // `vt` names; PropVariantClear frees whatever it holds.
+    // `vt` names; dropping `v` frees whatever it holds.
     unsafe {
-        r.GetMetadataByName(name, &mut *v).ok()?;
+        r.GetMetadataByName(name, &mut v).ok()?;
         let inner = &v.Anonymous.Anonymous;
-        let out = match inner.vt {
+        match inner.vt {
             VT_UI1 => Some(u32::from(inner.Anonymous.bVal)),
             VT_UI2 => Some(u32::from(inner.Anonymous.uiVal)),
             VT_UI4 => Some(inner.Anonymous.ulVal),
             VT_I2 => u32::try_from(inner.Anonymous.iVal).ok(),
             VT_I4 => u32::try_from(inner.Anonymous.lVal).ok(),
             _ => None,
-        };
-        // Clearing a value with no allocation cannot fail.
-        if let Ok(api) = com_api() {
-            let _ = (api.prop_variant_clear)(&mut *v);
         }
-        out
     }
 }
 
@@ -318,13 +249,11 @@ pub enum Meta {
 /// with the encoder options named in `options`.
 pub fn encode(container: &GUID, raw: &Raw, options: &[(PCWSTR, Opt)]) -> Result<Vec<u8>, Error> {
     let wic = Wic::new()?;
-    // SAFETY: COM calls through interfaces this block holds;
-    // CreateStreamOnHGlobal's out pointer receives an owned IStream that
-    // `from_raw` takes over; the frame reads `raw.data`, which outlives it.
+    // SAFETY: COM calls through interfaces this block holds; the stream
+    // owns its memory (no HGLOBAL passed); the frame reads `raw.data`,
+    // which outlives it.
     unsafe {
-        let mut p = null_mut();
-        (com_api()?.stream_on_hglobal)(null_mut(), BOOL(1), &mut p).ok().map_err(err)?;
-        let stream = IStream::from_raw(p);
+        let stream: IStream = CreateStreamOnHGlobal(Default::default(), true).map_err(err)?;
         let encoder = wic.f.CreateEncoder(container, null()).map_err(err)?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache).map_err(err)?;
         let (mut frame, mut bag) = (None, None);
@@ -351,9 +280,7 @@ pub fn encode(container: &GUID, raw: &Raw, options: &[(PCWSTR, Opt)]) -> Result<
         if !raw.metadata.is_empty() {
             let writer = frame.GetMetadataQueryWriter().map_err(err)?;
             for &(name, value) in raw.metadata {
-                // A value with no allocation: it needs no clearing, and is
-                // not dropped (see `Unclear`).
-                let mut v = Unclear::new(PROPVARIANT::default());
+                let mut v = PROPVARIANT::default();
                 let inner = &mut *v.Anonymous.Anonymous;
                 match value {
                     Meta::Bool(b) => {
@@ -369,7 +296,7 @@ pub fn encode(container: &GUID, raw: &Raw, options: &[(PCWSTR, Opt)]) -> Result<
                         inner.Anonymous.uiVal = x;
                     }
                 }
-                writer.SetMetadataByName(name, &*v).map_err(err)?;
+                writer.SetMetadataByName(name, &v).map_err(err)?;
             }
         }
         frame.WritePixels(raw.height, raw.stride, raw.data).map_err(err)?;

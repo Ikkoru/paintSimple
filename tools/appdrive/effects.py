@@ -1,0 +1,294 @@
+"""Check what the frame, the dialogs and the tool windows do to the
+picture and the window, by driving paintSimple as appdrive.App does.
+
+    py -3 tools/appdrive/effects.py --exe target/release/paintSimple.exe --monitor 0 --monitor 2
+
+dialogs.py captures how they look; this checks their effects, from the
+view's pixels and the window's rectangles:
+
+- Flip and Rotate's default (flip horizontal) mirrors a stroke; Stretch
+  and Skew at 50% across halves it; Custom Zoom's 400% fills the view.
+- History: choosing its first line shows the blank picture, its last
+  line both strokes again.
+- Attributes > Black and white asks for a threshold: the slider's right
+  end turns white black, its left end keeps it white, Cancel restores
+  the colours.
+- Edit Colors: a basic colour chosen and OK becomes the colour drawn.
+- The caption: a double-click and the maximise button maximise, the
+  close button closes.
+- Fullscreen (F11) and back, from a normal and from a maximised window:
+  no frame while fullscreen, and afterwards the same rectangles,
+  maximised state, caption and HTMAXBUTTON over the maximise button.
+- With a modal dialog open, Alt, F10 and Alt+letters go to the dialog
+  and open no menu. (Only keys: a click posted to the disabled main
+  window would still reach it, since PostMessage skips the enabled check
+  that keeps real clicks out.)
+
+Prints PASS or FAIL per check and exits 1 on a failure.
+"""
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from appdrive import DIALOG, TOOL, VK_ESCAPE, VK_F11, VK_RETURN, App, capture_window, lparam, monitors, u32  # noqa: E402
+
+WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_LBUTTONUP, WM_SYSCOMMAND = 0x00A1, 0x00A3, 0x0202, 0x0112
+SC_MAXIMIZE, SC_RESTORE = 0xF030, 0xF120
+HTCLIENT, HTCAPTION, HTMAXBUTTON, HTCLOSE = 1, 2, 9, 20
+WHITE, BLACK = (255, 255, 255), (0, 0, 0)
+# crates/app/src/frame.rs, at 100%: the border, the caption's height, a
+# caption button's size, and the gaps right of Close and between
+# Maximise and Close.
+BORDER, CAPTION, BUTTON, EDGE, GAP = 4, 18, (16, 14), 2, 2
+# crates/app/src/panel.rs (`Style`), at 100%: where a dialog's and a
+# tool window's content starts, inside the border and below the caption.
+DIALOG_ORIGIN, TOOL_ORIGIN = (3, 21), (4, 19)
+# crates/app/src/toolwin.rs: History's list box, and a line's height.
+HISTORY_LIST, HISTORY_LINE = (10, 40), 20
+# crates/app/src/dialogs.rs: the threshold slider's left and width.
+SLIDER = (16, 24, 220)
+# crates/app/src/colorpick.rs: the basic colours' grid (`GRID_X`, its
+# top) and `PITCH`.
+BASIC_GRID, PITCH = (9, 26), (25, 22)
+
+
+class Run:
+    def __init__(self, exe, monitor):
+        self.exe, self.monitor, self.failures = exe, monitor, 0
+
+    def check(self, name, ok, detail=""):
+        self.failures += not ok
+        print(("PASS " if ok else "FAIL ") + f"m{self.monitor} {name}" + (f" ({detail})" if detail else ""), flush=True)
+
+    def app(self):
+        return App(self.exe, monitor=self.monitor)
+
+
+def dialog_point(app, x, y):
+    return (DIALOG_ORIGIN[0] + x) * app.scale, (DIALOG_ORIGIN[1] + y) * app.scale
+
+
+def tool_point(app, x, y):
+    return (TOOL_ORIGIN[0] + x) * app.scale, (TOOL_ORIGIN[1] + y) * app.scale
+
+
+def pixel(app, x, y):
+    """The view's pixel at image point x, y."""
+    return app.capture(view_only=True).getpixel(app.image_to_view(x, y))
+
+
+def close_dialog(app, d, vk):
+    app.key(vk, hwnd=d)
+    app.wait_closed(d)
+    time.sleep(0.3)
+
+
+def image_dialogs(run):
+    app = run.app()
+    try:
+        w = app.image[0]
+        app.pick_color(16)
+        app.stroke([(10, 10), (40, 10)])
+        before = (pixel(app, 20, 10), pixel(app, w - 1 - 20, 10))
+        close_dialog(app, app.open_dialog("flip-rotate"), VK_RETURN)
+        after = (pixel(app, 20, 10), pixel(app, w - 1 - 20, 10))
+        run.check("Flip horizontal mirrors the picture", before[0] != WHITE and after == (WHITE, before[0]), f"{before} -> {after}")
+
+        d = app.open_dialog("stretch-skew")
+        app.char(d, "50")
+        close_dialog(app, d, VK_RETURN)
+        app.image = ((w + 1) // 2, app.image[1])
+        # The mirrored stroke, near the right edge, halves its distance
+        # from the left edge.
+        x = (w - 1 - 20) // 2
+        run.check("Stretch 50% across halves the picture", pixel(app, x, 10) == before[0], f"{pixel(app, x, 10)} at {x}")
+
+        def whites(img):
+            return sum(1 for p in img.getdata() if p == WHITE)
+
+        v = app.capture(view_only=True)
+        n = whites(v)
+        d = app.open_dialog("custom-zoom")
+        app.mnemonic(d, "4")
+        close_dialog(app, d, VK_RETURN)
+        m = whites(app.capture(view_only=True))
+        # 16 times the pixels, clipped by the view: at least 8 times, or
+        # most of the view.
+        run.check("Custom Zoom 400% zooms", m >= min(8 * n, 0.8 * v.size[0] * v.size[1]), f"white pixels {n} -> {m}")
+    finally:
+        app.close()
+
+
+def history_and_threshold(run):
+    app = run.app()
+    try:
+        app.pick_color(16)
+        app.stroke([(30, 30), (90, 30)])
+        app.pick_color(5)
+        app.stroke([(30, 60), (90, 60)])
+        app.command("history", settle=0.3)
+        h = app.wait_window(TOOL)
+        line = lambda k: tool_point(app, HISTORY_LIST[0] + 50, HISTORY_LIST[1] + 2 + HISTORY_LINE * k + HISTORY_LINE // 2)  # noqa: E731
+        app.click(h, *line(0))
+        time.sleep(0.4)
+        got = (pixel(app, 50, 30), pixel(app, 50, 60))
+        run.check("History: its first line shows the blank picture", got == (WHITE, WHITE), f"{got}")
+        app.click(h, *line(2))
+        time.sleep(0.4)
+        got = (pixel(app, 50, 30), pixel(app, 50, 60))
+        run.check("History: its last line shows both strokes", WHITE not in got, f"{got}")
+
+        # Three colours with the white, so Black and white asks for a
+        # threshold.
+        d = app.open_dialog("attributes")
+        app.mnemonic(d, "b")
+        before = app.windows(DIALOG)
+        app.key(VK_RETURN, hwnd=d)
+        t = app.wait_window(DIALOG, before)
+        x0, y0, width = SLIDER
+        mid = pixel(app, 300, 200)
+        app.click(t, *dialog_point(app, x0 + width - 3, y0 + 12))
+        time.sleep(0.5)
+        right = pixel(app, 300, 200)
+        app.click(t, *dialog_point(app, x0 + 3, y0 + 12))
+        time.sleep(0.5)
+        left = pixel(app, 300, 200)
+        run.check("Threshold: 1 turns white black, 0 keeps it white", (mid, right, left) == (WHITE, BLACK, WHITE),
+                  f"0.5 {mid}, 1 {right}, 0 {left}")
+        close_dialog(app, t, VK_ESCAPE)
+        got = pixel(app, 50, 30)
+        run.check("Threshold: Cancel restores the colours", got not in (BLACK, WHITE), f"{got}")
+    finally:
+        app.close()
+
+
+def colors_and_caption(run):
+    app = run.app()
+    s = app.scale
+    try:
+        d = app.open_dialog("edit-colors")
+        # Basic colour 8 (row 1, column 0) is red.
+        app.click(d, *dialog_point(app, BASIC_GRID[0] + 10, BASIC_GRID[1] + PITCH[1] + 8))
+        close_dialog(app, d, VK_RETURN)
+        app.stroke([(100, 100), (160, 100)])
+        run.check("Edit Colors: the chosen colour draws", pixel(app, 130, 100) == (255, 0, 0), f"{pixel(app, 130, 100)}")
+
+        r = wt.RECT()
+        u32.GetWindowRect(app.main, ctypes.byref(r))
+        u32.PostMessageW(app.main, WM_NCLBUTTONDBLCLK, HTCAPTION, lparam((r.left + r.right) // 2, r.top + (BORDER + CAPTION // 2) * s))
+        time.sleep(0.6)
+        run.check("A double-click on the caption maximises", bool(u32.IsZoomed(app.main)))
+        u32.PostMessageW(app.main, WM_SYSCOMMAND, SC_RESTORE, 0)
+        time.sleep(0.6)
+
+        def press(button, hit):
+            u32.GetWindowRect(app.main, ctypes.byref(r))
+            close_left = r.right - (BORDER + EDGE + BUTTON[0]) * s
+            left = close_left if button == "close" else close_left - (GAP + BUTTON[0]) * s
+            pt = (left + BUTTON[0] * s // 2, r.top + (BORDER + EDGE + BUTTON[1] // 2) * s)
+            u32.PostMessageW(app.main, WM_NCLBUTTONDOWN, hit, lparam(*pt))
+            p = wt.POINT(*pt)
+            u32.ScreenToClient(app.main, ctypes.byref(p))
+            u32.PostMessageW(app.main, WM_LBUTTONUP, 0, lparam(p.x, p.y))
+            time.sleep(0.6)
+
+        press("max", HTMAXBUTTON)
+        run.check("The maximise button maximises", bool(u32.IsZoomed(app.main)))
+        u32.PostMessageW(app.main, WM_SYSCOMMAND, SC_RESTORE, 0)
+        time.sleep(0.6)
+        press("close", HTCLOSE)
+        try:
+            app.proc.wait(5)
+            closed = True
+        except Exception:
+            closed = False
+        run.check("The close button closes the program", closed)
+    finally:
+        app.close()
+
+
+def rects(app):
+    """The window's and the client area's screen rectangles."""
+    r, c, p = wt.RECT(), wt.RECT(), wt.POINT(0, 0)
+    u32.GetWindowRect(app.main, ctypes.byref(r))
+    u32.GetClientRect(app.main, ctypes.byref(c))
+    u32.ClientToScreen(app.main, ctypes.byref(p))
+    return (r.left, r.top, r.right, r.bottom), (p.x, p.y, p.x + c.right, p.y + c.bottom)
+
+
+def fullscreen_round_trip(run, app, label):
+    s = app.scale
+
+    def caption_colour():
+        img = capture_window(app.main)
+        return img.getpixel((img.size[0] // 2, (BORDER + CAPTION // 2) * s))
+
+    before, zoomed, caption = rects(app), bool(u32.IsZoomed(app.main)), caption_colour()
+    app.key(VK_F11, settle=0.8)
+    win, client = rects(app)
+    mon = tuple(monitors()[run.monitor][:4])
+    run.check(f"{label}: fullscreen covers the monitor", win == mon, f"{win} vs {mon}")
+    run.check(f"{label}: fullscreen has no frame", client == win, f"client {client}")
+    hit = app.hit_test(win[0] + 10 * s, win[1] + 5 * s)
+    run.check(f"{label}: fullscreen's corner is client", hit == HTCLIENT, f"{hit}")
+    app.key(VK_F11, settle=0.8)
+    after = rects(app)
+    run.check(f"{label}: F11 again restores the rectangles", after == before, f"{after} vs {before}")
+    run.check(f"{label}: and the maximised state", bool(u32.IsZoomed(app.main)) == zoomed)
+    run.check(f"{label}: and the caption", caption_colour() == caption, f"{caption} -> {caption_colour()}")
+    # The client's right edge is the caption's; its top the caption's
+    # bottom (a maximised window overhangs its monitor, so its window
+    # rectangle cannot place the buttons).
+    _, client = after
+    x = client[2] - (EDGE + BUTTON[0] + GAP + BUTTON[0] // 2) * s
+    y = client[1] - (CAPTION - EDGE - BUTTON[1] // 2) * s
+    hit = app.hit_test(x, y)
+    run.check(f"{label}: HTMAXBUTTON over the maximise button", hit == HTMAXBUTTON, f"{hit}")
+
+
+def fullscreen_and_menus(run):
+    app = run.app()
+    try:
+        app.look_active(app.main)
+        fullscreen_round_trip(run, app, "Normal")
+        u32.PostMessageW(app.main, WM_SYSCOMMAND, SC_MAXIMIZE, 0)
+        time.sleep(0.8)
+        app.look_active(app.main)
+        fullscreen_round_trip(run, app, "Maximised")
+        u32.PostMessageW(app.main, WM_SYSCOMMAND, SC_RESTORE, 0)
+        time.sleep(0.8)
+
+        d = app.open_dialog("attributes")
+        app.alt_tap(hwnd=d)
+        app.f10(hwnd=d)
+        app.key(ord("F"), alt=True, hwnd=d)
+        app.key(ord("V"), alt=True, hwnd=d)
+        run.check("Alt, F10, Alt+F and Alt+V in a dialog open no menu", not app.popups() and u32.IsWindowVisible(d),
+                  f"menus {app.popups()}")
+        close_dialog(app, d, VK_ESCAPE)
+        run.check("The main window is enabled after the dialog", bool(u32.IsWindowEnabled(app.main)))
+    finally:
+        app.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--exe", required=True)
+    ap.add_argument("--monitor", type=int, action="append", help="monitor index; repeat for several (default 0)")
+    a = ap.parse_args()
+    failures = 0
+    for m in a.monitor or [0]:
+        run = Run(a.exe, m)
+        for part in (image_dialogs, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+            part(run)
+        failures += run.failures
+    print("ok" if not failures else f"{failures} failed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

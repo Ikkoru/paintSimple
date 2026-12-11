@@ -15,6 +15,9 @@ use crate::Rect;
 
 pub const MIN_ZOOM: u32 = 3;
 pub const MAX_ZOOM: u32 = 8000;
+/// The lowest zoom at which View > Zoom > Show Grid draws the pixel grid,
+/// as in MS Paint.
+pub const GRID_MIN_ZOOM: u32 = 400;
 
 /// The zooms, in percent, that a wheel notch steps through: relative steps
 /// of about 1.2 that land on whole multiples wherever one is near. Above 100% the steps up to 400% keep the jump from a large image
@@ -40,6 +43,9 @@ pub struct View {
     /// The app's integer UI scale: marks (outlines, handles) are this many
     /// screen pixels per pixel of their design.
     pub ui_scale: i32,
+    /// View > Zoom > Show Grid (Ctrl+G). The grid shows only from
+    /// [`GRID_MIN_ZOOM`]: see [`grid_shown`](Self::grid_shown).
+    pub grid: bool,
 }
 
 impl View {
@@ -54,14 +60,21 @@ impl View {
             image_w,
             image_h,
             ui_scale: 1,
+            grid: false,
         }
+    }
+
+    /// Whether the pixel grid is drawn: Show Grid is on and the zoom is at
+    /// least [`GRID_MIN_ZOOM`].
+    pub fn grid_shown(&self) -> bool {
+        self.grid && self.zoom_pct >= GRID_MIN_ZOOM
     }
 
     pub fn legal_zoom(pct: u32) -> u32 {
         pct.clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
-    /// The zoom as a factor, for the GPU presenter's destination rectangle.
+    /// The zoom as a factor.
     pub fn scale(&self) -> f64 {
         self.zoom_pct as f64 / 100.0
     }
@@ -69,15 +82,33 @@ impl View {
     /// Screen offset from the image's left (or top) edge of the first
     /// screen pixel whose centre lies at or past image coordinate `i`:
     /// ceil(i * zoom - 1/2).
-    fn image_to_offset(&self, i: i32) -> i32 {
+    pub fn image_to_offset(&self, i: i32) -> i32 {
         let num = 2 * i as i64 * self.zoom_pct as i64 - 100;
         (num + 199).div_euclid(200) as i32
     }
 
     /// The image coordinate under the centre of the screen pixel at offset
     /// `d` from the image's edge: floor((d + 1/2) / zoom).
-    fn offset_to_image(&self, d: i32) -> i32 {
+    pub fn offset_to_image(&self, d: i32) -> i32 {
         ((2 * d as i64 + 1) * 50).div_euclid(self.zoom_pct as i64) as i32
+    }
+
+    /// The image pixels the screen pixel at offset `d` from the image's
+    /// left (or top) edge shows, as a range `a..b` of image columns (or
+    /// rows), not clipped to the image. From 100% up it is the one pixel
+    /// under the screen pixel's centre. Below 100% it is every pixel whose
+    /// centre lies inside the screen pixel, `d <= (i + 1/2) * zoom < d + 1`:
+    /// image pixels are then less than a screen pixel apart, so there is
+    /// at least one.
+    pub fn footprint(&self, d: i32) -> (i32, i32) {
+        let z = self.zoom_pct as i64;
+        if z >= 100 {
+            let i = self.offset_to_image(d);
+            return (i, i + 1);
+        }
+        // The first i with (2i + 1) * zoom >= 200 * d, for d and d + 1.
+        let first = |d: i64| (200 * d + z - 1).div_euclid(2 * z) as i32;
+        (first(d as i64), first(d as i64 + 1))
     }
 
     pub fn image_screen_w(&self) -> i32 {
@@ -263,6 +294,50 @@ mod tests {
             }
             assert_eq!(covered, v.image_screen_w(), "zoom {z}");
         }
+    }
+
+    /// Below 100% the footprints of consecutive screen pixels tile the
+    /// image, each holds the pixels whose centres lie in it, and every
+    /// screen pixel that shows the image shows at least one of its pixels.
+    #[test]
+    fn footprints_tile_the_image_below_100() {
+        for z in [MIN_ZOOM, 4, 7, 33, 50, 58, 83, 99] {
+            for w in [1, 2, 3, 5, 17, 300, 683] {
+                let mut v = View::new(w, 10, 0);
+                v.zoom_pct = z;
+                let mut next = 0;
+                for d in 0..v.image_screen_w() + 3 {
+                    let (a, b) = v.footprint(d);
+                    assert_eq!(a, next, "zoom {z}, width {w}, offset {d}");
+                    assert!(b > a, "zoom {z}, width {w}, offset {d}: empty");
+                    for i in a..b {
+                        assert_eq!(((2 * i + 1) * z as i32).div_euclid(200), d, "zoom {z}: pixel {i} in {d}");
+                    }
+                    if d < v.image_screen_w() {
+                        assert!(a < w, "zoom {z}, width {w}, offset {d}: shows nothing of the image");
+                    }
+                    next = b;
+                }
+            }
+        }
+        let mut v = View::new(10, 10, 0);
+        for z in [100, 119, 400] {
+            v.zoom_pct = z;
+            for d in 0..30 {
+                assert_eq!(v.footprint(d), (v.offset_to_image(d), v.offset_to_image(d) + 1), "zoom {z}");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_from_400() {
+        let mut v = View::new(10, 10, 0);
+        v.zoom_pct = 800;
+        assert!(!v.grid_shown(), "off until asked for");
+        v.grid = true;
+        assert!(v.grid_shown());
+        v.zoom_pct = GRID_MIN_ZOOM - 1;
+        assert!(!v.grid_shown());
     }
 
     #[test]

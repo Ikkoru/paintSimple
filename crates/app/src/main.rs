@@ -8,6 +8,7 @@
 #![windows_subsystem = "windows"]
 
 mod args;
+mod canvas_gpu;
 mod chrome;
 mod flip;
 mod gdi;

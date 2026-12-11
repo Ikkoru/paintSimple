@@ -1,11 +1,12 @@
 //! The flip-model presenter, on its own thread.
 //!
-//! The thread creates the D3D11 and D2D devices as soon as the process
-//! starts, while the UI thread creates the windows; then it receives the
-//! canvas view's window and builds a flip-model swap chain on it. Each
-//! frame: wait for a change, wait until DXGI can take a frame (a frame
-//! latency of one keeps input-to-screen short), upload the document's
-//! dirty tiles into a GPU bitmap, draw it scaled, present.
+//! The thread creates the D3D11 device and the canvas shaders as soon as
+//! the process starts, while the UI thread creates the windows; then it
+//! receives the canvas view's window and builds a flip-model swap chain on
+//! it. Each frame: wait for a change, wait until DXGI can take a frame (a
+//! frame latency of one keeps input-to-screen short), upload the
+//! document's dirty tiles into the image texture, draw the view with the
+//! canvas shader (`canvas_gpu`), present.
 //!
 //! The thread never holds a lock across a DXGI call: DXGI may send
 //! messages to the window's thread, and the UI thread may be waiting for
@@ -16,19 +17,10 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 
 use paint_core::View;
-use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1Image,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -38,12 +30,13 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_NONE, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGIFactory5,
-    IDXGISurface, IDXGISwapChain2, IDXGISwapChainMedia,
+    IDXGISwapChain2, IDXGISwapChainMedia,
 };
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject, WaitForSingleObjectEx};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{BOOL, Interface, Result};
 
+use crate::canvas_gpu::{CanvasRenderer, create_device};
 use crate::shared::{PresentMode, Shared};
 use crate::timing;
 use crate::ui::{WM_APP_FLIP_FAILED, WM_APP_FLIP_READY, WM_APP_STATUS};
@@ -83,7 +76,7 @@ fn run(shared: &Shared, rx: Receiver<Target>, opts: Options) {
     timing::mark("device_start");
     // SAFETY: device creation takes no pointers but out-parameters.
     let devices = unsafe { Devices::new() };
-    timing::mark("device");
+    timing::mark("pipeline");
     let Ok(target) = rx.recv() else { return };
     let main = HWND(target.main as *mut _);
     let view = HWND(target.view as *mut _);
@@ -129,56 +122,38 @@ fn run(shared: &Shared, rx: Receiver<Target>, opts: Options) {
 /// The parts that do not need the window, created before it exists.
 struct Devices {
     d3d: ID3D11Device,
+    ctx: ID3D11DeviceContext,
     dxgi: IDXGIDevice,
-    dc: ID2D1DeviceContext,
+    canvas: CanvasRenderer,
 }
 
 impl Devices {
     unsafe fn new() -> Result<Self> {
-        // SAFETY: the caller's contract; every pointer is to a local.
+        // SAFETY: the caller's contract.
         unsafe {
-            let mut d3d = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut d3d),
-                None,
-                None,
-            )?;
-            let d3d: ID3D11Device = d3d.expect("D3D11CreateDevice succeeded without a device");
+            let (d3d, ctx) = create_device(D3D_DRIVER_TYPE_HARDWARE)?;
+            timing::mark("device");
             let dxgi: IDXGIDevice = d3d.cast()?;
-            let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dc = d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            Ok(Self { d3d, dxgi, dc })
+            let canvas = CanvasRenderer::new(&d3d)?;
+            Ok(Self { d3d, ctx, dxgi, canvas })
         }
     }
 }
 
 struct Presenter {
-    dc: ID2D1DeviceContext,
+    d3d: ID3D11Device,
+    ctx: ID3D11DeviceContext,
     swap: IDXGISwapChain2,
     media: Option<IDXGISwapChainMedia>,
     waitable: windows::Win32::Foundation::HANDLE,
-    target: Option<ID2D1Bitmap1>,
-    doc_bmp: ID2D1Bitmap1,
+    /// The back buffer's view; none while the buffers are resized.
+    rtv: Option<ID3D11RenderTargetView>,
+    canvas: CanvasRenderer,
     size: (u32, u32),
     flags: u32,
     tearing: bool,
     interval: u32,
-    workspace: D2D1_COLOR_F,
-}
-
-fn color(c: u32) -> D2D1_COLOR_F {
-    let ch = |shift: u32| ((c >> shift) & 0xFF) as f32 / 255.0;
-    D2D1_COLOR_F { r: ch(16), g: ch(8), b: ch(0), a: 1.0 }
-}
-
-fn pixel_format() -> D2D1_PIXEL_FORMAT {
-    D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }
+    workspace: u32,
 }
 
 impl Presenter {
@@ -226,71 +201,45 @@ impl Presenter {
             let waitable = swap.GetFrameLatencyWaitableObject();
             let media = swap.cast::<IDXGISwapChainMedia>().ok();
 
-            let doc_bmp = {
-                let mut ed = shared.editor.lock().unwrap();
-                let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: pixel_format(),
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                    ..Default::default()
-                };
-                let (w, h) = (ed.doc().width(), ed.doc().height());
-                let mut px = vec![0u32; w as usize * h as usize];
-                for (y, row) in px.chunks_exact_mut(w as usize).enumerate() {
-                    ed.compose_row(y as u32, 0, row);
-                }
-                let bmp =
-                    dev.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 4, &props)?;
-                // The bitmap now holds everything.
-                ed.doc_mut().take_dirty();
-                bmp
-            };
-
             let mut p = Self {
-                dc: dev.dc,
+                d3d: dev.d3d,
+                ctx: dev.ctx,
                 swap,
                 media,
                 waitable,
-                target: None,
-                doc_bmp,
+                rtv: None,
+                canvas: dev.canvas,
                 size,
                 flags,
                 tearing,
                 interval: opts.interval,
-                workspace: color(shared.theme.workspace),
+                workspace: shared.theme.workspace,
             };
             p.bind_target()?;
             Ok(p)
         }
     }
 
-    /// Points D2D at the swap chain's back buffer.
+    /// Makes the render-target view of the swap chain's back buffer.
     unsafe fn bind_target(&mut self) -> Result<()> {
-        // SAFETY: called on the owning thread; the props are a local.
+        // SAFETY: called on the owning thread; the out-parameter is a
+        // local.
         unsafe {
-            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: pixel_format(),
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                ..Default::default()
-            };
-            let target = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
-            self.dc.SetTarget(&target);
-            self.target = Some(target);
+            let buffer: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let mut rtv = None;
+            self.d3d.CreateRenderTargetView(&buffer, None, Some(&mut rtv))?;
+            self.rtv = rtv;
             Ok(())
         }
     }
 
     unsafe fn resize(&mut self, w: u32, h: u32) -> Result<()> {
         // SAFETY: called on the owning thread. ResizeBuffers requires
-        // that nothing holds the old buffers: the target is unbound and
-        // dropped first.
+        // that nothing holds the old buffers: the view is dropped and
+        // the context, which may still have it bound, cleared first.
         unsafe {
-            self.dc.SetTarget(None::<&ID2D1Image>);
-            self.target = None;
+            self.rtv = None;
+            self.ctx.ClearState();
             self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(self.flags as i32))?;
             self.size = (w, h);
             self.bind_target()
@@ -298,31 +247,17 @@ impl Presenter {
     }
 
     unsafe fn frame(&mut self, shared: &Shared, main: HWND) -> Result<()> {
-        // SAFETY: called on the owning thread; the source pointers given
-        // to CopyFromMemory point into the locked document.
+        // SAFETY: called on the owning thread, which owns every object.
         unsafe {
             WaitForSingleObjectEx(self.waitable, 1000, true);
             let view: View = *shared.view.lock().unwrap();
             {
+                // The image as shown, layers included, and the marks.
                 let mut ed = shared.editor.lock().unwrap();
+                let epoch = ed.doc().size_epoch();
                 let dirty = ed.doc_mut().take_dirty();
-                // The image as shown, layers included, a rectangle at a
-                // time.
-                let mut buf = Vec::new();
-                for r in dirty {
-                    let w = r.w as usize;
-                    buf.resize(w * r.h as usize, 0);
-                    for (i, row) in buf.chunks_exact_mut(w).enumerate() {
-                        ed.compose_row((r.y as usize + i) as u32, r.x as u32, row);
-                    }
-                    let dst = D2D_RECT_U {
-                        left: r.x as u32,
-                        top: r.y as u32,
-                        right: r.right() as u32,
-                        bottom: r.bottom() as u32,
-                    };
-                    self.doc_bmp.CopyFromMemory(Some(&dst), buf.as_ptr().cast(), w as u32 * 4)?;
-                }
+                self.canvas.upload(&self.ctx, &*ed, epoch, &dirty)?;
+                self.canvas.set_marks(ed.marks(), &view);
             }
             if view.viewport_w <= 0 || view.viewport_h <= 0 {
                 return Ok(());
@@ -331,34 +266,8 @@ impl Presenter {
             if size != self.size {
                 self.resize(size.0, size.1)?;
             }
-
-            self.dc.BeginDraw();
-            self.dc.Clear(Some(&self.workspace));
-            let (ox, oy) = view.origin();
-            // The destination covers whole screen pixels, the ones whose
-            // centres fall inside the image (as `render_region` draws it),
-            // so D2D does not blend a part-covered edge pixel with the
-            // background. The source rectangle keeps the exact scale.
-            let (sw, sh) = (view.image_screen_w(), view.image_screen_h());
-            let dest =
-                D2D_RECT_F { left: ox as f32, top: oy as f32, right: (ox + sw) as f32, bottom: (oy + sh) as f32 };
-            // At a zoom that is not a whole multiple, a screen pixel whose
-            // centre lands exactly on the boundary of two image pixels can
-            // show the other one than `render_region` does: the GPU samples
-            // with limited sub-texel precision, and a nudge of the source
-            // rectangle moved near-ties instead. Exact agreement needs the
-            // shader presenter, which maps with `View`'s integer arithmetic
-            // and reads texels with `Load`.
-            let pct = view.zoom_pct as f32;
-            let src =
-                D2D_RECT_F { left: 0.0, top: 0.0, right: sw as f32 * 100.0 / pct, bottom: sh as f32 * 100.0 / pct };
-            let interp = if view.zoom_pct >= 100 {
-                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-            } else {
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
-            };
-            self.dc.DrawBitmap(&self.doc_bmp, Some(&dest), 1.0, interp, Some(&src), None);
-            self.dc.EndDraw(None, None)?;
+            let rtv = self.rtv.as_ref().expect("bound since the last resize");
+            self.canvas.draw(&self.ctx, rtv, &view, self.workspace)?;
 
             let hr = if self.tearing {
                 self.swap.Present(0, DXGI_PRESENT_ALLOW_TEARING)

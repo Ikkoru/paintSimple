@@ -100,7 +100,6 @@ dependencies = [
  "embed-resource",
  "paint-core",
  "windows",
- "windows-numerics",
 ]
 
 [[package]]

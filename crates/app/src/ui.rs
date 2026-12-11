@@ -695,6 +695,14 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
 fn on_key(wp: WPARAM) -> bool {
     let vk = VIRTUAL_KEY(wp.0 as u16);
     let mods = Mods { shift: key_down(VK_SHIFT), ctrl: key_down(VK_CONTROL), alt: false };
+    if mods.ctrl && vk.0 == u16::from(b'G') {
+        // View > Zoom > Show Grid, as in MS Paint.
+        with_app(|a| {
+            a.view.grid = !a.view.grid;
+            a.view_changed();
+        });
+        return true;
+    }
     let r = with_app(|a| {
         let mut ed = a.shared.editor.lock().unwrap();
         if mods.ctrl && vk.0 == u16::from(b'Z') {

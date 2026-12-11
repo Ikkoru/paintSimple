@@ -1,12 +1,57 @@
 //! Software rendering of the view: what the GDI presenter shows, and the
-//! reference the GPU presenter's output is checked against.
+//! definition the GPU presenter's shader (`crates/app/src/canvas.hlsl`)
+//! reproduces pixel for pixel.
 //!
-//! A frame is the image as the editor shows it (the document with its
-//! layers composed over it), zoomed, with the marks drawn over it at
-//! screen resolution.
+//! Each screen pixel of the canvas view shows, in this order:
+//!
+//! 1. Outside the image ([`View::image_on_screen`]): the workspace colour.
+//!    So does a pixel whose footprint, clipped to the image, is empty,
+//!    which happens only while the view holds an outdated image size.
+//! 2. Inside it: the image as the editor shows it (the document with its
+//!    layers composed over it) at the pixel's footprint
+//!    ([`View::footprint`]): from 100% up the image pixel under the screen
+//!    pixel's centre (nearest neighbour), below 100% every image pixel
+//!    whose centre lies inside the screen pixel (a box filter). Each image
+//!    pixel is composed by its alpha over a checkerboard fixed to the
+//!    image's top-left corner on screen, and the results are averaged. Per
+//!    channel, with `n` image pixels of colour `c` and alpha `a` over
+//!    checker colour `k`: `S = sum(c * a + k * (255 - a))`, shown as
+//!    `(2 * S + 255 * n) / (510 * n)` in integers, which is `S / (255 * n)`
+//!    rounded half up. An opaque pixel thus shows its own colour, and an
+//!    opaque footprint the rounded mean of its colours.
+//! 3. The pixel grid, when [`View::grid_shown`]: the first screen column
+//!    and the first screen row of every image pixel's cell, one screen
+//!    pixel wide at every UI scale, dotted [`GRID_DARK`] and [`GRID_LIGHT`]
+//!    counted from the cell's corner along the line, dark first. The
+//!    image's right and bottom edges get no line. This is jspaint's
+//!    `draw_grid` pattern.
+//! 4. The marks, through [`mark_pixels`]: a solid colour, or the colour
+//!    under them inverted (`^ 0xFFFFFF`).
+//!
+//! Every pixel is opaque (alpha `0xFF`).
+//!
+//! The checkerboard is jspaint's classic theme behind a transparent
+//! canvas (os-gui's `--checker` at `background-size: 8px`): cells of
+//! [`CHECKER_CELL`] screen pixels times the UI scale, [`CHECKER_LIGHT`] in
+//! the cell at the image's corner, alternating with [`CHECKER_DARK`]. An
+//! opaque document never shows it.
 
 use crate::editor::{DASH, Handle, HandleKind, Mark, MarkStyle};
 use crate::{Document, Editor, Rect, View};
+
+const OPAQUE: u32 = 0xFF00_0000;
+
+/// The checkerboard behind transparent pixels: the light cell is the one
+/// at the image's top-left corner.
+pub const CHECKER_LIGHT: u32 = 0xFFFF_FFFF;
+pub const CHECKER_DARK: u32 = 0xFFC0_C0C0;
+/// A checkerboard cell's side, in screen pixels at a UI scale of 1.
+pub const CHECKER_CELL: i32 = 4;
+
+/// The pixel grid's dots: dark at even distances from a cell's corner,
+/// light at odd ones.
+pub const GRID_DARK: u32 = 0xFF80_8080;
+pub const GRID_LIGHT: u32 = 0xFFC0_C0C0;
 
 /// What a frame shows: an image, possibly with layers over it, and marks.
 pub trait Scene {
@@ -44,60 +89,154 @@ impl Scene for Editor {
     }
 }
 
+/// An image pixel's share of a footprint: red, green and blue times alpha,
+/// and alpha.
+fn premultiplied(p: u32) -> [u32; 4] {
+    let a = p >> 24;
+    [(p >> 16 & 0xFF) * a, (p >> 8 & 0xFF) * a, (p & 0xFF) * a, a]
+}
+
+/// A screen pixel's colour from the sums of [`premultiplied`] over its
+/// footprint of `n` image pixels, over checker colour `k`: see the module
+/// documentation. With `n` at most 34 * 34 (at 3%) nothing overflows.
+fn resolve(sum: [u32; 4], n: u32, k: u32) -> u32 {
+    let clear = 255 * n - sum[3];
+    let ch = |i: usize, shift: u32| {
+        let s = sum[i] + (k >> shift & 0xFF) * clear;
+        (2 * s + 255 * n) / (510 * n)
+    };
+    OPAQUE | ch(0, 16) << 16 | ch(1, 8) << 8 | ch(2, 0)
+}
+
+/// The checker colour at offset `(dx, dy)` from the image's corner on
+/// screen, for cells of `cell` screen pixels.
+fn checker(dx: i32, dy: i32, cell: i32) -> u32 {
+    if (dx.div_euclid(cell) + dy.div_euclid(cell)) & 1 == 0 { CHECKER_LIGHT } else { CHECKER_DARK }
+}
+
+/// The grid's colour at a pixel `col` columns and `row` rows into its
+/// image pixel's cell, if the grid covers it.
+fn grid_dot(col: i32, row: i32) -> Option<u32> {
+    (col == 0 || row == 0).then_some(if (col + row) & 1 == 0 { GRID_DARK } else { GRID_LIGHT })
+}
+
 /// Draws the part `r` (view-client pixels) of the canvas view into `out`,
-/// a buffer the size of the view with `stride` pixels per row: image
-/// pixels by nearest neighbour, `bg` outside the image, then the marks.
+/// a buffer the size of the view with `stride` pixels per row, as the
+/// module documentation defines it; `bg` is the workspace colour.
 pub fn render_region(scene: &impl Scene, view: &View, r: Rect, bg: u32, out: &mut [u32], stride: usize) {
     let r = r.intersect(&Rect::new(0, 0, view.viewport_w, view.viewport_h));
     if r.is_empty() {
         return;
     }
+    let bg = bg | OPAQUE;
     let (iw, ih) = scene.size();
     let img = view.image_on_screen();
+    let (ox, oy) = view.origin();
+    let cell = CHECKER_CELL * view.ui_scale.max(1);
+    let grid = view.grid_shown();
+    // A footprint clipped to the image. It is empty only while the view
+    // still has an old image size (a crop or undo has just changed it):
+    // the pixel then shows the workspace.
+    let clip = |(a, b): (i32, i32), n: u32| {
+        let (a, b) = (a.max(0), b.min(n as i32));
+        (a < b).then_some((a as u32, b as u32))
+    };
 
-    // Image column for each screen column of `r`, or None outside it.
-    let cols: Vec<Option<u32>> = (r.x..r.right())
+    // Per screen column of `r`: the image columns it shows, or None
+    // outside the image.
+    let cols: Vec<Option<(u32, u32)>> = (r.x..r.right())
+        .map(|sx| if sx >= img.x && sx < img.right() { clip(view.footprint(sx - ox), iw) } else { None })
+        .collect();
+    // How far each column is into its image pixel's cell, for the grid.
+    let col_in_cell: Vec<i32> = (r.x..r.right())
         .map(|sx| {
-            let ix = view.screen_to_image(sx, 0).0;
-            (sx >= img.x && sx < img.right() && ix >= 0 && (ix as u32) < iw).then_some(ix as u32)
+            let d = sx - ox;
+            d - view.image_to_offset(view.offset_to_image(d))
         })
         .collect();
     // The image columns the region shows, composed once per image row.
-    let span = cols.iter().flatten().fold(None, |acc: Option<(u32, u32)>, &c| match acc {
-        None => Some((c, c + 1)),
-        Some((a, b)) => Some((a.min(c), b.max(c + 1))),
-    });
-    let mut composed = vec![0u32; span.map_or(0, |(a, b)| (b - a) as usize)];
+    let (x0, x1) = cols
+        .iter()
+        .flatten()
+        .fold(None, |acc: Option<(u32, u32)>, &(a, b)| Some(acc.map_or((a, b), |(x0, x1)| (x0.min(a), x1.max(b)))))
+        .unwrap_or((0, 0));
+    let mut composed = vec![0u32; (x1 - x0) as usize];
+    // Zoomed out: per image column, the sums of `premultiplied` over the
+    // image rows of the current screen row.
+    let mut sums = vec![[0u32; 4]; if view.zoom_pct < 100 { composed.len() } else { 0 }];
+    // Zoomed in: the image pixel each column shows in image row `src_row`.
+    let mut src = vec![0u32; cols.len()];
+    let mut src_row = None;
+    let mut src_opaque = true;
 
-    let mut prev: Option<(u32, usize)> = None; // (image row, out row start)
     for sy in r.y..r.bottom() {
         let start = sy as usize * stride + r.x as usize;
         let row = &mut out[start..start + r.w as usize];
-        let iy = view.screen_to_image(0, sy).1;
-        if sy < img.y || sy >= img.bottom() || iy < 0 || iy as u32 >= ih {
+        let dy = sy - oy;
+        let Some((ay, by)) = clip(view.footprint(dy), ih).filter(|_| sy >= img.y && sy < img.bottom()) else {
             row.fill(bg);
-            prev = None;
             continue;
+        };
+        if view.zoom_pct >= 100 {
+            if src_row != Some(ay) {
+                if !composed.is_empty() {
+                    scene.compose_row(ay, x0, &mut composed);
+                }
+                src_opaque = true;
+                for (s, c) in src.iter_mut().zip(&cols) {
+                    if let Some((a, _)) = c {
+                        *s = composed[(a - x0) as usize];
+                        src_opaque &= *s >> 24 == 0xFF;
+                    }
+                }
+                src_row = Some(ay);
+            }
+            for (j, (o, c)) in row.iter_mut().zip(&cols).enumerate() {
+                *o = match c {
+                    None => bg,
+                    Some(_) if src_opaque || src[j] >> 24 == 0xFF => src[j],
+                    Some(_) => resolve(premultiplied(src[j]), 1, checker(r.x + j as i32 - ox, dy, cell)),
+                };
+            }
+        } else {
+            sums.fill([0; 4]);
+            for iy in ay..by {
+                if composed.is_empty() {
+                    break;
+                }
+                scene.compose_row(iy, x0, &mut composed);
+                for (s, &p) in sums.iter_mut().zip(&composed) {
+                    let q = premultiplied(p);
+                    for (s, q) in s.iter_mut().zip(q) {
+                        *s += q;
+                    }
+                }
+            }
+            for (j, (o, c)) in row.iter_mut().zip(&cols).enumerate() {
+                *o = match *c {
+                    None => bg,
+                    Some((a, b)) => {
+                        let mut sum = [0u32; 4];
+                        for s in &sums[(a - x0) as usize..(b - x0) as usize] {
+                            for (t, s) in sum.iter_mut().zip(s) {
+                                *t += s;
+                            }
+                        }
+                        resolve(sum, (b - a) * (by - ay), checker(r.x + j as i32 - ox, dy, cell))
+                    }
+                };
+            }
         }
-        let iy = iy as u32;
-        if let Some((piy, pstart)) = prev
-            && piy == iy
-        {
-            // Zoomed in: this screen row shows the same image row again.
-            out.copy_within(pstart..pstart + r.w as usize, start);
-            continue;
+        if grid {
+            let row_in_cell = dy - view.image_to_offset(ay as i32);
+            for ((o, c), &col) in row.iter_mut().zip(&cols).zip(&col_in_cell) {
+                if c.is_some()
+                    && let Some(g) = grid_dot(col, row_in_cell)
+                {
+                    *o = g;
+                }
+            }
         }
-        let x0 = span.map_or(0, |(a, _)| a);
-        if !composed.is_empty() {
-            scene.compose_row(iy, x0, &mut composed);
-        }
-        for (o, c) in row.iter_mut().zip(&cols) {
-            *o = match c {
-                Some(ix) => composed[(ix - x0) as usize],
-                None => bg,
-            };
-        }
-        prev = Some((iy, start));
     }
     draw_marks(scene.marks(), view, r, out, stride);
 }
@@ -225,9 +364,48 @@ pub fn draw_marks(marks: &[Mark], view: &View, clip: Rect, out: &mut [u32], stri
             }
             let p = &mut out[y as usize * stride + x as usize];
             *p = match style {
-                MarkStyle::Solid(c) => c | 0xFF00_0000,
+                MarkStyle::Solid(c) => c | OPAQUE,
                 MarkStyle::Invert | MarkStyle::Dashed => *p ^ 0x00FF_FFFF,
             };
+        });
+    }
+}
+
+/// The pixels of `marks` inside `clip`, as rectangles to draw in order,
+/// each with how it changes the pixels under it: what [`draw_marks`]
+/// does, for a presenter that draws rectangles. Consecutive pixels of one
+/// style along a row or a column are merged, and so are runs of one width
+/// stacked row on row; a pixel [`mark_pixels`] reports twice stays twice.
+pub fn mark_rects(marks: &[Mark], view: &View, clip: Rect, out: &mut Vec<(Rect, MarkStyle)>) {
+    for m in marks {
+        mark_pixels(m, view, |x, y, style| {
+            if x < clip.x || y < clip.y || x >= clip.right() || y >= clip.bottom() {
+                return;
+            }
+            if let Some((last, s)) = out.last_mut()
+                && *s == style
+            {
+                if last.h == 1 && last.y == y && last.right() == x {
+                    last.w += 1;
+                    return;
+                }
+                if last.w == 1 && last.x == x && last.bottom() == y {
+                    last.h += 1;
+                    return;
+                }
+            }
+            // A run is complete: stack it on the one before if it has the
+            // same columns and style.
+            let n = out.len();
+            if n >= 2 {
+                let (cur, cs) = out[n - 1];
+                let (prev, ps) = &mut out[n - 2];
+                if *ps == cs && cur.h == 1 && prev.x == cur.x && prev.w == cur.w && prev.bottom() == cur.y {
+                    prev.h += 1;
+                    out.pop();
+                }
+            }
+            out.push((Rect::new(x, y, 1, 1), style));
         });
     }
 }
@@ -244,9 +422,10 @@ mod tests {
         view.set_viewport(20, 12);
         view.zoom_pct = 300;
         let mut out = vec![0u32; 20 * 12];
-        render_region(&doc, &view, Rect::new(0, 0, 20, 12), 0x1234, &mut out, 20);
+        let bg = 0xFF12_3456;
+        render_region(&doc, &view, Rect::new(0, 0, 20, 12), bg, &mut out, 20);
         let at = |x: usize, y: usize| out[y * 20 + x];
-        assert_eq!(at(0, 0), 0x1234, "padding is background");
+        assert_eq!(at(0, 0), bg, "padding is background");
         assert_eq!(at(2, 2), 0xFFFF_FFFF, "image starts at the pad");
         // Image pixel (1,1) covers screen 5..8 x 5..8.
         for y in 5..8 {
@@ -255,7 +434,7 @@ mod tests {
             }
         }
         assert_eq!(at(8, 5), 0xFFFF_FFFF);
-        assert_eq!(at(14, 5), 0x1234, "right of the image (2 + 4*3 = 14)");
+        assert_eq!(at(14, 5), bg, "right of the image (2 + 4*3 = 14)");
     }
 
     #[test]
@@ -270,6 +449,100 @@ mod tests {
         assert_eq!(out[5 * 10 + 5], 7);
     }
 
+    const BG: u32 = 0xFF12_3456;
+
+    fn render(doc: &Document, view: &View) -> Vec<u32> {
+        let (w, h) = (view.viewport_w, view.viewport_h);
+        let mut out = vec![0u32; (w * h) as usize];
+        render_region(doc, view, Rect::new(0, 0, w, h), BG, &mut out, w as usize);
+        out
+    }
+
+    #[test]
+    fn transparent_pixels_show_the_checkerboard() {
+        let mut doc = Document::new(12, 2, 0);
+        doc.put(9, 0, 0x80FF_0000);
+        let mut view = View::new(12, 2, 0);
+        view.set_viewport(12, 2);
+        let out = render(&doc, &view);
+        let (l, d) = (CHECKER_LIGHT, CHECKER_DARK);
+        assert_eq!(out[..9], [l, l, l, l, d, d, d, d, l]);
+        assert_eq!(out[12..16], [l, l, l, l], "a cell is four rows high too");
+        // Half-covered red over white: red stays 255, the others are
+        // 255 * 127 / 255.
+        assert_eq!(out[9], 0xFFFF_7F7F);
+        view.ui_scale = 2;
+        let out = render(&doc, &view);
+        assert_eq!(out[7], CHECKER_LIGHT, "cells are 8 pixels at UI scale 2");
+        assert_eq!(out[8], CHECKER_DARK);
+    }
+
+    #[test]
+    fn zoomed_out_averages_rounding_half_up() {
+        let mut doc = Document::new(4, 2, 0xFFFF_FFFF);
+        doc.put(0, 0, 0xFF00_0000);
+        doc.put(2, 0, 0xFF00_0000);
+        doc.put(3, 0, 0xFF00_0000);
+        doc.put(2, 1, 0xFF00_0000);
+        let mut view = View::new(4, 2, 0);
+        view.set_viewport(4, 4);
+        view.zoom_pct = 50;
+        let out = render(&doc, &view);
+        // Screen pixel 0 shows image pixels 0..2 x 0..2: one black of
+        // four, 191.25. Screen pixel 1 shows 2..4: three black, 63.75.
+        assert_eq!(out[0], 0xFFBF_BFBF);
+        assert_eq!(out[1], 0xFF40_4040);
+        assert_eq!(out[2], BG, "the image is two screen pixels wide");
+        let mut doc = Document::new(2, 1, 0xFFFF_FFFF);
+        doc.put(0, 0, 0xFF00_0000);
+        let mut view = View::new(2, 1, 0);
+        view.set_viewport(2, 2);
+        view.zoom_pct = 50;
+        let out = render(&doc, &view);
+        assert_eq!(out[0], 0xFF80_8080, "127.5 rounds up");
+    }
+
+    /// After a crop the render thread can see the new document with the
+    /// old view for a frame.
+    #[test]
+    fn a_view_larger_than_the_image_shows_workspace_past_it() {
+        let doc = Document::new(4, 3, 0xFF00_0000);
+        for zoom in [100, 50, 3, 800] {
+            let mut view = View::new(9, 7, 0);
+            view.set_viewport(80, 60);
+            view.zoom_pct = zoom;
+            view.grid = true;
+            let out = render(&doc, &view);
+            // The first screen column (row) whose footprint starts past
+            // the image.
+            let end = |n: i32| (0..).find(|&d| view.footprint(d).0 >= n).unwrap() as usize;
+            let (w, h) = (end(4), end(3));
+            assert_ne!(out[(w - 1) + (h - 1) * 80], BG, "zoom {zoom}");
+            assert_eq!(out[w], BG, "zoom {zoom}");
+            assert_eq!(out[h * 80], BG, "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn grid_dots_the_cells_first_row_and_column() {
+        let doc = Document::new(3, 3, 0xFF00_0000);
+        let mut view = View::new(3, 3, 0);
+        view.set_viewport(20, 20);
+        view.zoom_pct = 400;
+        view.grid = true;
+        let out = render(&doc, &view);
+        let at = |x: usize, y: usize| out[y * 20 + x];
+        assert_eq!(
+            (at(0, 0), at(1, 0), at(2, 0), at(3, 0), at(4, 0)),
+            (GRID_DARK, GRID_LIGHT, GRID_DARK, GRID_LIGHT, GRID_DARK)
+        );
+        assert_eq!((at(0, 1), at(0, 2), at(4, 1), at(4, 5)), (GRID_LIGHT, GRID_DARK, GRID_LIGHT, GRID_LIGHT));
+        assert_eq!((at(1, 1), at(3, 3)), (0xFF00_0000, 0xFF00_0000), "inside a cell");
+        assert_eq!(at(12, 0), BG, "no line past the right edge");
+        view.zoom_pct = 300;
+        assert_eq!(render(&doc, &view)[0], 0xFF00_0000, "no grid below 400%");
+    }
+
     #[test]
     fn outline_marks_change_each_pixel_once() {
         let mut view = View::new(10, 10, 0);
@@ -282,5 +555,48 @@ mod tests {
         // The screen rectangle is 4..10 x 4..8: its ring is 2 * 6 + 2 * 2.
         assert_eq!(seen.len(), 16);
         assert!(seen.contains_key(&(4, 4)) && seen.contains_key(&(9, 7)) && !seen.contains_key(&(5, 5)));
+    }
+
+    /// Drawing the rectangles of `mark_rects` gives what `draw_marks`
+    /// gives, for every kind of mark, overlapping, at several zooms.
+    #[test]
+    fn mark_rects_draw_what_draw_marks_draws() {
+        let marks = vec![
+            Mark::Outline { rect: Rect::new(1, 1, 9, 6), style: MarkStyle::Solid(0x12_3456) },
+            Mark::Outline { rect: Rect::new(3, 2, 7, 7), style: MarkStyle::Invert },
+            Mark::Outline { rect: Rect::new(2, 3, 11, 5), style: MarkStyle::Dashed },
+            Mark::Path { points: vec![(0, 0), (9, 4), (4, 11)], closed: true, style: MarkStyle::Invert },
+            Mark::Path { points: vec![(5, 5), (6, 9)], closed: false, style: MarkStyle::Solid(0xFF_00FF) },
+            Mark::Path { points: vec![(7, 1)], closed: false, style: MarkStyle::Dashed },
+            Mark::Handles { rect: Rect::new(2, 2, 8, 8), kind: HandleKind::Selection },
+            Mark::Handles { rect: Rect::new(0, 0, 14, 12), kind: HandleKind::Canvas },
+        ];
+        for (zoom, scale) in [(100, 1), (33, 1), (142, 2), (400, 1), (800, 2)] {
+            let mut view = View::new(14, 12, 5);
+            view.ui_scale = scale;
+            view.zoom_pct = zoom;
+            view.set_viewport(90, 70);
+            let clip = Rect::new(3, 2, 80, 60);
+            let base: Vec<u32> = (0..90 * 70u32).map(|i| OPAQUE | i.wrapping_mul(2_654_435_761) >> 8).collect();
+            let mut want = base.clone();
+            draw_marks(&marks, &view, clip, &mut want, 90);
+            let mut rects = Vec::new();
+            mark_rects(&marks, &view, clip, &mut rects);
+            let mut got = base;
+            for (r, style) in &rects {
+                for y in r.y..r.bottom() {
+                    for x in r.x..r.right() {
+                        let p = &mut got[y as usize * 90 + x as usize];
+                        *p = match style {
+                            MarkStyle::Solid(c) => c | OPAQUE,
+                            _ => *p ^ 0x00FF_FFFF,
+                        };
+                    }
+                }
+            }
+            assert!(got == want, "zoom {zoom}, scale {scale}");
+            let pixels: i32 = rects.iter().map(|(r, _)| r.w * r.h).sum();
+            assert!(rects.len() * 3 < pixels as usize, "zoom {zoom}: {} rectangles for {pixels} pixels", rects.len());
+        }
     }
 }

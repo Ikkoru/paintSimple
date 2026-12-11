@@ -105,3 +105,48 @@ What differs between the programs, beyond speed:
 - **Windows 11 Paint on the 200% monitor** shows a picture at 100% with two physical pixels per pixel; paintSimple shows one, by decision.
 
 **What it shows.** paintSimple is below Windows 11 Paint on every row, which is milestone 7's condition, and below jspaint on every row but the zoom step, where the medians tie and jspaint's p95 is higher. The rows where paintSimple's own time is largest are the full-picture operations on 100 megapixels (fill, invert, rotate, undo) and the stretch to 200%.
+
+## The optimisation pass
+
+paintSimple before the pass (`9fa23b0`, whose code is milestone 7's `e44f78e`) against after it (`051a68c`): whole-picture passes split across threads, an undo step's tile deltas computed in parallel, the history's compression moved to a worker ([PLAN.md](../PLAN.md), Threads). The paintSimple rows of the comparison above, with its window, pictures and commands ([tools/bench](../tools/bench/README.md)); the two builds alternated in one session, each running every row on a fresh window per round, two rounds. Fill, Invert Colors and the undo row on `white10k`, Rotate on `half10k`, the stretches on `grad4k`; the undo row follows the fill row in the same window.
+
+Median of each round, p95 of each in brackets, ms:
+
+| Row | Runs a round | `9fa23b0` | `051a68c` |
+|---|---|---|---|
+| Fill 10000x10000 | 10 | 265.0, 265.3 (298.4, 298.2) | 181.9, 184.5 (198.1, 199.6) |
+| Invert Colors, 10000x10000 | 10 | 198.5, 198.2 (215.0, 215.1) | 115.7, 115.6 (132.1, 148.9) |
+| Undo or redo of that fill | 10 | 199.1, 197.7 (199.9, 214.7) | 116.3, 115.4 (132.5, 116.6) |
+| Rotate 90°, 10000x10000 | 10 | 336.8, 353.6 (367.4, 395.7) | 194.9, 202.1 (203.4, 205.2) |
+| Stretch 4000x4000 to 50% | 10 | 44.0, 42.2 (56.4, 59.5) | 42.4, 41.6 (47.5, 43.5) |
+| Stretch 4000x4000 to 200% | 10 | 321.2, 322.7 (367.9, 357.3) | 158.2, 170.3 (211.0, 206.3) |
+| Private bytes after 20 fills (peak), MB | 20 | 1230, 1230 (1468, 1468) | 1233, 1231 (1234, 1234) |
+
+**What it shows.** Every row that does a whole-picture pass on the UI thread is faster: by about a third for the fill, about two fifths for Invert Colors, undo, redo and the quarter turn, and about half for the stretch to 200%. The stretch to 50% is unchanged: its result is a quarter of the picture, and the row is mostly the dialog closing and the frame. The memory after 20 fills is the same; its peak during them is lower.
+
+## Menus
+
+A click on a menu title to the menu on screen, `psh action` with real clicks and Esc after each run ([tools/bench](../tools/bench/README.md), the menu row), each window topmost, 720x700 at (20,100) on DISPLAY2. paintSimple's File menu on a new picture, `051a68c` against `41410a6`, 120 runs each in one session; the native menu was a window with a Win32 menu bar, 120 runs in another session, in which `051a68c` gave 43.6. Median (p95), ms:
+
+| Program | Click → menu |
+|---|---|
+| paintSimple `051a68c`, popup painted on `WM_PAINT` | 43.7 (46.2) |
+| paintSimple `41410a6`, layered popup | 27.2 (29.6) |
+| Native Win32 menu bar | 27.0 (29.1) |
+
+`051a68c` with `--presenter gdi` and with `--presenter flip` gave 43.6 each: the canvas's swap chain plays no part.
+
+The cause, in [menu_ref.py](../tools/bench/menu_ref.py)'s bare window: a click at its client (60,60) opens a 200x300 popup, timed at the popup's client (150,200), 60 runs per variant in one session; the docstring describes each. Median (p95), ms:
+
+| Variant | Click → popup |
+|---|---|
+| `create`: made on the click, painted on `WM_PAINT` | 43.4 (45.4) |
+| `create-anim`: the same, DWM's transitions on | 43.7 (46.1) |
+| `shadow`: the same, `CS_DROPSHADOW` | 42.5 (46.1) |
+| `reuse`: one hidden popup shown again | 44.1 (46.7) |
+| `layered`: made on the click, its picture set with `UpdateLayeredWindow` before it shows | 27.5 (29.5) |
+| `alpha`: kept shown at alpha 0, made opaque | 27.8 (30.3) |
+| `offscreen`: kept shown off-screen, moved in | 27.2 (29.6) |
+| `native`: `TrackPopupMenu` | 26.9 (29.7) |
+
+**What it shows.** A window that has just been shown and paints on `WM_PAINT` reaches the screen one refresh later than a window whose picture DWM already holds: a layered window given its picture before it shows, or a window that is already shown. Making the window anew or reusing a hidden one, a drop shadow and DWM's transitions change nothing. paintSimple's menus are layered windows (`create_popup` in [menu.rs](../crates/app/src/menu.rs)), which open with a native menu's timing.

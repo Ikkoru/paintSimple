@@ -1,3 +1,4 @@
+<!-- audience: claude -->
 # psh: paintSimple measurement harness
 
 `psh` times paintSimple, or any other program, from outside its process: launch to the first window and to the first composed frame (`startup`), a click to the first composed frame that shows its result (`latency`), and a key chord or click to a command's result on screen or on disk (`action`). It turns the method of [research/performance.md](../../research/performance.md) section 8 and the scripts in [research/probes/](../../research/probes/) into one tool. All times are `QueryPerformanceCounter` readings in the harness's process; the screen is read through Desktop Duplication, whose frames carry the QPC time DWM presented them (`LastPresentTime`). Coordinates are physical pixels: the program is per-monitor-v2 DPI aware.

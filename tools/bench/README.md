@@ -1,3 +1,4 @@
+<!-- audience: claude -->
 # Comparing paintSimple with Windows 11 Paint and jspaint
 
 The comparison of [research/performance.md](../../research/performance.md) section 8, run the same way for each program from outside it: [psh](../harness/README.md) times start-up, a click and a command; `bench.py` here makes the pictures, opens each program in the same place, and sends the set-up clicks and keys. The results are in [research/measurements.md](../../research/measurements.md).

@@ -465,13 +465,20 @@ fn store_messages() {
     assert_eq!(
         text,
         "Windows could not open this HEIF picture. It reads HEIF pictures through extensions from the Microsoft \
-         Store:\n\nHEIF Image Extension: not installed\nHEVC Video Extensions (sold, not free): not installed\n\nOpen \
-         the Store's page for the HEIF Image Extension? Once it is installed, opening the picture again offers the next."
+         Store:\n\nHEIF Image Extension: not installed\nHEVC Video Extensions (sold, not free): not installed\n\nWindows \
+         also reads them through HEIF codecs from other makers, some of them free.\n\nOpen the Store's page for the \
+         HEIF Image Extension? Once it is installed, opening the picture again offers the next."
     );
+    // Only the sold extension missing: the other makers still mentioned.
+    let (text, x) = offer("HEIF", &[HEIF, HEVC], &[HEVC]);
+    assert_eq!(x, HEVC);
+    assert!(text.contains("HEVC Video Extensions (sold, not free): not installed\n\nWindows also reads"), "{text}");
+    // Free extensions only: no mention of other makers.
     let (text, x) = offer("AVIF", &[HEIF, AV1], &[AV1]);
     assert_eq!(x, AV1);
     assert!(text.contains("HEIF Image Extension: installed\nAV1 Video Extension: not installed\n\n"), "{text}");
     assert!(text.ends_with("Open the Store's page for the AV1 Video Extension?"), "{text}");
+    assert!(!text.contains("other makers"), "{text}");
 }
 
 /// A JPEG opens as its EXIF orientation says to view it: 1 as stored, 6

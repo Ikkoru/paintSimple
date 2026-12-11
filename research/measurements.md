@@ -85,13 +85,26 @@ No misses in any session.
 | `Present(0)` | DISPLAY1 | composed, every frame | 24.14 | 31.16 | 14.90 | 33.39 |
 | `Present(1)` | DISPLAY1 | composed, every frame | 26.75 | 27.62 | 18.15 | 33.46 |
 
-PresentMon names the overlay plane `Hardware Composed: Independent Flip` and composition `Composed: Flip`; it saw no frame in plain independent flip. On this build (26300) it wrote its CSVs with display tracking on, unlike the report in PresentMon's issue #748 ([performance.md](performance.md), section 8.1).
+A second run (build `92ca2bd`, the same presenter code; HDR switched off on DISPLAY1 by the owner) added the flip presenter with tearing allowed (`--tearing`):
+
+| Variant | Monitor | Present mode (PresentMon) | median | p95 | min | max |
+|---|---|---|---|---|---|---|
+| `Present(0)` | DISPLAY2 | overlay plane after 2 composed frames | 16.52 | 16.62 | 2.22 | 21.28 |
+| `Present(1)` | DISPLAY2 | overlay plane after 2 composed frames | 16.53 | 16.61 | 1.15 | 20.67 |
+| tearing allowed | DISPLAY2 | independent flip after 2 composed frames and 1 on the overlay plane | 0.96 | 3.76 | 0.22 | 27.28 |
+| `Present(0)` | DISPLAY1 | composed, every frame | 24.84 | 32.12 | 15.49 | 33.64 |
+| `Present(1)` | DISPLAY1 | composed, every frame | 33.19 | 33.26 | 18.58 | 33.70 |
+| tearing allowed | DISPLAY1 | composed, every frame | 24.67 | 32.84 | 9.27 | 34.14 |
+
+PresentMon names the overlay plane `Hardware Composed: Independent Flip`, independent flip `Hardware: Independent Flip` and composition `Composed: Flip`; only the tearing variant ran in independent flip. On this build (26300) it wrote its CSVs with display tracking on, unlike the report in PresentMon's issue #748 ([performance.md](performance.md), section 8.1).
 
 **Why one refresh on the overlay.** The render thread waits on the swap chain's frame-latency object, then reads the picture, draws and presents. While input keeps arriving at the refresh rate, the previous frame is still queued when the next input comes, so the wait ends at the vblank that shows it, the next frame is presented just after that vblank, and it reaches the screen at the following one. `Present(0)` and `Present(1)` give the same figure there. An input during continuous drawing therefore waits for the next vblank (0 to 1 refresh) and then takes this refresh; an isolated click finds the queue empty and is presented at once, as in the click-to-photon sessions.
 
-**DISPLAY1 is composed.** It is rotated 270° and has HDR on; which of the two makes DWM compose the swap chain is not settled.
+**Tearing.** With tearing allowed the frame is flipped as soon as it is presented, mid-scan: the rows below the scan position show it in that refresh, the rows above it in the next, and a seam between the old and the new picture shows for that one refresh. On DISPLAY2 that takes the refresh of waiting off, for the rows below the scan position. Composed (DISPLAY1), tearing changes nothing, as in the click-to-photon sessions.
 
-**DXGI's own report.** The app's timing log marks the mode `GetFrameStatisticsMedia` reports. In every run here it reported independent flip for the first presents, then the overlay plane (DISPLAY2, at 0.87 s) or composition (DISPLAY1, at 0.96 and 1.13 s), while PresentMon saw the frames on the overlay plane or composed from the start: the first mark of a run is not evidence.
+**DISPLAY1 is composed.** It is rotated 270°; with its HDR switched off DWM still composed every frame, so HDR is not the cause. The rotation is the likely one, not tested apart from the other differences (200%, DisplayPort).
+
+**DXGI's own report.** The app's timing log marks the mode `GetFrameStatisticsMedia` reports. In every run here it reported independent flip for the first presents, then the overlay plane (DISPLAY2, at about 0.86 s) or composition (DISPLAY1, between 0.96 and 1.28 s), while PresentMon saw the frames on the overlay plane or composed from the start; with tearing on DISPLAY2 it reported the overlay plane where PresentMon saw independent flip. The first mark of a run is not evidence.
 
 ## Against Windows 11 Paint and jspaint
 

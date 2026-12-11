@@ -458,10 +458,18 @@ fn store_message(format: &str, needs: &[Extension], missing: &[Extension]) -> Er
         return Error::Message(format!("Windows could not open this {format} picture."));
     };
     let named = |x: &Extension| if x.paid { format!("{} (sold, not free)", x.name) } else { x.name.to_string() };
+    // Only where the Store's way costs money: a free extension from
+    // Microsoft is better advice than a codec from an unnamed maker, which
+    // runs inside every program that reads pictures through WIC.
+    let others = if missing.iter().any(|x| x.paid) {
+        format!("\n\nWindows also reads them through {format} codecs from other makers, some of them free.")
+    } else {
+        String::new()
+    };
     let mut text = format!("Windows could not open this {format} picture. ");
     if let [only] = needs {
         text += &format!(
-            "It reads {format} pictures through the {} from the Microsoft Store, which is not installed.\n\nOpen the Store's page for it?",
+            "It reads {format} pictures through the {} from the Microsoft Store, which is not installed.{others}\n\nOpen the Store's page for it?",
             named(only)
         );
     } else {
@@ -470,7 +478,7 @@ fn store_message(format: &str, needs: &[Extension], missing: &[Extension]) -> Er
             let state = if missing.contains(x) { "not installed" } else { "installed" };
             text += &format!("\n{}: {state}", named(x));
         }
-        text += &format!("\n\nOpen the Store's page for the {}?", first.name);
+        text += &format!("{others}\n\nOpen the Store's page for the {}?", first.name);
         if missing.len() > 1 {
             text += " Once it is installed, opening the picture again offers the next.";
         }

@@ -629,3 +629,72 @@ fn canvas_handles_resize() {
     let _ = t.up(x, y + 25, Button::Left, Mods::default());
     assert_eq!((t.size(), t.steps()), ((57, 40), steps));
 }
+
+/// js216 "selection"; jspaint-map 2.2 Select and 2.4 Ctrl: a drag lifts
+/// the rectangle and leaves the background colour; a drag inside moves
+/// it, with Ctrl leaving a copy; an arrow nudges it; a press outside puts
+/// it down; Delete clears it; Ctrl+Select crops.
+#[test]
+fn rectangle_selection() {
+    let mut t = T::new(60, 40);
+    t.colors(RED, GREEN, None);
+    t.tool(ToolId::Rectangle);
+    t.options(|o| o.fill_style = FillStyle::Fill);
+    t.drag(&[(10, 10), (14, 14)]);
+    assert_eq!((t.px(10, 10), t.px(13, 13), t.px(14, 14)), (RED, RED, WHITE), "a 4x4 block");
+
+    t.tool(ToolId::Select);
+    t.drag(&[(9, 9), (15, 15)]);
+    assert!(t.ed.has_selection());
+    assert!(t.box_open(), "its handles show");
+    assert_eq!((t.px(10, 10), t.shown(10, 10)), (GREEN, RED), "lifted, the hole in the background colour");
+
+    t.drag(&[(12, 12), (32, 22)]);
+    assert_eq!((t.shown(30, 20), t.shown(10, 10)), (RED, GREEN), "moved by (20, 10)");
+    t.drag_with(&[(32, 22), (42, 22)], Button::Left, CTRL);
+    assert_eq!(t.px(30, 20), RED, "Ctrl left a copy in the image");
+    assert_eq!(t.shown(40, 20), RED);
+    assert!(t.key(Key::Right).is_some());
+    assert_eq!((t.shown(41, 20), t.shown(44, 20)), (RED, RED), "nudged a pixel right");
+
+    t.click(55, 35);
+    assert!(!t.ed.has_selection());
+    assert_eq!(t.last_step(), "Deselect");
+    assert_eq!((t.px(41, 20), t.px(44, 23), t.px(40, 20)), (RED, RED, WHITE), "put down where it floated");
+
+    t.drag(&[(40, 19), (46, 25)]);
+    assert!(t.key(Key::Delete).is_some());
+    assert!(!t.ed.has_selection());
+    assert_eq!(t.last_step(), "Clear Selection");
+    assert_eq!(t.px(42, 21), GREEN, "Delete leaves the hole");
+
+    t.drag_with(&[(5, 5), (25, 15)], Button::Left, CTRL);
+    assert_eq!(t.size(), (21, 11), "both corner pixels in, as jspaint's select_box");
+    assert_eq!(t.last_step(), "Crop");
+}
+
+/// js216 "free-form"; jspaint-map 2.2 Free-Form Select: the trail shows
+/// inverted while dragged; on release the pixels whose centres the closed
+/// trail encloses float, and the rest of its bounding box stays.
+#[test]
+fn free_form_selection() {
+    let mut t = T::new(40, 40);
+    t.colors(RED, GREEN, None);
+    t.tool(ToolId::Fill);
+    t.click(1, 1);
+    t.tool(ToolId::FreeFormSelect);
+    let _ = t.down(5, 5, Button::Left, Mods::default());
+    let _ = t.move_to(25, 5, Mods::default());
+    assert!(t.ed.marks().iter().any(|m| matches!(m, Mark::Path { style: MarkStyle::Invert, .. })), "the trail shows");
+    let _ = t.move_to(5, 25, Mods::default());
+    let _ = t.up(5, 25, Button::Left, Mods::default());
+    assert!(t.ed.has_selection());
+    assert_eq!(t.px(8, 8), GREEN, "inside the triangle: lifted");
+    assert_eq!(t.px(22, 22), RED, "inside its box but outside the triangle: stays");
+
+    t.drag(&[(8, 8), (18, 18)]);
+    assert_eq!((t.shown(8, 8), t.shown(18, 18)), (GREEN, RED), "moved by (10, 10)");
+    t.tool(ToolId::Pencil);
+    assert!(!t.ed.has_selection(), "another tool puts it down");
+    assert_eq!(t.px(18, 18), RED);
+}

@@ -71,6 +71,33 @@ pub(crate) fn rows2<A: Send, B: Send>(
     });
 }
 
+/// `items` mapped through `f`, in order. `item_elems` is about how many
+/// elements one item reads, which decides whether threads pay; the items
+/// are cut into consecutive runs, one per thread.
+pub(crate) fn map<T: Send, U: Send>(items: Vec<T>, item_elems: usize, f: impl Fn(T) -> U + Sync) -> Vec<U> {
+    let n = bands(items.len().saturating_mul(item_elems), items.len());
+    if n <= 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let per = items.len().div_ceil(n);
+    let mut runs = Vec::with_capacity(n);
+    let mut items = items.into_iter();
+    loop {
+        let run: Vec<T> = items.by_ref().take(per).collect();
+        if run.is_empty() {
+            break;
+        }
+        runs.push(run);
+    }
+    thread::scope(|s| {
+        let f = &f;
+        let handles: Vec<_> =
+            runs.into_iter().map(|run| s.spawn(move || run.into_iter().map(f).collect::<Vec<U>>())).collect();
+        // A panic in `f` goes on in the caller, as it would without threads.
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +122,14 @@ mod tests {
             });
             assert!(a.chunks_exact(w).enumerate().all(|(y, row)| row.iter().all(|&v| v == y as u32)));
             assert!(b.as_chunks::<2>().0.iter().enumerate().all(|(y, m)| m.iter().all(|&v| v == (y % 251) as u8)));
+        }
+    }
+
+    #[test]
+    fn map_keeps_the_order() {
+        for (n, elems) in [(5, 1), (1000, MIN_PARALLEL), (7, MIN_PARALLEL), (3 * MAX_THREADS + 1, MIN_PARALLEL)] {
+            let got = map((0..n).collect(), elems, |i: usize| i * 3);
+            assert_eq!(got, (0..n).map(|i| i * 3).collect::<Vec<_>>(), "{n} items");
         }
     }
 }

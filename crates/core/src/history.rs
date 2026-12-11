@@ -69,7 +69,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::document::{Document, ImageOp, OldPixels, Rect, SavedTile};
+use crate::document::{Document, ImageOp, OldPixels, Rect, SavedTile, TILE};
+use crate::par;
 
 /// Pixels per LZ4 block. A stored region larger than this is compressed
 /// in pieces, so a job's scratch memory stays this small whatever the
@@ -371,10 +372,14 @@ fn classify(px: Vec<u32>) -> Delta {
 /// Turns an operation's saved tiles into XOR deltas against the
 /// document's pixels now, adding the raw ones to `blobs`.
 fn diff(doc: &Document, saved: Vec<SavedTile>, blobs: &mut Vec<Blob>) -> Vec<TileDelta> {
-    let mut out: Vec<TileDelta> = saved
+    // Each tile's delta reads only that tile: a change over a large
+    // picture computes them on several threads.
+    let tile = (TILE * TILE) as usize;
+    let deltas = par::map(saved, tile, |t| (t.index, delta(doc, doc.tile_rect(t.index), t.old)));
+    let mut out: Vec<TileDelta> = deltas
         .into_iter()
-        .filter_map(|t| {
-            let data = match delta(doc, doc.tile_rect(t.index), t.old) {
+        .filter_map(|(index, d)| {
+            let data = match d {
                 Delta::Zero => return None,
                 Delta::Uniform(v) => TileData::Uniform(v),
                 Delta::Raw(px) => {
@@ -382,7 +387,7 @@ fn diff(doc: &Document, saved: Vec<SavedTile>, blobs: &mut Vec<Blob>) -> Vec<Til
                     TileData::Blob(blobs.len() as u32 - 1)
                 }
             };
-            Some(TileDelta { tile: t.index, data })
+            Some(TileDelta { tile: index, data })
         })
         .collect();
     out.sort_unstable_by_key(|d| d.tile);
@@ -2060,6 +2065,32 @@ mod tests {
         let id = h.commit(&mut doc, "Fill again", ());
         assert_eq!(tile_kinds(&h, id), (0, 0));
         assert!(h.nodes[&id].blobs.is_empty());
+    }
+
+    #[test]
+    fn a_change_over_many_tiles_undoes_and_redoes_exactly() {
+        // 11 x 9 tiles, enough for `diff` to work on several threads:
+        // some tiles unchanged, some changed to one colour, some to many.
+        let (w, h) = (700u32, 520u32);
+        let mut doc = Document::new(w, h, WHITE);
+        for y in 0..h as i32 {
+            for x in (y % 7..w as i32).step_by(7) {
+                doc.put(x, y, 0xFF00_0000 | (x * 31 + y) as u32);
+            }
+        }
+        let before = doc.pixels().to_vec();
+        let mut hist = History::new(&doc, "New", ());
+        hist.begin(&mut doc);
+        for y in 0..h as i32 {
+            let c = if y < 200 { BLACK } else { 0xFF00_0000 | (y as u32 * 0x0101) };
+            doc.hline(y, 64, w as i32, c);
+        }
+        hist.commit(&mut doc, "Fill", ());
+        let after = doc.pixels().to_vec();
+        hist.undo(&mut doc).unwrap();
+        assert!(doc.pixels() == &before[..], "undo");
+        hist.redo(&mut doc).unwrap();
+        assert!(doc.pixels() == &after[..], "redo");
     }
 
     #[test]

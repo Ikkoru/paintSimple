@@ -14,7 +14,6 @@ pub fn uninstall(owner: HWND) {
 }
 
 /// Whether the entries are there.
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub fn is_installed() -> bool {
     false
 }

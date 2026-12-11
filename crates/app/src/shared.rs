@@ -207,6 +207,9 @@ pub struct Theme {
     pub inactive_border: u32,
     /// HotTrackingColor.
     pub hot_tracking: u32,
+    /// Background: the desktop, which View > View Bitmap shows around
+    /// the picture.
+    pub background: u32,
     pub icons: Icons,
 }
 
@@ -237,6 +240,7 @@ pub const CLASSIC_LIGHT: Theme = Theme {
     active_border: 0xFFC0_C0C0,
     inactive_border: 0xFFC0_C0C0,
     hot_tracking: 0xFF00_00FF,
+    background: 0xFF00_8080,
     icons: Icons::Classic,
 };
 
@@ -270,6 +274,7 @@ pub const CLASSIC_DARK: Theme = Theme {
     active_border: 0xFF20_2020,
     inactive_border: 0xFF20_2020,
     hot_tracking: 0xFF40_B440,
+    background: 0xFF0F_2D1E,
     icons: Icons::Dark,
 };
 
@@ -301,6 +306,7 @@ pub const OCCULT: Theme = Theme {
     active_border: 0xFF66_0C08,
     inactive_border: 0xFF66_0C08,
     hot_tracking: 0xFFFF_0000,
+    background: 0xFF93_0900,
     icons: Icons::Occult,
 };
 

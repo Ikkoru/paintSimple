@@ -1,22 +1,24 @@
 //! The UI thread: windows, layout and input.
 //!
-//! Window tree: `paintSimple.Main` (the frame; it draws the chrome itself)
-//! holds `paintSimple.CanvasArea` (owns the scroll bars), which holds
-//! `paintSimple.View` (the canvas). The view is a window of its own
-//! because a flip-model swap chain replaces all GDI drawing in its
-//! window's client area.
+//! Window tree: `paintSimple.Main` (the frame; it draws the chrome and
+//! the menu bar itself) holds `paintSimple.CanvasArea` (it draws the
+//! scroll bars), which holds `paintSimple.View` (the canvas), sized to
+//! the room between the bars. The view is a window of its own because a
+//! flip-model swap chain replaces all GDI drawing in its window's client
+//! area. Open menus are popup windows of `menu`.
 //!
-//! Mouse and keyboard input goes to the editor (`paint_core::Editor`),
-//! which holds every tool's behaviour; [`apply`] carries out the
-//! `Response` each event returns. Menu items and shortcuts end in
-//! [`run_command`]; the modules behind the menus (`files`, `clipboard`,
-//! `dialogs`, `integration`) reach the app through the `pub(crate)`
-//! functions here.
+//! Mouse and keyboard input goes to the menus first while they are
+//! active, then to the editor (`paint_core::Editor`), which holds every
+//! tool's behaviour; [`apply`] carries out the `Response` each event
+//! returns. Menu items and shortcuts end in [`run_command`]; the modules
+//! behind the menus (`files`, `clipboard`, `dialogs`, `integration`)
+//! reach the app through the `pub(crate)` functions here.
 //!
 //! State lives in a thread-local `App`. A handler borrows it only for
 //! work that sends no window messages: calls that do (`SetWindowPos`,
-//! `SetScrollInfo`, `SetCapture`, `ReleaseCapture`, `UpdateWindow`) run
-//! between borrows, since their messages re-enter the handlers.
+//! `SetCapture`, `ReleaseCapture`, `UpdateWindow`, anything in `menu`
+//! that opens or closes a menu) run between borrows, since their messages
+//! re-enter the handlers.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -32,7 +34,7 @@ use windows::Win32::Graphics::Gdi::{
     NONANTIALIASED_QUALITY, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, TEXTMETRICW, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK,
@@ -41,29 +43,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, GetScrollInfo, HTCLIENT, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS,
-    SIF_RANGE, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOCOPYBITS, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER,
-    WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    GetMessageW, HTCLIENT, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SC_KEYMENU, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
 
 use crate::args::{Args, Presenter};
-use crate::chrome::{self, Backbuffer, Chooser, Hit, Layout};
+use crate::chrome::{self, Backbuffer, Chooser, Hit, Layout, Painter};
 use crate::commands::{self, Command, KeyMods};
 use crate::cursor;
 use crate::flip::Target;
 use crate::gdi::GdiPresenter;
+use crate::scrollbar::{self, Axis, ScrollBars};
 use crate::shared::{PresentMode, Shared, ThemeId};
 use crate::timing;
-use crate::{clipboard, dialogs, files, integration};
+use crate::{clipboard, dialogs, files, integration, menu, screen};
 
 /// From the render thread: the swap chain has presented its first frame.
 pub const WM_APP_FLIP_READY: u32 = WM_APP + 1;
@@ -83,10 +84,10 @@ const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 /// Pixels per wheel "line", at 100%.
 const WHEEL_LINE: i32 = 32;
-/// Pixels per scroll-bar arrow click, at 100%.
-const ARROW_STEP: i32 = 16;
 /// The view's timer for [`paint_core::Editor::tick`].
 const TICK_TIMER: usize = 1;
+/// The canvas area's timer for a held scroll-bar arrow or track.
+const SCROLL_TIMER: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flip {
@@ -134,7 +135,11 @@ struct App {
     zoom_acc: i32,
     scroll_acc: (i32, i32),
     gdi_frames: u32,
-    syncing_scrollbars: bool,
+    /// The canvas area's scroll bars and the buffer they are drawn in.
+    scroll: ScrollBars,
+    area_buf: Backbuffer,
+    /// While the menus are active, what the status bar shows instead.
+    menu_status: Option<&'static str>,
     /// View > Tool Box, Color Box, Status Bar and Text Toolbar.
     parts: Parts,
 }
@@ -245,24 +250,33 @@ impl App {
         !self.shared.flip_active() && (self.args.presenter != Presenter::Flip || matches!(self.flip, Flip::Failed(_)))
     }
 
+    /// Sets the UI scale and font for `dpi`. The menus must be closed
+    /// ([`menu::cancel`]): their sizes change.
     fn set_dpi(&mut self, dpi: u32) {
         self.scale = scale_for(dpi);
+        let old = self.font;
+        (self.font, self.font_h) = make_font(dpi);
+        // The menus select the new font into their DC before the old one
+        // is deleted.
+        menu::set_font(self.font, self.font_h, self.scale);
         // SAFETY: the old font is no longer selected anywhere: the chrome
         // selects it only during a paint.
-        let _ = unsafe { DeleteObject(self.font.into()) };
-        (self.font, self.font_h) = make_font(dpi);
+        let _ = unsafe { DeleteObject(old.into()) };
         self.view.set_pad(4 * self.scale);
         self.view.ui_scale = self.scale;
         cursor::set_scale(self.scale);
     }
 
-    /// Hands the view to the render thread and repaints whatever shows it.
+    /// Hands the view to the render thread and repaints whatever shows
+    /// it, the scroll bars included.
     fn view_changed(&mut self) {
         *self.shared.view.lock().unwrap() = self.view;
         self.shared.wake.set();
         if self.gdi_draws() {
             invalidate(self.view_hwnd, None);
         }
+        // The view window covers the rest of the area, which clips it.
+        invalidate(self.area, None);
         self.invalidate_status();
     }
 
@@ -326,7 +340,9 @@ impl App {
 
     fn chrome_state(&self) -> chrome::State {
         let ed = self.shared.editor.lock().unwrap();
-        let message = if let Some(i) = self.hover_button {
+        let message = if let Some(m) = self.menu_status {
+            m.to_string()
+        } else if let Some(i) = self.hover_button {
             ToolId::ALL.get(i).map_or(chrome::FIT_DESCRIPTION, |t| t.description()).to_string()
         } else if self.over_view {
             ed.status().to_string()
@@ -428,7 +444,7 @@ fn layout() {
         let mut c = RECT::default();
         // SAFETY: `c` is a local; a failure leaves it empty.
         let _ = unsafe { GetClientRect(a.main, &mut c) };
-        a.layout = Layout::new(c.right, c.bottom, a.scale);
+        a.layout = Layout::new(c.right, c.bottom, a.scale, menu::bar_h(), &a.parts);
         invalidate(a.main, None);
         (a.area, a.layout.area)
     }) else {
@@ -443,106 +459,132 @@ fn layout() {
 
 /// The canvas area's size changed: fit the view window and scroll bars.
 fn area_resized() {
-    let Some((view, w, h, syncing)) = with_app(|a| {
+    with_app(|a| {
         let mut c = RECT::default();
         // SAFETY: `c` is a local; a failure leaves it empty.
         let _ = unsafe { GetClientRect(a.area, &mut c) };
-        a.view.set_viewport(c.right, c.bottom);
-        (a.view_hwnd, c.right, c.bottom, a.syncing_scrollbars)
+        (a.scroll.area_w, a.scroll.area_h) = (c.right, c.bottom);
+    });
+    sync_scrollbars();
+    with_app(App::view_changed);
+}
+
+/// Shows the scroll bars the content needs and sizes the view window to
+/// the room between them. The content's size does not depend on the
+/// viewport, so one pass settles both bars.
+fn sync_scrollbars() {
+    let Some((view, w, h)) = with_app(|a| {
+        let (w, h) = a.scroll.fit(a.view.content_w(), a.view.content_h(), a.scale);
+        a.view.set_viewport(w, h);
+        invalidate(a.area, None);
+        (a.view_hwnd, w, h)
     }) else {
         return;
     };
     // SAFETY: a child window of ours; its WM_SIZE needs no app state.
     let _ = unsafe { SetWindowPos(view, None, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS) };
-    if !syncing {
-        sync_scrollbars();
-    }
-    with_app(App::view_changed);
-}
-
-fn scroll_info(content: i32, page: i32, pos: i32) -> SCROLLINFO {
-    SCROLLINFO {
-        cbSize: size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMin: 0,
-        nMax: content - 1,
-        nPage: page.max(0) as u32,
-        nPos: pos,
-        nTrackPos: 0,
-    }
-}
-
-/// Sets both scroll bars from the view. Showing or hiding a bar resizes
-/// the canvas area, which can change whether the other bar is needed, so
-/// this repeats until the size stops changing.
-fn sync_scrollbars() {
-    let Some(area) = with_app(|a| {
-        a.syncing_scrollbars = true;
-        a.area
-    }) else {
-        return;
-    };
-    for _ in 0..4 {
-        let before = with_app(|a| (a.view.viewport_w, a.view.viewport_h));
-        for bar in [SB_HORZ, SB_VERT] {
-            let Some(si) = with_app(|a| {
-                let v = &a.view;
-                if bar == SB_HORZ {
-                    scroll_info(v.content_w(), v.viewport_w, v.scroll_x)
-                } else {
-                    scroll_info(v.content_h(), v.viewport_h, v.scroll_y)
-                }
-            }) else {
-                return;
-            };
-            // SAFETY: `si` is a local; a resize this causes re-enters
-            // `area_resized`, which skips syncing while the flag is set.
-            unsafe { SetScrollInfo(area, bar, &si, true) };
-        }
-        if with_app(|a| (a.view.viewport_w, a.view.viewport_h)) == before {
-            break;
-        }
-    }
-    with_app(|a| a.syncing_scrollbars = false);
-}
-
-fn set_scroll_pos(area: HWND, bar: SCROLLBAR_CONSTANTS, pos: i32) {
-    let si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_POS, nPos: pos, ..Default::default() };
-    // SAFETY: `si` is a local.
-    unsafe { SetScrollInfo(area, bar, &si, true) };
 }
 
 fn scroll_by(dx: i32, dy: i32) {
-    let Some((area, x, y)) = with_app(|a| {
+    with_app(|a| {
         a.view.scroll_by(dx, dy);
         a.view_changed();
-        (a.area, a.view.scroll_x, a.view.scroll_y)
+    });
+}
+
+/// Scrolls one axis to `pos`, as a scroll bar asks.
+fn scroll_to(axis: Axis, pos: i32) {
+    with_app(|a| {
+        match axis {
+            Axis::Horizontal => a.view.scroll_x = pos,
+            Axis::Vertical => a.view.scroll_y = pos,
+        }
+        a.view.clamp_scroll();
+        a.view_changed();
+    });
+}
+
+fn paint_area(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    // SAFETY: `ps` is a local; EndPaint is called on every path.
+    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    with_app(|a| {
+        a.area_buf.reserve(a.scroll.area_w, a.scroll.area_h);
+        if let Some(mut canvas) = a.area_buf.canvas() {
+            let mut p = Painter::new(&mut canvas, a.scale, a.shared.theme());
+            a.scroll.paint(&mut p, &a.view, a.scale);
+        }
+        a.area_buf.blit(hdc, ps.rcPaint);
+    });
+    // SAFETY: pairs the BeginPaint above.
+    let _ = unsafe { EndPaint(hwnd, &ps) };
+}
+
+/// A press on the canvas area, which only the scroll bars show: an arrow
+/// or the track steps at once and again while held, the thumb follows
+/// the pointer.
+fn on_area_press(hwnd: HWND, x: i32, y: i32) {
+    let Some((step, pressing)) = with_app(|a| {
+        let step = a.scroll.press(&a.view, a.scale, x, y);
+        invalidate(a.area, None);
+        (step, a.scroll.pressing())
     }) else {
         return;
     };
-    set_scroll_pos(area, SB_HORZ, x);
-    set_scroll_pos(area, SB_VERT, y);
+    if pressing {
+        // SAFETY: our own window; the WM_CAPTURECHANGED this may send to
+        // another window is handled between borrows.
+        unsafe { SetCapture(hwnd) };
+        if step.is_some() {
+            // SAFETY: a timer on our own window; it posts WM_TIMER.
+            unsafe { SetTimer(Some(hwnd), SCROLL_TIMER, scrollbar::FIRST_DELAY_MS, None) };
+        }
+    }
+    if let Some((axis, pos)) = step {
+        scroll_to(axis, pos);
+    }
 }
 
-fn on_scrollbar(bar: SCROLLBAR_CONSTANTS, code: i32) {
-    let Some((area, scale)) = with_app(|a| (a.area, a.scale)) else { return };
-    let mut si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
-    // SAFETY: `si` is a local.
-    if unsafe { GetScrollInfo(area, bar, &mut si) }.is_err() {
+fn on_area_move(x: i32, y: i32) {
+    let Some(step) = with_app(|a| {
+        if !a.scroll.pressing() {
+            return None;
+        }
+        // Over the pressed arrow or not: it shows pressed or not.
+        invalidate(a.area, None);
+        a.scroll.drag(&a.view, a.scale, x, y)
+    }) else {
+        return;
+    };
+    if let Some((axis, pos)) = step {
+        scroll_to(axis, pos);
+    }
+}
+
+fn on_area_timer(hwnd: HWND) {
+    let step = with_app(|a| a.scroll.repeat(&a.view, a.scale)).flatten();
+    // SAFETY: re-arms our own window's timer at the repeat rate.
+    unsafe { SetTimer(Some(hwnd), SCROLL_TIMER, scrollbar::REPEAT_MS, None) };
+    if let Some((axis, pos)) = step {
+        scroll_to(axis, pos);
+    }
+}
+
+/// The button came up (`button_up`), or the capture went elsewhere: the
+/// press ends.
+fn on_area_release(hwnd: HWND, button_up: bool) {
+    if with_app(|a| a.scroll.release()) != Some(true) {
         return;
     }
-    let pos = si.nPos;
-    let new = match code {
-        c if c == SB_LINEUP.0 => pos - ARROW_STEP * scale,
-        c if c == SB_LINEDOWN.0 => pos + ARROW_STEP * scale,
-        c if c == SB_PAGEUP.0 => pos - si.nPage as i32,
-        c if c == SB_PAGEDOWN.0 => pos + si.nPage as i32,
-        c if c == SB_THUMBTRACK.0 || c == SB_THUMBPOSITION.0 => si.nTrackPos,
-        c if c == SB_TOP.0 => 0,
-        c if c == SB_BOTTOM.0 => i32::MAX / 2,
-        _ => return,
-    };
-    if bar == SB_HORZ { scroll_by(new - pos, 0) } else { scroll_by(0, new - pos) }
+    // SAFETY: our own window's timer; failing when none is set is
+    // harmless.
+    let _ = unsafe { KillTimer(Some(hwnd), SCROLL_TIMER) };
+    invalidate(hwnd, None);
+    if button_up {
+        // SAFETY: no arguments; the WM_CAPTURECHANGED it sends finds the
+        // press already ended.
+        let _ = unsafe { ReleaseCapture() };
+    }
 }
 
 /// The app changed the zoom: scroll bars, repaint, and the editor's
@@ -616,6 +658,7 @@ fn on_dpi_changed(wp: WPARAM, lp: LPARAM) {
     // SAFETY: for WM_DPICHANGED, lParam points at the suggested window
     // rectangle for the duration of the message.
     let r = unsafe { *(lp.0 as *const RECT) };
+    menu::cancel();
     let Some(main) = with_app(|a| {
         a.set_dpi(dpi);
         a.main
@@ -640,7 +683,9 @@ fn paint_main(hwnd: HWND) {
         let _ = unsafe { GetClientRect(hwnd, &mut c) };
         let state = a.chrome_state();
         a.chrome_buf.reserve(c.right, c.bottom);
-        chrome::paint(&mut a.chrome_buf, &a.layout, a.shared.theme(), a.font, a.font_h, &state, ps.rcPaint);
+        let t = a.shared.theme();
+        chrome::paint(&mut a.chrome_buf, &a.layout, t, a.font, a.font_h, &state, ps.rcPaint);
+        menu::paint_bar(&mut a.chrome_buf, a.layout.menu_bar, t, ps.rcPaint);
         a.chrome_buf.blit(hdc, ps.rcPaint);
         a.shown_status = state;
     });
@@ -758,7 +803,7 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
         }
         Hit::Tool(i) => Some(Then::Apply(a.shared.editor.lock().unwrap().select_tool(ToolId::ALL[i]))),
         Hit::Fit => {
-            fit(&mut a.view);
+            fit(&mut a.view, &a.scroll);
             Some(Then::Zoomed)
         }
         Hit::Nothing => None,
@@ -884,8 +929,11 @@ fn on_char(unit: u16) {
     }
 }
 
-/// View > Zoom > Zoom To Window.
-fn fit(v: &mut View) {
+/// View > Zoom > Zoom To Window: the zoom that fits the picture in the
+/// whole canvas area, which then needs no scroll bars; the caller fits
+/// the bars and the viewport again.
+fn fit(v: &mut View, area: &ScrollBars) {
+    v.set_viewport(area.area_w, area.area_h);
     v.zoom_pct = v.fit_zoom();
     v.scroll_x = 0;
     v.scroll_y = 0;
@@ -954,10 +1002,24 @@ pub(crate) fn parts() -> Parts {
     with_app(|a| a.parts).unwrap_or_default()
 }
 
-/// Shows or hides parts of the window and lays it out again.
+/// Shows or hides parts of the window, enters or leaves fullscreen, and
+/// lays the window out again.
 pub(crate) fn set_parts(p: Parts) {
-    with_app(|a| a.parts = p);
+    let Some((main, was)) = with_app(|a| (a.main, std::mem::replace(&mut a.parts, p).fullscreen)) else { return };
+    if p.fullscreen != was {
+        menu::cancel();
+        screen::set_fullscreen(main, p.fullscreen);
+    }
     layout();
+}
+
+/// What the status bar shows while the menus are active; `None` gives it
+/// back.
+pub(crate) fn set_menu_status(m: Option<&'static str>) {
+    with_app(|a| {
+        a.menu_status = m;
+        a.refresh_status();
+    });
 }
 
 /// Extras > Themes: repaints the chrome and the canvas in the new theme.
@@ -975,7 +1037,6 @@ pub(crate) fn set_theme(id: ThemeId) {
 }
 
 /// Whether a menu item is greyed or checked.
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub(crate) fn command_state(c: Command) -> commands::State {
     let on = |enabled: bool| commands::State { enabled, checked: false };
     let check = |checked: bool| commands::State { enabled: true, checked };
@@ -1049,7 +1110,7 @@ pub(crate) fn run_command(c: Command) {
         Command::ZoomNormal => set_zoom(100),
         Command::ZoomLarge => set_zoom(400),
         Command::ZoomToWindow => {
-            with_app(|a| fit(&mut a.view));
+            with_app(|a| fit(&mut a.view, &a.scroll));
             zoomed();
         }
         Command::ZoomCustom => {
@@ -1064,7 +1125,10 @@ pub(crate) fn run_command(c: Command) {
                 a.view_changed();
             });
         }
-        Command::ViewBitmap => {}
+        Command::ViewBitmap => {
+            let Some(background) = with_app(|a| a.shared.theme().background) else { return };
+            screen::view_bitmap(owner, background);
+        }
         Command::FlipRotate => {
             if let Some(op) = dialogs::flip_rotate(owner) {
                 editor_do(|ed, _| ed.flip_rotate(op));
@@ -1108,35 +1172,88 @@ pub(crate) fn run_command(c: Command) {
 }
 
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY: the default handler, with the message as received.
+    let default = || unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     match msg {
         WM_SIZE => layout(),
         WM_PAINT => paint_main(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-            let (x, y) = point_from(lp);
-            on_chrome_click(x, y, msg == WM_RBUTTONDOWN, wp);
-        }
-        WM_LBUTTONUP => {
-            with_app(|a| a.option_glide = false);
-        }
-        WM_MOUSEMOVE => {
-            let (x, y) = point_from(lp);
-            on_chrome_move(hwnd, x, y, wp);
-        }
-        WM_MOUSELEAVE => on_chrome_leave(),
-        WM_KEYDOWN => {
-            if !on_key(wp, false) {
-                // SAFETY: the default handler, with the message as received.
-                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            if !screen::bitmap_input(msg, lp) && !menu::mouse(hwnd, msg, lp) {
+                let (x, y) = point_from(lp);
+                on_chrome_click(x, y, msg == WM_RBUTTONDOWN, wp);
             }
         }
-        WM_CHAR => on_char(wp.0 as u16),
-        // Alt+Backspace undoes, as in Windows edit controls and jspaint;
-        // its WM_SYSCHAR is swallowed, or the default handler beeps.
-        WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_BACK => {
-            on_key(wp, true);
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            if !menu::mouse(hwnd, msg, lp) {
+                with_app(|a| a.option_glide = false);
+            }
         }
-        WM_SYSCHAR if wp.0 == 0x08 => {}
+        WM_MOUSEMOVE => {
+            if !menu::mouse(hwnd, msg, lp) {
+                let (x, y) = point_from(lp);
+                on_chrome_move(hwnd, x, y, wp);
+            }
+        }
+        WM_MOUSELEAVE => {
+            menu::leave();
+            on_chrome_leave();
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = VIRTUAL_KEY(wp.0 as u16);
+            if screen::bitmap_input(msg, lp) || menu::key_down(vk.0, lp) {
+                return LRESULT(0);
+            }
+            match msg {
+                WM_KEYDOWN if on_key(wp, false) => {}
+                // Alt+Backspace undoes, as in Windows edit controls and
+                // jspaint.
+                WM_SYSKEYDOWN if vk == VK_BACK => {
+                    on_key(wp, true);
+                }
+                _ => return default(),
+            }
+        }
+        // The default handler would start the system's menu loop on
+        // Alt's and F10's release.
+        WM_KEYUP | WM_SYSKEYUP => {
+            if !menu::key_up(wp.0 as u16) {
+                return default();
+            }
+        }
+        WM_CHAR => {
+            if !menu::char(wp.0 as u16, false) {
+                on_char(wp.0 as u16);
+            }
+        }
+        // Alt+letter opens the menu it is the mnemonic of. Any other
+        // character with Alt, Alt+Backspace's included, is swallowed, or
+        // the default handler beeps; Alt+Space goes on to the system menu.
+        WM_SYSCHAR => {
+            if wp.0 == 0x20 {
+                return default();
+            }
+            if wp.0 != 0x08 {
+                menu::char(wp.0 as u16, true);
+            }
+        }
+        WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_KEYMENU => {
+            if !menu::keymenu(lp) {
+                return default();
+            }
+        }
+        WM_TIMER if wp.0 == menu::TIMER_ID => menu::timer(),
+        WM_CAPTURECHANGED => menu::capture_changed(HWND(lp.0 as *mut _)),
+        WM_ACTIVATEAPP => {
+            if wp.0 == 0 {
+                menu::cancel();
+            }
+            return default();
+        }
+        WM_CANCELMODE => {
+            menu::cancel();
+            return default();
+        }
         WM_MOUSEWHEEL => on_wheel(wp, lp, false),
         WM_MOUSEHWHEEL => on_wheel(wp, lp, true),
         WM_DPICHANGED => on_dpi_changed(wp, lp),
@@ -1161,8 +1278,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // SAFETY: no arguments.
             unsafe { PostQuitMessage(0) };
         }
-        // SAFETY: the default handler, with the message as received.
-        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        _ => return default(),
     }
     LRESULT(0)
 }
@@ -1170,9 +1286,19 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 extern "system" fn area_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => area_resized(),
-        WM_HSCROLL => on_scrollbar(SB_HORZ, loword(wp.0) as i32),
-        WM_VSCROLL => on_scrollbar(SB_VERT, loword(wp.0) as i32),
+        WM_PAINT => paint_area(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
+        WM_LBUTTONDOWN => {
+            let (x, y) = point_from(lp);
+            on_area_press(hwnd, x, y);
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = point_from(lp);
+            on_area_move(x, y);
+        }
+        WM_LBUTTONUP => on_area_release(hwnd, true),
+        WM_CAPTURECHANGED => on_area_release(hwnd, false),
+        WM_TIMER if wp.0 == SCROLL_TIMER => on_area_timer(hwnd),
         // SAFETY: the default handler, with the message as received; it
         // passes wheel messages up to the main window.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -1328,7 +1454,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
             WINDOW_EX_STYLE(0),
             AREA_CLASS,
             None,
-            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_HSCROLL | WS_VSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
             0,
             0,
             0,
@@ -1403,12 +1529,16 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         zoom_acc: 0,
         scroll_acc: (0, 0),
         gdi_frames: 0,
-        syncing_scrollbars: false,
+        scroll: ScrollBars::default(),
+        area_buf: Backbuffer::new(),
+        menu_status: None,
         parts: Parts::default(),
     };
+    menu::init(main, app.shared.clone());
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(|a| {
         a.scale = scale_for(dpi);
+        menu::set_font(a.font, a.font_h, a.scale);
         a.view.set_pad(4 * a.scale);
         a.view.ui_scale = a.scale;
         cursor::set_scale(a.scale);

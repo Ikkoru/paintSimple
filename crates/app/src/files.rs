@@ -26,7 +26,6 @@ pub fn open_recent(index: usize) {
 }
 
 /// The recent files' names for the File menu, newest first.
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub fn recent_files() -> Vec<String> {
     Vec::new()
 }

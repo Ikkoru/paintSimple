@@ -141,8 +141,10 @@ pub(crate) fn up(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press, r
         spray(ed, p.pos(), p.time, r);
         ed.freehand.airbrush = None;
     }
+    // jspaint's English step names (tools.js, the eraser's `undoable`).
     let name = match ed.tool {
         ToolId::Eraser if ed.freehand.color_eraser => "Color Eraser",
+        ToolId::Eraser => "Eraser",
         t => t.name(),
     };
     ed.commit(name);

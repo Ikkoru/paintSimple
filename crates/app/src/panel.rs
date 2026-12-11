@@ -442,7 +442,8 @@ pub trait Logic: AsAny {
     /// Draws custom control `id` in `r` (client pixels).
     fn paint(&mut self, _p: &mut Painter, _form: &Form, _id: u32, _r: RECT) {}
 
-    /// A sizable tool window changed size.
+    /// The panel's client area changed size (WM_SIZE): the user sized a
+    /// tool window, or the panel was laid out or moved to another DPI.
     fn resized(&mut self, _form: &mut Form) {}
 }
 
@@ -2214,8 +2215,6 @@ pub fn close_tool(key: &str) {
     }
 }
 
-/// Runs `f` on an open tool window's logic and controls, then repaints
-/// it. `None` if it is not open, or busy with a message of its own.
 /// The logic in `logic`, as its own type `L`. Through the trait object:
 /// `logic.as_any_mut()` would pick `AsAny`'s blanket impl for the Box
 /// itself, and no downcast would match (pinned by a test).
@@ -2223,6 +2222,8 @@ fn downcast<L: Logic>(logic: &mut Box<dyn Logic>) -> Option<&mut L> {
     (**logic).as_any_mut().downcast_mut::<L>()
 }
 
+/// Runs `f` on an open tool window's logic and controls, then repaints
+/// it. `None` if it is not open, or busy with a message of its own.
 pub fn with_tool<L: Logic, R>(key: &str, f: impl FnOnce(&mut L, &mut Form) -> R) -> Option<R> {
     let hwnd = tool(key)?;
     let cell = lookup(hwnd)?;

@@ -111,7 +111,7 @@ pub(crate) fn flip_vertical(src: &Raster) -> Raster {
     resample(src, w, h, None, |x, y| Some((x, h - 1 - y)))
 }
 
-/// Turned clockwise by `turn`, exactly.
+/// Turned by `turn`, exactly.
 pub(crate) fn turn(src: &Raster, turn: Turn) -> Raster {
     let (w, h) = (src.w, src.h);
     match turn {

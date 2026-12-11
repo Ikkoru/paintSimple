@@ -156,8 +156,8 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: Buttons, icon:
     done.answer
 }
 
-/// jspaint's answer to a field that holds no number: a message, then
-/// the field again.
+/// jspaint's answer to a field that holds no number, used for any value
+/// a dialog refuses: a message, then the field again.
 fn alert_later(hwnd: HWND, text: impl Into<String>, field: u32) -> Action {
     let text = text.into();
     Action::Later(Box::new(move || {

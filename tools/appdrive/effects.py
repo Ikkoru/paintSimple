@@ -53,7 +53,7 @@ BORDER, CAPTION, BUTTON, EDGE, GAP = 4, 18, (16, 14), 2, 2
 DIALOG_ORIGIN, TOOL_ORIGIN = (3, 21), (4, 19)
 # crates/app/src/toolwin.rs: History's list box, and a line's height.
 HISTORY_LIST, HISTORY_LINE = (10, 40), 20
-# crates/app/src/dialogs.rs: the threshold slider's left and width.
+# crates/app/src/dialogs.rs: the threshold slider's left, top and width.
 SLIDER = (16, 24, 220)
 # crates/app/src/colorpick.rs: the basic colours' grid (`GRID_X`, its
 # top) and `PITCH`.

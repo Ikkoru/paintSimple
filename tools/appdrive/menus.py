@@ -591,8 +591,8 @@ def run_navigation(app, run):
     app.hover_title(view)
     pops = app.popups()
     run.expect(len(pops) == 1 and appdrive.window_rect(pops[0])[0] > file_left, "moving along the bar opens View")
-    # Down the menu off its items: the highlight goes, and a click
-    # outside closes everything without drawing.
+    # A click outside the menus closes them: on a tool button, then on
+    # the canvas, which draws nothing.
     shot = view_shot(run)
     app.pick_tool("pencil")
     time.sleep(0.3)
@@ -657,8 +657,7 @@ def run_scrollbars(app, run):
     # Held, it repeats: further than one step.
     click(aw - bar // 2, ah - bar - bar // 2, hold=0.8)
     run.expect(not same(view_shot(run), one), "the held down arrow keeps scrolling")
-    # The track below the thumb pages; the up arrow and the track above
-    # come back.
+    # The track below the thumb pages.
     click(aw - bar // 2, ah - 2 * bar - 2 * s)
     paged = view_shot(run)
     run.expect(not same(paged, one), "the track pages")

@@ -46,3 +46,51 @@ for (const [kind, shape, size] of jobs) for (let rep = 0; rep < 6; rep++) {
   tool.mask_canvas = null;
 }
 await fetch('http://127.0.0.1:8766/save?name=jspaint_strokes.txt',{method:'POST',body:lines.join('\n')+'\n'});
+
+// 3. Image > Flip/Rotate and Stretch/Skew through jspaint's own functions
+//    on a picture whose pixel (x, y) is rgb(0x80, y, x), background green.
+//    Each line: the case, the result's size, then two characters a pixel:
+//    the source pixel's x and y in base 36, "--" for the background (or
+//    transparent), "**" for anything else (an antialiased edge's blend).
+//    Copied to crates/core/tests/jspaint_transforms.txt, which
+//    checklist.rs `transforms_match_jspaint` reads.
+const im = await import('/src/image-manipulation.js');
+const TAU = 2 * Math.PI;
+const cases = [];
+for (const [w, h] of [[9, 7], [6, 11]]) {
+  cases.push(['flip_horizontal', w, h], ['flip_vertical', w, h]);
+  for (const deg of [90, -90, 180, 10, 30, 45, 60, 135, 200, -20, 333]) cases.push(['rotate', w, h, deg]);
+}
+cases.push(['rotate_transparent', 9, 7, 30]);
+for (const [w, h] of [[9, 7], [13, 5]]) {
+  for (const s of [[150, 100, 0, 0], [100, 250, 0, 0], [33, 67, 0, 0], [140, 100, 0, 0], [300, 200, 0, 0],
+    [100, 100, 20, 0], [100, 100, 0, -35], [120, 80, 10, 15], [100, 100, 45, 0]]) cases.push(['stretch', w, h, ...s]);
+}
+const tok = (n) => n.toString(36);
+const lines3 = [];
+for (const c of cases) {
+  const [kind, w, h] = c;
+  transparency = kind === 'rotate_transparent';
+  selected_colors.background = '#00ff00';
+  main_canvas.width = w; main_canvas.height = h;
+  const id = main_ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4; id.data[i] = 0x80; id.data[i + 1] = y; id.data[i + 2] = x; id.data[i + 3] = 255;
+  }
+  main_ctx.putImageData(id, 0, 0);
+  if (kind === 'flip_horizontal') im.flip_horizontal();
+  else if (kind === 'flip_vertical') im.flip_vertical();
+  else if (kind === 'stretch') im.stretch_and_skew(c[3] / 100, c[4] / 100, c[5] / 360 * TAU, c[6] / 360 * TAU);
+  else im.rotate(c[3] / 360 * TAU);
+  const W = main_canvas.width, H = main_canvas.height, d = main_ctx.getImageData(0, 0, W, H).data;
+  let s = '';
+  for (let i = 0; i < W * H; i++) {
+    const [r, g, b, a] = [d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3]];
+    if ((r === 0 && g === 255 && b === 0 && a === 255) || a === 0) s += '--';
+    else if (r === 0x80 && a === 255 && g < h && b < w) s += tok(b) + tok(g);
+    else s += '**';
+  }
+  lines3.push(c.join(' ') + ' ' + W + 'x' + H + ' ' + s);
+}
+transparency = false;
+await fetch('http://127.0.0.1:8766/save?name=jspaint_transforms.txt', {method: 'POST', body: lines3.join('\n') + '\n'});

@@ -332,7 +332,7 @@ mod tests {
             // Outward by 6 grows; inward by 3 crops.
             for d in [6, -3] {
                 let mut t = rig(w, h);
-                let _ = t.ed.set_colors(Colors { primary: RED, secondary: GREEN, ternary: None });
+                let _ = t.ed.set_colors(Colors::solid(RED, GREEN, None));
                 put(&mut t, 10, 6, RED);
                 let (ux, uy) = outward(handle);
                 let (sx, sy) = at(&t, handle);

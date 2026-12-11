@@ -26,7 +26,7 @@ fn main() {
     timing::mark("main");
     let args = args::parse();
     let (w, h) = args.size;
-    let editor = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::GdiText));
+    let editor = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::GdiText::new()));
     let mut view = View::new(w as i32, h as i32, 4);
     view.zoom_pct = View::legal_zoom(args.zoom_pct);
     let shared = Arc::new(Shared::new(editor, view));

@@ -27,7 +27,7 @@ mod text;
 use std::time::Duration;
 
 pub use layer::{DASH, Handle, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
-pub use text::{Font, TextImage, TextRenderer};
+pub use text::{Font, TextImage, TextRenderer, TextRun};
 
 use crate::brush::{MAX_PENCIL_SIZE, MAX_SIZE, Shape};
 use crate::paint::{Swatch, erase_color};
@@ -472,10 +472,10 @@ impl Editor {
         if self.status.is_empty() { self.tool.description() } else { &self.status }
     }
 
-    /// The size the status bar shows beside the position: a selection's or
-    /// a shape's while one is being made or floats.
+    /// The size the status bar shows beside the position: a selection's, a
+    /// shape's or a text box's while one is being made, floats or is open.
     pub fn status_size(&self) -> Option<(i32, i32)> {
-        select::status_size(self).or_else(|| shapes::status_size(self))
+        select::status_size(self).or_else(|| shapes::status_size(self)).or_else(|| text::status_size(self))
     }
 
     /// The pointer shape over the view: the tool's over the image, an
@@ -515,6 +515,7 @@ impl Editor {
         }
         r.merge(self.cancel_press());
         r.merge(self.end_tool());
+        r.merge(text::tool_changing(self, tool));
         if tool.returns_after_use() && !self.tool.returns_after_use() {
             self.return_to = self.tool;
         }
@@ -1003,18 +1004,10 @@ impl Editor {
 #[cfg(test)]
 pub(crate) mod testing {
     //! Driving an editor in tests: a view at 100% with no padding, so
-    //! image and view coordinates agree, and a text renderer that draws
-    //! nothing.
+    //! image and view coordinates agree, and a text renderer of fixed
+    //! character cells (`text::CellText`).
 
     use super::*;
-
-    pub struct NoText;
-
-    impl TextRenderer for NoText {
-        fn render(&mut self, _text: &str, _font: &Font, w: u32, h: u32, _wrap: bool) -> TextImage {
-            TextImage { w, h, coverage: vec![0; (w * h) as usize] }
-        }
-    }
 
     pub struct Rig {
         pub ed: Editor,
@@ -1024,7 +1017,7 @@ pub(crate) mod testing {
 
     impl Rig {
         pub fn new(w: u32, h: u32) -> Self {
-            let ed = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(NoText));
+            let ed = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::CellText));
             let mut view = View::new(w as i32, h as i32, 0);
             view.set_viewport(w as i32 + 64, h as i32 + 64);
             Self { ed, view, t: Duration::ZERO }

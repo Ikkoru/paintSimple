@@ -21,8 +21,10 @@ Stroke points are image pixels as the app opens: 100% zoom, not
 scrolled. The colour box and tool box positions mirror `Layout::swatch`
 and `Layout::tool` in crates/app/src/chrome.rs, and the image's offset
 mirrors the view's pad in crates/app/src/ui.rs; change them here when
-those change. Keys cannot be driven this way: the app reads Ctrl and
-Shift with `GetKeyState`, which posted messages do not change.
+those change. Typing goes in as posted WM_CHAR, Enter as a posted
+WM_KEYDOWN (`type_text`). Keys with Ctrl or Shift cannot be driven this
+way: the app reads them with `GetKeyState`, which posted messages do not
+change.
 """
 import argparse
 import ctypes
@@ -59,6 +61,7 @@ gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
 gdi.DeleteDC.argtypes = [wt.HDC]
 
 WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL = 0x0010, 0x0200, 0x020A
+WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0201, 0x0202, 0x0204, 0x0205
 MK_LBUTTON, MK_RBUTTON, MK_CONTROL = 0x0001, 0x0002, 0x0008
 PW_RENDERFULLCONTENT = 2
@@ -185,6 +188,19 @@ class App:
         u32.PostMessageW(self.view, up, 0, lparam(vx, vy))
         time.sleep(settle)
 
+    def type_text(self, text, settle=0.3):
+        """Type `text` into the main window, which passes it to the text
+        tool: WM_CHAR for each UTF-16 unit, a posted Enter for "\\n"."""
+        for ch in text:
+            if ch == "\n":
+                u32.PostMessageW(self.main, WM_KEYDOWN, VK_RETURN, 1)
+                u32.PostMessageW(self.main, WM_KEYUP, VK_RETURN, 1 | (3 << 30))
+                continue
+            units = ch.encode("utf-16-le")
+            for i in range(0, len(units), 2):
+                u32.PostMessageW(self.main, WM_CHAR, int.from_bytes(units[i : i + 2], "little"), 1)
+        time.sleep(settle)
+
     def wheel(self, notches, x, y, ctrl=True, settle=0.3):
         """Wheel notches (positive away from the user) at image point x, y."""
         p = wt.POINT(*self.image_to_view(x, y))
@@ -240,6 +256,7 @@ def main():
     ap.add_argument("--tool", choices=TOOLS, help="tool to choose first")
     ap.add_argument("--color", type=int, help="palette swatch to pick first")
     ap.add_argument("--stroke", help='image points "x,y x,y ...", drawn as one stroke')
+    ap.add_argument("--type", help="text to type after the stroke (with --tool text, into the box it drags out)")
     ap.add_argument("--out", required=True, help="PNG of the capture")
     ap.add_argument("--view-only", action="store_true", help="capture only the canvas view")
     a = ap.parse_args()
@@ -251,6 +268,8 @@ def main():
             app.pick_color(a.color)
         if a.stroke:
             app.stroke([tuple(int(v) for v in p.split(",")) for p in a.stroke.split()])
+        if a.type:
+            app.type_text(a.type)
         app.capture(view_only=a.view_only).save(a.out)
         print("saved", a.out)
     finally:

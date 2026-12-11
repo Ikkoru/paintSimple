@@ -103,7 +103,7 @@ Middle-drag (or Space+drag) panning; Image > Resize with smooth (bilinear/bicubi
 
 ## Assets
 
-- jspaint's Microsoft-derived bitmaps are used while the project is personal ([jspaint-map.md](research/jspaint-map.md) section 6 lists each file and its origin). They live in one folder of their own, listed in an asset manifest that records each file's origin, so the publishing check can name every one still in use.
+- jspaint's Microsoft-derived bitmaps are used while the project is personal ([jspaint-map.md](research/jspaint-map.md) section 6 lists each file and its origin). They live in one folder of their own ([crates/app/assets/jspaint/](crates/app/assets/jspaint/)), listed in an asset manifest that records each file's origin ([crates/app/assets/MANIFEST.md](crates/app/assets/MANIFEST.md)), so the publishing check can name every one still in use. The app embeds them as palette-and-index arrays a committed script converts them to, so no image decoder loads at start-up.
 - Before anything is published: tool icons rasterised from jspaint's MIT SVGs and hand-corrected, new cursors, option sprites and history icons; Classic Dark credited to its CC BY-SA 3.0 scheme (tpenguinltg) or recoloured; Occult's scheme checked or recoloured; long status-bar descriptions reworded. Message-box icons and sounds come from Windows at run time from the start.
 
 ## Windows integration

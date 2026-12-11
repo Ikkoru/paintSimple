@@ -233,8 +233,10 @@ impl Default for Options {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cursor {
     Arrow,
-    /// A thin cross: shapes, selections, the brush and the eraser.
+    /// A thin cross: shapes, selections and the eraser.
     Cross,
+    /// A dotted cross: the brush, whose tip shows under it.
+    DottedCross,
     Pencil,
     Fill,
     Picker,
@@ -501,6 +503,7 @@ impl Editor {
             ToolId::PickColor => Cursor::Picker,
             ToolId::Magnifier => Cursor::Magnifier,
             ToolId::Airbrush => Cursor::Airbrush,
+            ToolId::Brush => Cursor::DottedCross,
             ToolId::Text => Cursor::Cross,
             _ => Cursor::Cross,
         }

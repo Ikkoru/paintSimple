@@ -44,11 +44,26 @@ psh: paintSimple measurement harness (physical pixels, QPC clock)
       launch to the first composed frame showing the expected colour.
       --verbose lists every frame compared with the probe.
 
-  psh latency --class <class of the drawing window> [--runs N]
+  psh latency (--class <class of the drawing window> | --hwnd H) [--runs N]
               [--origin auto|X,Y] [--zoom Z] [--area W,H] [--settle-ms M]
               [--timeout-ms M] [--tol T] [--verbose] [--sendinput]
       Posted WM_LBUTTONDOWN to the first composed frame showing the pixel
       black. --sendinput moves and clicks the real mouse instead.
+
+  psh action (--class <class> | --hwnd H) (--keys \"ctrl+i;ctrl+z\" |
+             --click X,Y [--buttons left,right]) (--probe X,Y | --file <path>)
+             [--expect RRGGBB[;RRGGBB]] [--prep \"ctrl+w 5 0 @X,Y\"]
+             [--after \"ctrl+z\"] [--gap-ms M]
+             [--activate X,Y] [--runs N] [--settle-ms M] [--timeout-ms M]
+             [--tol T] [--memory] [--verbose]
+      A key chord or click through SendInput (the real keyboard and
+      mouse; one chord or button per run, in turn) to the first composed
+      frame where the probe's colour changed, or to the file being written
+      and released. Client coordinates of the window. --prep steps (chords,
+      or @X,Y left clicks; ';' gives a list per run) open a dialog before
+      the timed input, --after steps undo it; --expect ends a run when the
+      probe shows that colour (one per run, in turn) rather than at its
+      first change; --memory prints the process's private bytes and peak.
 
   psh target [--pos X,Y,W,H] [--zoom Z] [--seconds S] [--no-topmost]
              [--no-transitions]

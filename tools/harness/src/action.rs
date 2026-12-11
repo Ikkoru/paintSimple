@@ -3,18 +3,26 @@
 //! of the file write it starts. It times what a program takes for one
 //! command (Invert Colors, a fill, Undo, a zoom step, Save) the same way
 //! for every program, from outside, as `latency` does for a pencil click.
+//! A command behind a dialog is timed from the key or click that confirms
+//! it: `--prep` opens and fills the dialog untimed, `--after` puts the
+//! picture back (Undo) so every run starts from the same state.
 //!
-//! Per run: the probe's colour is read from the latest frame, QPC is read,
+//! A dialog that dims the picture behind it, or animates as it closes,
+//! changes the probe before the command has done anything: `--expect`
+//! names the colour the command leaves there instead.
+//!
+//! Per run: the `--prep` steps are sent, the probe's colour is read from
+//! the latest frame, QPC is read,
 //! the input is injected, and frames are read until the probe differs
 //! from that colour by more than the tolerance; the time is that frame's
 //! `LastPresentTime` minus the QPC read. With `--file`, the run ends
 //! instead when the file's last-write time has changed and the file can
 //! be opened with no sharing, which fails while its writer still holds it.
 
-use crate::args::{Args, parse_pair};
+use crate::args::{Args, parse_pair, parse_rgb};
 use crate::clock;
 use crate::dup::{self, Acquired, Duplicator};
-use crate::latency::{drain, move_pointer};
+use crate::latency::{drain, move_pointer_onto};
 use crate::win::{self, Hwnd};
 use crate::{Res, display, stats};
 use std::os::windows::fs::OpenOptionsExt;
@@ -43,6 +51,7 @@ fn key(name: &str) -> Res<(u16, bool)> {
         "esc" => (0x1B, false),
         "space" => (0x20, false),
         "tab" => (0x09, false),
+        "back" => (0x08, false),
         "comma" => (0xBC, false),
         "period" => (0xBE, false),
         "plus" => (0xBB, false),
@@ -60,6 +69,27 @@ fn key(name: &str) -> Res<(u16, bool)> {
 
 fn chord(s: &str) -> Res<Vec<(u16, bool)>> {
     s.split('+').map(key).collect()
+}
+
+/// One untimed step of `--prep` or `--after`: a chord, or a left click
+/// at a client point written `@X,Y`.
+enum Step {
+    Chord(Vec<(u16, bool)>),
+    Click((i32, i32)),
+}
+
+/// Steps separated by spaces; with `;`, a list per run, used in turn.
+fn steps(flag: &str, s: &str) -> Res<Vec<Vec<Step>>> {
+    s.split(';')
+        .map(|run| {
+            run.split_whitespace()
+                .map(|t| match t.strip_prefix('@') {
+                    Some(p) => parse_pair(flag, p).map(Step::Click),
+                    None => chord(t).map(Step::Chord),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 enum Input {
@@ -80,17 +110,23 @@ fn released(p: &Path) -> bool {
 
 pub fn run(argv: &[String]) -> Res<()> {
     let mut a = Args::new(argv);
-    let class = a.value("--class")?.ok_or("--class is required")?;
+    let class = a.value("--class")?;
+    let hwnd = a.value("--hwnd")?;
     let keys = a.value("--keys")?;
     let click = a.value("--click")?.map(|s| parse_pair("--click", &s)).transpose()?;
     let buttons = a.value("--buttons")?.unwrap_or_else(|| "left".into());
     let probe = a.value("--probe")?.map(|s| parse_pair("--probe", &s)).transpose()?;
     let file = a.value("--file")?;
     let activate = a.value("--activate")?.map(|s| parse_pair("--activate", &s)).transpose()?;
+    let prep = a.value("--prep")?.map(|s| steps("--prep", &s)).transpose()?;
+    let after = a.value("--after")?.map(|s| steps("--after", &s)).transpose()?;
+    let gap_ms: f64 = a.num("--gap-ms", 250.0)?;
     let runs: usize = a.num("--runs", 10)?;
     let settle_ms: f64 = a.num("--settle-ms", 500.0)?;
     let timeout_ms: f64 = a.num("--timeout-ms", 30000.0)?;
     let tol: u8 = a.num("--tol", 8)?;
+    let expect: Option<Vec<u32>> =
+        a.value("--expect")?.map(|s| s.split(';').map(|c| parse_rgb("--expect", c)).collect::<Res<_>>()).transpose()?;
     let memory = a.flag("--memory");
     let verbose = a.flag("--verbose");
     a.finish()?;
@@ -115,7 +151,7 @@ pub fn run(argv: &[String]) -> Res<()> {
         return Err("give --probe X,Y or --file <path> to say when the command has finished".into());
     }
 
-    let w: Hwnd = win::find_by_class(&class).ok_or_else(|| format!("no window of class {class}"))?;
+    let w: Hwnd = win::resolve(hwnd.as_deref(), class.as_deref())?;
     let screen = |(cx, cy): (i32, i32)| win::client_to_screen(w, cx, cy).ok_or("the window has gone");
     let outputs = dup::list_outputs()?;
     let probe_screen = probe.map(screen).transpose()?;
@@ -144,7 +180,13 @@ pub fn run(argv: &[String]) -> Res<()> {
         },
         match (&file, probe) {
             (Some(f), _) => format!("file {} written and released", f.display()),
-            (None, Some(p)) => format!("probe at client {p:?} changes by more than {tol}"),
+            (None, Some(p)) => match &expect {
+                Some(e) => format!(
+                    "probe at client {p:?} shows {} (tolerance {tol})",
+                    e.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(" or ")
+                ),
+                None => format!("probe at client {p:?} changes by more than {tol}"),
+            },
             _ => unreachable!(),
         }
     );
@@ -154,15 +196,40 @@ pub fn run(argv: &[String]) -> Res<()> {
     }
 
     let restore = win::cursor_pos();
-    let target = win::root(w);
+    // A dialog or a menu the command opens is a window of its own; input
+    // may go to any window of the measured process, and to no other.
+    let pid = win::window_pid(w);
+    let ours = |h: Hwnd| h != 0 && win::window_pid(h) == pid;
+    let in_front = || ours(win::foreground());
+    let click = |x: i32, y: i32| -> Res<()> {
+        move_pointer_onto(x, y, ours)?;
+        win::send_mouse(x, y, win::LEFT_DOWN)?;
+        win::send_mouse(x, y, win::LEFT_UP)
+    };
+    let send_steps = |list: &[Vec<Step>], run: usize| -> Res<()> {
+        for step in &list[run % list.len()] {
+            match step {
+                Step::Chord(c) => {
+                    if !in_front() {
+                        return Err("the measured program is not in the foreground; stopped before typing".into());
+                    }
+                    win::send_chord(c)?;
+                }
+                Step::Click(at) => {
+                    let (x, y) = screen(*at)?;
+                    click(x, y)?;
+                }
+            }
+            clock::sleep_ms(gap_ms);
+        }
+        Ok(())
+    };
     let result: Res<Vec<f64>> = (|| {
         if let Some(at) = activate {
             let (x, y) = screen(at)?;
-            move_pointer(w, x, y)?;
-            win::send_mouse(x, y, win::LEFT_DOWN)?;
-            win::send_mouse(x, y, win::LEFT_UP)?;
+            click(x, y)?;
             let deadline = clock::now() + clock::from_ms(2000.0);
-            while win::root(win::foreground()) != target {
+            while !in_front() {
                 if clock::now() > deadline {
                     return Err("the window did not come to the foreground after the activating click".into());
                 }
@@ -172,6 +239,9 @@ pub fn run(argv: &[String]) -> Res<()> {
         }
         let mut times = Vec::new();
         for run in 0..runs {
+            if let Some(p) = &prep {
+                send_steps(p, run)?;
+            }
             let before = match (&mut dupl, probe_screen) {
                 (Some(d), Some((px, py))) => {
                     drain(d)?;
@@ -183,15 +253,15 @@ pub fn run(argv: &[String]) -> Res<()> {
             let t0;
             match &input {
                 Input::Keys(k) => {
-                    if win::root(win::foreground()) != target {
-                        return Err("the measured window is not in the foreground; stopped before typing".into());
+                    if !in_front() {
+                        return Err("the measured program is not in the foreground; stopped before typing".into());
                     }
                     t0 = clock::now();
                     win::send_chord(&k[run % k.len()])?;
                 }
                 Input::Click { at, right } => {
                     let (x, y) = screen(*at)?;
-                    move_pointer(w, x, y)?;
+                    move_pointer_onto(x, y, ours)?;
                     let r = right[run % right.len()];
                     t0 = clock::now();
                     win::send_mouse(x, y, if r { win::RIGHT_DOWN } else { win::LEFT_DOWN })?;
@@ -219,7 +289,11 @@ pub fn run(argv: &[String]) -> Res<()> {
                     }
                     if let Acquired::Frame(fr) = d.acquire(left.ceil().min(100.0) as u32, 0)? {
                         let now = d.pixel(0, px, py)?;
-                        if !dup::color_close(now, before, tol) {
+                        let finished = match &expect {
+                            Some(e) => dup::color_close(now, e[run % e.len()], tol),
+                            None => !dup::color_close(now, before, tol),
+                        };
+                        if finished {
                             if fr.present > t0 {
                                 end = Some(fr.present);
                                 if verbose {
@@ -246,6 +320,10 @@ pub fn run(argv: &[String]) -> Res<()> {
                 None => println!("run {:3}: no change within {timeout_ms} ms", run + 1),
             }
             clock::sleep_ms(settle_ms);
+            if let Some(p) = &after {
+                send_steps(p, run)?;
+                clock::sleep_ms(settle_ms);
+            }
         }
         Ok(times)
     })();
@@ -265,4 +343,35 @@ pub fn run(argv: &[String]) -> Res<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_by_name() {
+        assert_eq!(key("ctrl").unwrap(), (0x11, false));
+        assert_eq!(key("PgDn").unwrap(), (0x22, true));
+        assert_eq!(key("a").unwrap(), (u16::from(b'A'), false));
+        assert_eq!(key("9").unwrap(), (u16::from(b'9'), false));
+        assert_eq!(key("f1").unwrap(), (0x70, false));
+        assert_eq!(key("f12").unwrap(), (0x7B, false));
+        assert!(key("f13").is_err());
+        assert!(key("ctl").is_err());
+        assert_eq!(chord("ctrl+alt+r").unwrap(), vec![(0x11, false), (0x12, false), (u16::from(b'R'), false)]);
+    }
+
+    #[test]
+    fn steps_split_into_runs_then_steps() {
+        let s = steps("--prep", "ctrl+w 5 @103,79;esc").unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].len(), 3);
+        assert!(matches!(&s[0][0], Step::Chord(c) if c == &vec![(0x11, false), (u16::from(b'W'), false)]));
+        assert!(matches!(&s[0][1], Step::Chord(c) if c == &vec![(u16::from(b'5'), false)]));
+        assert!(matches!(s[0][2], Step::Click((103, 79))));
+        assert!(matches!(&s[1][..], [Step::Chord(c)] if c == &vec![(0x1B, false)]));
+        assert!(steps("--prep", "@1").is_err());
+        assert!(steps("--prep", "nokey").is_err());
+    }
 }

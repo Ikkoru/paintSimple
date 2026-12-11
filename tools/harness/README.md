@@ -1,6 +1,6 @@
 # psh: paintSimple measurement harness
 
-`psh` times paintSimple from outside its process: launch to the first window and to the first composed frame (`startup`), and a click to the first composed frame that shows its result (`latency`). It turns the method of [research/performance.md](../../research/performance.md) section 8 and the scripts in [research/probes/](../../research/probes/) into one tool. All times are `QueryPerformanceCounter` readings in the harness's process; the screen is read through Desktop Duplication, whose frames carry the QPC time DWM presented them (`LastPresentTime`). Coordinates are physical pixels: the program is per-monitor-v2 DPI aware.
+`psh` times paintSimple, or any other program, from outside its process: launch to the first window and to the first composed frame (`startup`), a click to the first composed frame that shows its result (`latency`), and a key chord or click to a command's result on screen or on disk (`action`). It turns the method of [research/performance.md](../../research/performance.md) section 8 and the scripts in [research/probes/](../../research/probes/) into one tool. All times are `QueryPerformanceCounter` readings in the harness's process; the screen is read through Desktop Duplication, whose frames carry the QPC time DWM presented them (`LastPresentTime`). Coordinates are physical pixels: the program is per-monitor-v2 DPI aware.
 
 ## Build
 
@@ -15,7 +15,7 @@ It is a cargo project of its own (an empty `[workspace]` table; the root workspa
 
 ## startup
 
-`psh startup --exe <path> [--args "<string>"] [--runs N] [--warmup K] [--image-name <exe>] [--class <class>] [--probe-child <class>] [--probe X,Y --expect RRGGBB [--tol T]] [--startpos X,Y] [--detect hook|poll] [--hold-ms M] [--pause-ms M] [--verbose]`
+`psh startup --exe <path> [--args "<string>"] [--runs N] [--warmup K] [--image-name <exe>] [--class <class>] [--probe-child <class>] [--probe X,Y --expect RRGGBB [--tol T]] [--startpos X,Y] [--detect hook|poll] [--hold-ms M] [--pause-ms M] [--timeout-s S] [--frame-timeout-s S] [--verbose]`
 
 Each run records the existing top-level windows, reads QPC (t0) and calls `CreateProcessW` with `SW_SHOWNOACTIVATE` and `STARTF_FORCEOFFFEEDBACK` (no app-starting cursor), plus `STARTF_USEPOSITION` with `--startpos`, which only a program that places its first window at `CW_USEDEFAULT` honours. The working folder is the executable's folder.
 
@@ -23,21 +23,31 @@ Each run records the existing top-level windows, reads QPC (t0) and calls `Creat
 
 **launch → first frame** (with `--probe`) ends at the `LastPresentTime` of the first duplicated frame, presented after t0, whose pixel at client point X,Y of the window (or of its descendant of class `--probe-child`) has colour `--expect`, within `--tol` per channel (default 0). Every monitor is duplicated from before the launch, one worker thread per output holding up to 8 frames, so frames composed before the window is found are still checked once its position is known. The point is located again every millisecond in case the window moves. A match more than 2 ms before the window was seen is marked SUSPECT: the colour was there already. `--verbose` lists every compared frame with its present time and colour. **window → first frame** is the difference.
 
-After `--hold-ms` (300) from the window, the harness posts `WM_CLOSE`, waits 5 s for the process to exit, then terminates it; it only ever terminates a process created after the launch. A run notes whether the window took focus. Runs are `--pause-ms` (500) apart; `--warmup` runs are printed but left out of the statistics. The summary gives median, nearest-rank p95, min, max and mean, and lists every failed run with its reason; nothing is dropped silently.
+A run fails when no window appears within `--timeout-s` (20) or no matching frame within `--frame-timeout-s` (5) of the window. After `--hold-ms` (300) from the window, the harness posts `WM_CLOSE`, waits 5 s for the process to exit, then terminates it; it only ever terminates a process created after the launch. A run notes whether the window took focus. Runs are `--pause-ms` (500) apart; `--warmup` runs are printed but left out of the statistics. The summary gives median, nearest-rank p95, min, max and mean, and lists every failed run with its reason; nothing is dropped silently.
 
 **Why a WinEvent hook and not a poll.** The default detection is an out-of-context WinEvent hook; `--detect poll` is the alternative, an `EnumWindows` pass every 250 µs. The event is raised by the show itself, so the recorded time can only be later than the show, by the time the harness's thread takes to wake; and waiting costs nothing, while a poll keeps a core busy and calls into win32k without pause, slowing the program it measures. On the rust-win32 probe, two alternated pairs of 20 runs gave medians of 23.0 and 22.1 ms with the hook against 27.4 and 26.4 ms with the poll. A scan every 20 ms catches a window whose event never arrived; such a run is marked late.
 
 ## latency
 
-`psh latency --class <class> [--runs N] [--origin auto|X,Y] [--image W,H] [--zoom Z] [--area W,H] [--settle-ms M] [--timeout-ms M] [--tol T] [--verbose] [--sendinput]`
+`psh latency (--class <class> | --hwnd H) [--runs N] [--origin auto|X,Y] [--image W,H] [--zoom Z] [--area W,H] [--settle-ms M] [--timeout-ms M] [--tol T] [--verbose] [--sendinput]`
 
-It finds the window of class `--class` (top-level or a descendant), lays a grid over its client area, and per run takes the next grid pixel, checks it is white in the latest frame, reads QPC (t0), posts `WM_LBUTTONDOWN` at the pixel's centre, and reads frames until the pixel is black. **click → frame** is that frame's `LastPresentTime` minus t0. Then it posts `WM_LBUTTONUP` and waits `--settle-ms` (50) plus a random part of one refresh period, so clicks fall at random phase to composition.
+It finds the window of class `--class` (top-level or a descendant), or takes the window `--hwnd` names (decimal or `0x` hex), which a browser needs: every Edge or Chrome window has the same class, lays a grid over its client area, and per run takes the next grid pixel, checks it is white in the latest frame, reads QPC (t0), posts `WM_LBUTTONDOWN` at the pixel's centre, and reads frames until the pixel is black. **click → frame** is that frame's `LastPresentTime` minus t0. Then it posts `WM_LBUTTONUP` and waits `--settle-ms` (50) plus a random part of one refresh period, so clicks fall at random phase to composition.
 
 The grid: image pixel (0,0) is at `--origin`. `auto` is where paintSimple puts an image of `--image` pixels (683,384 by default, its own default) at 100%, unscrolled: centred on each axis where the image and a pad of 4s either side fit in the client area, else 4s in, with s = max(1, round(dpi/96)); for a `psh.Target` window it is (4s, 4s); an image pixel is `--zoom` physical pixels square; every second image pixel of `--area` (200,100 by default, 5000 fresh pixels) is used, clipped to the client area. The area must lie on one monitor.
 
 A pixel not black within `--timeout-ms` (1000) is a miss. A pixel already black before its click (left by an earlier session) is skipped and counted; a pixel neither white nor black is skipped too, and more than 20 + runs/2 of those stops the session, since the window is covered. A black pixel in a frame presented before the click is counted as an error. The summary gives the statistics in ms and in refresh periods, misses, errors, hits from merged frames (see limits), skipped pixels, re-created duplications, the monitor's refresh rate, and the composition-clock cycle described under limits. `--verbose` prints each run with its click and present times since the session began.
 
-`--sendinput` moves the real pointer with `SendInput` and clicks, after checking that the point lies on the measured window and that the pointer arrived there, and puts the pointer back at the end. It drives the person's own mouse, so it was never run while this harness was built and is untested.
+`--sendinput` moves the real pointer with `SendInput` and clicks, after checking that the point lies on the measured window and that the pointer arrived there, and puts the pointer back at the end. It drives the person's own mouse: run it only when nobody is using the PC. It is how other programs are measured, since posted messages reach only programs that read them as paintSimple does (Windows 11 Paint's canvas ignores them); real clicks also pass through the input stack, so they take longer than posted ones on the same program.
+
+## action
+
+`psh action (--class <class> | --hwnd H) (--keys "<chord>[;<chord>...]" | --click X,Y [--buttons left,right]) (--probe X,Y [--expect RRGGBB[;RRGGBB...]] | --file <path>) [--prep "<steps>[;<steps>...]"] [--after "<steps>[;...]"] [--gap-ms M] [--activate X,Y] [--runs N] [--settle-ms M] [--timeout-ms M] [--tol T] [--memory] [--verbose]`
+
+It times one command the way `latency` times a pencil click. Per run it reads the probe's colour from the latest duplicated frame, reads QPC, sends the chord or the click with `SendInput`, and ends at the `LastPresentTime` of the first frame whose probe differs from that colour by more than `--tol` (8), or with `--expect`, matches that colour. With `--file` the run ends instead when the file's last-write time has changed and it opens with no sharing, so its writer has let go. Lists separated by `;` are taken one per run, in turn: `ctrl+z;ctrl+y` undoes and redoes, `left,right` fills with the two colours.
+
+A command behind a dialog is timed from the key or click that confirms it. `--prep` sends untimed steps before each run (chords, and `@X,Y` left clicks), `--gap-ms` (250) apart, to open and fill the dialog; `--after` sends steps after each run, such as `ctrl+z` to put the picture back. Keys go only while a window of the measured process is in front, and clicks only onto one, since a dialog or a menu is a window of its own. `--activate X,Y` clicks once before the first run to bring the program forward. `--memory` prints the process's private bytes and their peak at the end. Coordinates are client points of the window.
+
+The probe must lie outside any dialog: closing a dialog changes the pixels under it before the command has done anything. A program that dims or animates the picture around a dialog needs `--expect`. [tools/bench](../bench/README.md) has the whole comparison with Windows 11 Paint and jspaint.
 
 ## target, monitors, selfcheck
 

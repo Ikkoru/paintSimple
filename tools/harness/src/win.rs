@@ -236,6 +236,24 @@ pub fn root(w: Hwnd) -> Hwnd {
     unsafe { GetAncestor(hw(w), GA_ROOT) }.0 as Hwnd
 }
 
+/// The window `--hwnd` names (decimal or 0x hex), or else the first of
+/// class `class`. Browsers share one class across every window the
+/// person has open, so input meant for a test window names it exactly.
+pub fn resolve(hwnd: Option<&str>, class: Option<&str>) -> Res<Hwnd> {
+    match (hwnd, class) {
+        (Some(h), _) => {
+            let v = match h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")) {
+                Some(hex) => isize::from_str_radix(hex, 16),
+                None => h.parse(),
+            }
+            .map_err(|_| format!("--hwnd: cannot read '{h}'"))?;
+            if is_window(v) { Ok(v) } else { Err(format!("--hwnd {h} is not a window")) }
+        }
+        (None, Some(c)) => find_by_class(c).ok_or_else(|| format!("no window of class {c}")),
+        (None, None) => Err("give --class or --hwnd".into()),
+    }
+}
+
 /// The first window of class `class`, top-level or child, preferring one
 /// that is shown.
 pub fn find_by_class(class: &str) -> Option<Hwnd> {

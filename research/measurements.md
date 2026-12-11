@@ -73,3 +73,35 @@ No misses in any session.
 **How the flip frames reached the screen.** On DISPLAY2 every flip session's timing log shows the swap chain in independent flip from its first frame until the harness began duplicating, about 1.7 s after launch, then composed for the rest of the session: Desktop Duplication forces composition. The DISPLAY1 sessions' logs show independent flip and no switch afterwards, yet a 60-click check on DISPLAY1 right after them switched to composed at 1.7 s, as DISPLAY2 does; so whether the DISPLAY1 flip sessions ran composed is not settled. Without duplication the child-window swap chain runs as independent flip (or on an overlay plane, which DXGI also reported in some runs), whose latency this method cannot see; it skips DWM's composition pass, so it is expected to be lower, not measured.
 
 **What it shows.** The flip-model swap chain with `Present(0)` shows a click sooner than GDI on both monitors: by 8.1 ms (DISPLAY2) and 7.5 ms (DISPLAY1) at the median, by 11.9 and 11.3 ms at p95. `Present(0)` against `Present(1)` takes 1.3 and 2.7 ms off the median, 3.8 and 4.1 ms off p95; allowing tearing on top changes less than 0.6 ms. paintSimple's GDI figures sit within 1.7 ms of the bare GDI reference window (above it on DISPLAY2, below on DISPLAY1), so the gap between the presenters comes from how DWM presents GDI drawing, not from paintSimple's own drawing. With `Present(0)` the program used no CPU time while idle (3 s, measured).
+
+## Against Windows 11 Paint and jspaint
+
+paintSimple build `5dc9a86`, Windows 11 Paint 11.2609.441.0, jspaint `53be67ab` served from localhost in an Edge 158.0.4370.61 app window with a fresh profile. Each program's window was 720x700 at (20,100) on DISPLAY2, topmost; the 200% row used 1400x1200 at (2100,200) on DISPLAY1. Every input was real (`SendInput`), every time is from the QPC read just before the input to the first composed frame showing the result (save: to the file written and released). Animations were on: Windows 11 Paint and Edge show DWM's open animation, which paintSimple turns off for its own window. [tools/bench](../tools/bench/README.md) has every command, probe and picture.
+
+Median, with p95 in brackets, ms:
+
+| Row | Runs | paintSimple | Windows 11 Paint | jspaint in Edge |
+|---|---|---|---|---|
+| Launch → window | 30 (jspaint 10) | 31.4 (52.6) | 370.4 (396.0) | 233.2 (252.8) |
+| Launch → first frame | 30 (jspaint 10) | 60.4 (82.9) | 543.8 (571.4) | 515.0 (536.8) |
+| Launch with a 10000x10000 PNG → picture shown | 10 (jspaint 5) | 201.0 (222.0) | 752.8 (1034.2) | 3078.2 (3133.1) |
+| Click → pencil dot, DISPLAY2 | 900 | 12.3 (24.5) | 40.9 (48.3) | 30.3 (44.9) |
+| Click → pencil dot, DISPLAY1 (200%) | 900 | 12.9 (25.1) | 41.1 (47.4) | |
+| Fill 10000x10000 | 10 | 291.0 (379.7) | 1815.6 (1964.5) | 3281.8 (5032.6) |
+| Invert Colors, 10000x10000 | 10 | 239.8 (264.7) | 1064.3 (1332.2) | 2100.5 (2383.2) |
+| Undo or redo of that fill | 10 | 206.8 (249.6) | 398.1 (582.6) | 398.5 (549.3) |
+| Rotate 90°, 10000x10000 | 10 | 370.0 (388.0) | 1665.3 (1681.6) | 2009.7 (2384.7) |
+| Stretch 4000x4000 to 50% | 10 | 46.6 (59.7) | 361.8 (388.1) | 111.1 (114.6) |
+| Stretch 4000x4000 to 200% | 10 | 357.2 (371.6) | 737.6 (750.1) | 832.9 (935.2) |
+| Zoom step, 4000x4000 | 20 | 14.8 (16.1) | 120.9 (132.5) | 14.9 (31.3) |
+| Save 10000x10000 as PNG | 5 | 235.2 (240.8) | 1928.1 (2037.3) | |
+| Private bytes after 20 fills (peak), MB | | 1149 (1725) | 4765 (6298) | |
+
+What differs between the programs, beyond speed:
+
+- **Stretch**: Windows 11 Paint resamples smoothly; paintSimple and jspaint pick the nearest pixel, as Paint 98 did. The 200% row also creates a 64-megapixel picture.
+- **Zoom step**: paintSimple and jspaint go from 100% to 400% and back (Ctrl+PgDn, Ctrl+PgUp); Windows 11 Paint goes one step of its own zoom.
+- **jspaint's start-up** includes Edge's own; the picture row is its `#load:` URL. Saving goes through the browser's download and its memory is in Edge's renderer process, so those rows are empty.
+- **Windows 11 Paint on the 200% monitor** shows a picture at 100% with two physical pixels per pixel; paintSimple shows one, by decision.
+
+**What it shows.** paintSimple is below Windows 11 Paint on every row, which is milestone 7's condition, and below jspaint on every row but the zoom step, where the medians tie and jspaint's p95 is higher. The rows where paintSimple's own time is largest are the full-picture operations on 100 megapixels (fill, invert, rotate, undo) and the stretch to 200%.

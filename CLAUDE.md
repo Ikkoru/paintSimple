@@ -12,7 +12,8 @@ A native, Windows-only replacement for Microsoft Paint: Windows 98-style, self-d
 - `crates/core` (`paint-core`): document, view geometry, coverage masks, rasterisers, fills, brushes, undo history, software rendering. `#![forbid(unsafe_code)]`; everything in it runs under `cargo test`.
 - `crates/gdi-oracle`: test-only; draws through GDI into a DIB section and compares paint-core's rasterisers with it, pixel for pixel and path vertex for vertex. The million-case runs: `cargo test --release -p gdi-oracle --tests -- --ignored --nocapture`. [research/gdi-raster.md](research/gdi-raster.md) records the GDI rules and Paint's pen choices.
 - `crates/app` (`paintsimple`, builds `paintSimple.exe`): the Win32 shell. Every `unsafe` block carries a `// SAFETY:` comment; clippy enforces it.
-- `tools/harness` (`psh`): start-up and click-to-photon measurement. A cargo project of its own, built from its folder; its README has the commands.
+- `tools/harness` (`psh`): start-up, click-to-photon and command timing, for paintSimple or any program. A cargo project of its own, built from its folder; its README has the commands.
+- `tools/bench`: the comparison with Windows 11 Paint and jspaint that [research/measurements.md](research/measurements.md) records: its pictures, opening each program in place, the set-up clicks and keys. Its README is the recipe. All of it is real input (`SendInput`), so it runs only when nobody is using the PC.
 - `research/probes/`: the planning phase's start-up probes, kept as the evidence behind [languages.md](research/languages.md).
 
 ## Build and check

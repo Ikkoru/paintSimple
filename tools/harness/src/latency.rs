@@ -35,7 +35,13 @@ fn make_lparam(x: i32, y: i32) -> isize {
 /// Moves the real pointer to (x, y) and waits until Windows reports it
 /// there, so the click that follows cannot land elsewhere.
 pub fn move_pointer(w: Hwnd, x: i32, y: i32) -> Res<()> {
-    let on_target = || win::root(win::window_from_point(x, y)) == win::root(w);
+    move_pointer_onto(x, y, |h| win::root(h) == win::root(w))
+}
+
+/// Moves the real pointer to (x, y) if the window there passes `accept`,
+/// waits until it has arrived, and checks the window there again.
+pub fn move_pointer_onto(x: i32, y: i32, accept: impl Fn(Hwnd) -> bool) -> Res<()> {
+    let on_target = || accept(win::window_from_point(x, y));
     if !on_target() {
         return Err(format!("({x},{y}) is not on the measured window (covered?); stopped before clicking"));
     }
@@ -58,7 +64,8 @@ pub fn move_pointer(w: Hwnd, x: i32, y: i32) -> Res<()> {
 
 pub fn run(argv: &[String]) -> Res<()> {
     let mut a = Args::new(argv);
-    let class = a.value("--class")?.ok_or("--class is required")?;
+    let class = a.value("--class")?;
+    let hwnd = a.value("--hwnd")?;
     let runs: usize = a.num("--runs", 200)?;
     let origin = a.value("--origin")?;
     let image = a.value("--image")?.map(|s| parse_pair("--image", &s)).transpose()?.unwrap_or((683, 384));
@@ -74,9 +81,9 @@ pub fn run(argv: &[String]) -> Res<()> {
         return Err("--zoom must be at least 1".into());
     }
 
-    let w = win::find_by_class(&class).ok_or_else(|| format!("no window of class {class}"))?;
+    let w = win::resolve(hwnd.as_deref(), class.as_deref())?;
     if !win::is_visible(w) {
-        return Err(format!("the window of class {class} ({w:#x}) is not visible"));
+        return Err(format!("the window {w:#x} ({}) is not visible", win::class_name(w)));
     }
     let dpi = win::dpi_for_window(w);
     let s = ((dpi as f64 / 96.0).round() as i32).max(1);

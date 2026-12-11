@@ -42,6 +42,15 @@ Build `0029730`; window at (100,100), 1000x700 on DISPLAY2, topmost, not activat
 
 The program's own `--timing-log` marks agree: process creation to the first GDI paint about 35 ms, to `D3D11CreateDevice` returning 164-212 ms. Two variants changed nothing measurable, in runs alternated with the committed build: delay-loading `d3d11`, `d2d1`, `dwmapi` and `oleaut32` (the render thread loads them at once anyway, while the UI thread creates its windows), and starting the device only after the first GDI paint (the GDI paint came about 3 ms sooner, the composed frame landed on the same refresh, and the swap chain took over about 35 ms later).
 
+Milestone 4 (tools, selections, text, the canvas shader, the self-drawn tool box) against milestone 3 (`88e5802`), on build `b45c7c1`: same window, the probe at view point (2,2), workspace grey above-left of the centred image. Three rounds of 15 runs after 2 warm-up runs per build, the builds alternated in one session; launch → first frame medians, ms:
+
+| Presenter | `88e5802` | `b45c7c1` |
+|---|---|---|
+| `gdi` | 60.4, 61.1, 57.2 | 60.6, 58.8, 59.4 |
+| `flip` | 219.6, 214.5, 216.1 | 219.7, 215.7, 220.9 |
+
+No change between the builds. Both are slower than the `0029730` table above, taken on another day: the machine's state, not the program, moved.
+
 ## paintSimple click-to-photon
 
 Zoom 1, posted clicks (`psh latency`, which skips the input stack: real clicks take longer by the same amount for every presenter). Windows topmost and not activated: 1000x700 at (100,100) on DISPLAY2, 1600x1200 at (2100,200) on DISPLAY1. 900 runs per session, one composition-clock cycle; `tools/harness/latency-matrix.ps1` runs the whole set. DISPLAY2 measured on build `0029730`, DISPLAY1 on `de22ce1` (same presenters; only the default sync interval differs, and every session names its own). ms:

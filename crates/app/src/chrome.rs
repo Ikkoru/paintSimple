@@ -14,6 +14,7 @@
 use paint_core::ToolId;
 use paint_core::brush::{AIRBRUSH_SIZES, BRUSH_OPTIONS, Brush, ERASER_SIZES};
 use paint_core::editor::{FillStyle, MAGNIFIER_ZOOMS, Options, STROKE_WIDTHS};
+use paint_core::paint::Swatch;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
@@ -23,6 +24,7 @@ use windows::Win32::Graphics::Gdi::{
 
 use crate::art::{self, Sprite};
 use crate::shared::{Theme, colorref};
+use crate::ui::Parts;
 
 /// Tool buttons; the Zoom To Window button follows them.
 pub const TOOLS: usize = 16;
@@ -46,19 +48,19 @@ const SWATCH: i32 = 16;
 /// The colour box's swatches, two rows of 14.
 pub const SWATCHES: usize = paint_core::editor::DEFAULT_PALETTE.len();
 
-fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+pub(crate) fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right, bottom }
 }
 
-fn inset(r: RECT, d: i32) -> RECT {
+pub(crate) fn inset(r: RECT, d: i32) -> RECT {
     rc(r.left + d, r.top + d, r.right - d, r.bottom - d)
 }
 
-fn contains(r: &RECT, x: i32, y: i32) -> bool {
+pub(crate) fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-fn intersects(a: &RECT, b: &RECT) -> bool {
+pub(crate) fn intersects(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
@@ -185,9 +187,13 @@ impl Chooser {
     }
 }
 
+/// Where each part of the chrome goes. A part View hides gets an empty
+/// rectangle and its room goes to the canvas.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Layout {
     pub scale: i32,
+    /// The menu bar across the top, with the line under it.
+    pub menu_bar: RECT,
     pub toolbox: RECT,
     pub colorbox: RECT,
     pub status: RECT,
@@ -211,19 +217,23 @@ pub enum Hit {
 }
 
 impl Layout {
-    pub fn new(w: i32, h: i32, s: i32) -> Self {
-        let status_top = (h - STATUS_H * s).max(0);
-        let colorbox_top = (status_top - COLORBOX_H * s).max(0);
-        let toolbox_w = (TOOLBOX_W * s).min(w);
-        let frame = rc(toolbox_w, 0, w.max(toolbox_w), colorbox_top);
+    /// The chrome of a `w` x `h` client area at UI scale `s`, under a menu
+    /// bar `menu_h` high, with the parts `parts` shows.
+    pub fn new(w: i32, h: i32, s: i32, menu_h: i32, parts: &Parts) -> Self {
+        let top = menu_h.clamp(0, h.max(0));
+        let status_top = if parts.status_bar { (h - STATUS_H * s).max(top) } else { h.max(top) };
+        let colorbox_top = if parts.color_box { (status_top - COLORBOX_H * s).max(top) } else { status_top };
+        let toolbox_w = if parts.tool_box { (TOOLBOX_W * s).min(w) } else { 0 };
+        let frame = rc(toolbox_w, top, w.max(toolbox_w), colorbox_top);
         let mut area = inset(frame, 2 * s);
         area.right = area.right.max(area.left);
         area.bottom = area.bottom.max(area.top);
         Self {
             scale: s,
-            toolbox: rc(0, 0, toolbox_w, colorbox_top),
+            menu_bar: rc(0, 0, w, top),
+            toolbox: rc(0, top, toolbox_w, colorbox_top),
             colorbox: rc(0, colorbox_top, w, status_top),
-            status: rc(0, status_top, w, h),
+            status: rc(0, status_top, w, h.max(status_top)),
             frame,
             area,
         }
@@ -321,10 +331,10 @@ pub struct State {
     pub position: String,
     pub size: String,
     pub zoom: String,
-    pub primary: u32,
-    pub secondary: u32,
+    pub primary: Swatch,
+    pub secondary: Swatch,
     /// The colour box's swatches.
-    pub palette: Vec<u32>,
+    pub palette: Vec<Swatch>,
 }
 
 /// The Zoom To Window button's glyph, drawn here in the tool icons' style
@@ -371,15 +381,63 @@ impl Canvas<'_> {
     }
 }
 
-struct Painter<'a, 'b> {
+/// Draws Windows 98 chrome into a [`Canvas`] at UI scale `s`, in the
+/// colours of theme `t`.
+pub(crate) struct Painter<'a, 'b> {
     c: &'a mut Canvas<'b>,
     s: i32,
     t: &'a Theme,
 }
 
-impl Painter<'_, '_> {
-    fn fill(&mut self, r: RECT, c: u32) {
+impl<'a, 'b> Painter<'a, 'b> {
+    pub(crate) fn new(c: &'a mut Canvas<'b>, s: i32, t: &'a Theme) -> Self {
+        Self { c, s, t }
+    }
+
+    pub(crate) fn scale(&self) -> i32 {
+        self.s
+    }
+
+    pub(crate) fn theme(&self) -> &'a Theme {
+        self.t
+    }
+
+    pub(crate) fn fill(&mut self, r: RECT, c: u32) {
         self.c.fill(r, c);
+    }
+
+    /// Fills `r` with a dither of `a` and `b` in `s` x `s` cells, `a` in
+    /// the cell at `(ox, oy)`: jspaint's `--checker` when `a` and `b` are
+    /// ButtonHilight and ButtonFace.
+    pub(crate) fn checker(&mut self, r: RECT, ox: i32, oy: i32, a: u32, b: u32) {
+        let s = self.s;
+        let cell = |v: i32, o: i32| (v - o).div_euclid(s);
+        let mut y = r.top;
+        while y < r.bottom {
+            let y1 = (oy + (cell(y, oy) + 1) * s).min(r.bottom);
+            let mut x = r.left;
+            while x < r.right {
+                let x1 = (ox + (cell(x, ox) + 1) * s).min(r.right);
+                let even = (cell(x, ox) + cell(y, oy)) & 1 == 0;
+                self.fill(rc(x, y, x1, y1), if even { a } else { b });
+                x = x1;
+            }
+            y = y1;
+        }
+    }
+
+    /// Pixel art: each `#` in `rows` is an `s` x `s` block of `c`, the
+    /// first row's first character at `(x, y)`.
+    pub(crate) fn mask(&mut self, rows: &[&str], x: i32, y: i32, c: u32) {
+        let s = self.s;
+        for (j, row) in rows.iter().enumerate() {
+            for (i, ch) in row.bytes().enumerate() {
+                if ch == b'#' {
+                    let (px, py) = (x + i as i32 * s, y + j as i32 * s);
+                    self.fill(rc(px, py, px + s, py + s), c);
+                }
+            }
+        }
     }
 
     /// A rectangle `(x, y, w, h)` in pixels at 100% from `(ox, oy)`.
@@ -391,7 +449,7 @@ impl Painter<'_, '_> {
     /// One ring of a bevel, `s` pixels thick, as Windows draws one: the
     /// top-left colour on the top and left edges, which stop one step
     /// short of the far corners, and the bottom-right colour on the rest.
-    fn ring(&mut self, r: RECT, tl: u32, br: u32) {
+    pub(crate) fn ring(&mut self, r: RECT, tl: u32, br: u32) {
         let s = self.s;
         self.fill(rc(r.left, r.top, r.right - s, r.top + s), tl);
         self.fill(rc(r.left, r.top, r.left + s, r.bottom - s), tl);
@@ -432,14 +490,7 @@ impl Painter<'_, '_> {
             self.ring(inset(r, s), t.shadow, t.face);
             // jspaint's `--checker` behind the button's padding box: its
             // corner pixel is the highlight.
-            let inside = inset(r, 2 * s);
-            let (ox, oy) = (r.left + s, r.top + s);
-            for y in (inside.top..inside.bottom).step_by(s as usize) {
-                for x in (inside.left..inside.right).step_by(s as usize) {
-                    let even = ((x - ox) / s + (y - oy) / s) % 2 == 0;
-                    self.fill(rc(x, y, x + s, y + s), if even { t.hilight } else { t.face });
-                }
-            }
+            self.checker(inset(r, 2 * s), r.left + s, r.top + s, t.hilight, t.face);
             (r.left + 5 * s, r.top + 5 * s)
         } else {
             self.fill(r, t.face);
@@ -481,11 +532,17 @@ impl Painter<'_, '_> {
     }
 
     fn toolbox(&mut self, l: &Layout, st: &State) {
-        let t = self.t;
-        self.fill(l.toolbox, t.face);
+        let (s, t) = (self.s, self.t);
+        let b = l.toolbox;
+        self.fill(b, t.face);
+        // Paint 98's etched line under the menu bar; the canvas frame's
+        // top edge continues it.
+        self.fill(rc(b.left, b.top, b.right, b.top + s), t.shadow);
+        self.fill(rc(b.left, b.top + s, b.right, b.top + 2 * s), t.hilight);
+        let icons = art::tools(t.icons);
         for i in 0..TOOLS {
             let (x, y) = self.tool_button(l.tool(i), i == st.tool);
-            self.sprite(&art::TOOLS, (16 * i as i32, 0, 16, 16), x, y, |c| c);
+            self.sprite(icons, (16 * i as i32, 0, 16, 16), x, y, |c| c);
         }
         let (x, y) = self.tool_button(l.tool(TOOLS), false);
         self.glyph(&FIT_GLYPH, x, y);
@@ -520,7 +577,7 @@ impl Painter<'_, '_> {
             match ch {
                 Chooser::Transparency => {
                     let sy = if i == 0 { 0 } else { 22 };
-                    self.sprite(&art::TRANSPARENCY, (0, sy, 35, 23), x + 2 * s, y + 2 * s, |c| c);
+                    self.sprite(art::transparency(t.icons), (0, sy, 35, 23), x + 2 * s, y + 2 * s, |c| c);
                 }
                 Chooser::Eraser => {
                     // jspaint's `render_brush` of a square in a 39 x 16
@@ -568,16 +625,37 @@ impl Painter<'_, '_> {
         self.fill(l.colorbox, t.face);
         let cc = l.current_colors();
         self.sunken(cc);
+        // jspaint's `--checker` behind the two colours; Paint 98's corner
+        // pixel is the face.
+        let inside = inset(cc, 2 * s);
+        self.checker(inside, inside.left + s, inside.top, t.hilight, t.face);
         let sec = rc(cc.left + 13 * s, cc.top + 13 * s, cc.left + 28 * s, cc.top + 28 * s);
         self.raised(sec);
-        self.fill(inset(sec, 2 * s), st.secondary);
+        self.swatch(inset(sec, 2 * s), &st.secondary);
         let pri = rc(cc.left + 5 * s, cc.top + 5 * s, cc.left + 20 * s, cc.top + 20 * s);
         self.raised(pri);
-        self.fill(inset(pri, 2 * s), st.primary);
-        for (i, &c) in st.palette.iter().take(SWATCHES).enumerate() {
+        self.swatch(inset(pri, 2 * s), &st.primary);
+        for (i, c) in st.palette.iter().take(SWATCHES).enumerate() {
             let r = l.swatch(i);
             self.sunken(r);
-            self.fill(inset(r, 2 * s), c);
+            self.swatch(inset(r, 2 * s), c);
+        }
+    }
+
+    /// Fills `r` with a colour, or with a pattern from `r`'s top-left
+    /// corner, a pattern pixel `s` x `s` screen pixels, as jspaint fills
+    /// a swatch's canvas with the pattern.
+    fn swatch(&mut self, r: RECT, sw: &Swatch) {
+        let s = self.s;
+        let Swatch::Pattern(_) = sw else {
+            self.fill(r, sw.color());
+            return;
+        };
+        for (j, y) in (r.top..r.bottom).step_by(s as usize).enumerate() {
+            for (i, x) in (r.left..r.right).step_by(s as usize).enumerate() {
+                let c = sw.at(i as i32, j as i32);
+                self.fill(rc(x, y, (x + s).min(r.right), (y + s).min(r.bottom)), c);
+            }
         }
     }
 }
@@ -599,7 +677,7 @@ pub fn paint(buf: &mut Backbuffer, l: &Layout, t: &Theme, font: HFONT, font_h: i
     let s = l.scale;
     let panels = l.status_panels();
     if let Some(mut canvas) = buf.canvas() {
-        let mut p = Painter { c: &mut canvas, s, t };
+        let mut p = Painter::new(&mut canvas, s, t);
         if intersects(&l.toolbox, &dirty) {
             p.toolbox(l, st);
         }
@@ -790,7 +868,7 @@ mod tests {
     #[test]
     fn options_hit_and_choose() {
         for s in [1, 2, 3] {
-            let l = Layout::new(800 * s, 600 * s, s);
+            let l = Layout::new(800 * s, 600 * s, s, 20 * s, &Parts::default());
             for ch in [
                 Chooser::Transparency,
                 Chooser::Eraser,
@@ -821,6 +899,67 @@ mod tests {
             assert_eq!(l.hit(c.right - 1, c.bottom - 1, Chooser::Brush), Hit::Colors);
             assert_eq!(l.hit(l.swatch(0).left, l.swatch(0).top, Chooser::Brush), Hit::Swatch(0));
         }
+    }
+
+    /// A pattern swatch shows its pattern from the swatch's corner, each
+    /// pattern pixel a UI-scale square; a colour fills it.
+    #[test]
+    fn pattern_swatches_show_their_pattern() {
+        use paint_core::paint::Pattern;
+        let p = Pattern::dither(0.5, 0xFF00_0000, 0xFFFF_FFFF);
+        for s in [1, 2, 3] {
+            let (w, h) = (40 * s, 30 * s);
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut canvas = Canvas { px: &mut px, w, h };
+            let r = rc(5, 7, 5 + 13 * s, 7 + 13 * s);
+            Painter::new(&mut canvas, s, &crate::shared::CLASSIC_LIGHT).swatch(r, &Swatch::Pattern(p));
+            for y in r.top..r.bottom {
+                for x in r.left..r.right {
+                    let want = p.at((x - r.left) / s, (y - r.top) / s);
+                    assert_eq!(px[(y * w + x) as usize], want, "s {s} at {x},{y}");
+                }
+            }
+            assert_eq!(px[(6 * w + 5) as usize], 0, "nothing outside");
+            let mut canvas = Canvas { px: &mut px, w, h };
+            Painter::new(&mut canvas, s, &crate::shared::CLASSIC_LIGHT).swatch(r, &Swatch::Color(0xFF12_3456));
+            assert_eq!(px[(r.top * w + r.left) as usize], 0xFF12_3456);
+        }
+    }
+
+    /// A hidden part gives its room to the canvas; the menu bar stays.
+    #[test]
+    fn hidden_parts_give_their_room_to_the_canvas() {
+        let s = 2;
+        let (w, h, menu) = (800 * s, 600 * s, 20 * s);
+        let all = Layout::new(w, h, s, menu, &Parts::default());
+        assert_eq!(all.menu_bar, rc(0, 0, w, menu));
+        assert_eq!((all.frame.left, all.frame.top), (TOOLBOX_W * s, menu));
+        assert_eq!(all.frame.bottom, h - (STATUS_H + COLORBOX_H) * s);
+        let hide = |f: fn(&mut Parts)| {
+            let mut p = Parts::default();
+            f(&mut p);
+            Layout::new(w, h, s, menu, &p)
+        };
+        let l = hide(|p| p.tool_box = false);
+        assert_eq!((l.frame.left, l.toolbox.right - l.toolbox.left), (0, 0));
+        assert_eq!(l.hit(l.tool(0).left, l.tool(0).top, Chooser::Brush), Hit::Nothing);
+        let l = hide(|p| p.color_box = false);
+        assert_eq!(l.frame.bottom, h - STATUS_H * s);
+        assert_eq!(l.colorbox.bottom - l.colorbox.top, 0);
+        assert_eq!(l.hit(l.swatch(0).left, l.swatch(0).top, Chooser::Brush), Hit::Nothing);
+        let l = hide(|p| p.status_bar = false);
+        assert_eq!((l.status.top, l.status.bottom), (h, h));
+        assert_eq!(l.frame.bottom, h - COLORBOX_H * s);
+        let l = hide(|p| {
+            p.tool_box = false;
+            p.color_box = false;
+            p.status_bar = false;
+        });
+        assert_eq!(l.frame, rc(0, menu, w, h));
+        assert_eq!(l.area, rc(2 * s, menu + 2 * s, w - 2 * s, h - 2 * s));
+        // A window too small for the chrome lays out without overlaps.
+        let l = Layout::new(30, 50, 1, 20, &Parts::default());
+        assert!(l.toolbox.top >= l.menu_bar.bottom && l.status.bottom == 50 && l.area.bottom >= l.area.top);
     }
 
     /// Options set another way (`+` and `-`) highlight nothing.

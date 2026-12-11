@@ -532,7 +532,6 @@ pub fn open_recent(index: usize) {
 }
 
 /// The recent files for the File menu, newest first, as full paths.
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub fn recent_files() -> Vec<String> {
     with(|s| s.settings.recent.iter().map(|p| p.to_string_lossy().into_owned()).collect()).unwrap_or_default()
 }

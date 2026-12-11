@@ -1,43 +1,26 @@
-//! SVG (and gzipped SVGZ) rasterised by Direct2D's SVG renderer, which
-//! Windows has had since 10 version 1703. It draws shapes, paths,
-//! gradients, clip paths, opacity and embedded images. Text is left out,
-//! an element's filter or mask is ignored, so the element is drawn
-//! without it, and a pattern fill comes out black (research/codecs.md,
-//! section 3, has the test picture).
+//! SVG (and gzipped SVGZ), parsed by usvg and drawn by resvg: shapes,
+//! paths, text, gradients, patterns, clip paths, masks, filters and
+//! images embedded as data. An image the markup names by path is left
+//! out: following it would read any path a downloaded file names, a
+//! network share's included, which Windows signs in to.
 //!
-//! The picture's size is the root element's width and height in CSS
-//! pixels (96 per inch), or its viewBox's size where those are missing or
-//! relative, or 300 x 150 (a browser's size for a picture with neither),
-//! scaled down to fit both the pixel cap and `MAX_SIDE` on each side.
+//! The picture's size, usvg's: the root element's width and height in CSS
+//! pixels (96 per inch); with a viewBox, its size where they are missing
+//! or relative; with neither, the size reaching from the origin to the
+//! content's right and bottom edges. It is scaled down to fit the pixel
+//! cap.
 //!
-//! d2d1.dll is loaded the first time an SVG opens rather than imported,
-//! so it costs nothing at start-up; it stays loaded after.
+//! Text is drawn in the system's fonts, which are listed the first time a
+//! picture's text needs one, on the worker reading it, and kept for the
+//! rest of the process.
 
-use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use paint_core::editor::Pixels;
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, D2D1_SVG_LENGTH,
-    D2D1_SVG_LENGTH_UNITS_NUMBER, D2D1_SVG_VIEWBOX, ID2D1DeviceContext5, ID2D1Factory1,
-};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad};
-use windows::Win32::System::Com::IStream;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::core::{GUID, HRESULT, Interface, s, w};
+use resvg::{tiny_skia, usvg};
 
 use super::Error;
 use super::util;
-use super::wic::{self, Wic};
-
-/// The widest or tallest picture rasterised: Direct2D's software target
-/// refuses larger bitmaps.
-const MAX_SIDE: f64 = 16384.0;
 
 /// Whether `b` is SVG text: markup whose first element is `<svg`, after
 /// any XML declaration, comments and doctype.
@@ -85,81 +68,15 @@ fn root_tag(b: &[u8]) -> Option<&str> {
     Some(&r[..r.find('>').unwrap_or(r.len())])
 }
 
-/// An attribute's value in a start tag's text.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let mut rest = tag;
-    while let Some(at) = rest.find(name) {
-        let before = rest[..at].chars().next_back();
-        let after = rest[at + name.len()..].trim_start();
-        rest = &rest[at + name.len()..];
-        if !before.is_some_and(|c| c.is_ascii_whitespace()) {
-            continue;
-        }
-        let Some(v) = after.strip_prefix('=') else { continue };
-        let v = v.trim_start();
-        let quote = v.chars().next()?;
-        if quote != '"' && quote != '\'' {
-            return None;
-        }
-        let v = &v[1..];
-        return Some(&v[..v.find(quote)?]);
-    }
-    None
-}
-
-/// A length in CSS pixels; `None` for a percentage or nonsense.
-fn length(v: &str) -> Option<f64> {
-    let v = v.trim();
-    let split = v.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(v.len());
-    let n: f64 = v[..split].trim().parse().ok()?;
-    let per = match v[split..].trim() {
-        "" | "px" => 1.0,
-        "in" => 96.0,
-        "cm" => 96.0 / 2.54,
-        "mm" => 96.0 / 25.4,
-        "pt" => 96.0 / 72.0,
-        "pc" => 16.0,
-        "em" => 16.0,
-        "ex" => 8.0,
-        _ => return None,
-    };
-    (n.is_finite() && n > 0.0).then_some(n * per)
-}
-
-fn view_box(v: &str) -> Option<[f64; 4]> {
-    let n: Vec<f64> = v
-        .split(|c: char| c.is_ascii_whitespace() || c == ',')
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse().ok())
-        .collect();
-    match n[..] {
-        [x, y, w, h] if w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite() => Some([x, y, w, h]),
-        _ => None,
-    }
-}
-
-/// The picture's size in pixels as the module documentation describes,
-/// and the viewBox if the root has one.
-fn intrinsic_size(tag: &str) -> ((f64, f64), Option<[f64; 4]>) {
-    let vb = attribute(tag, "viewBox").and_then(view_box);
-    let (w, h) = (attribute(tag, "width").and_then(length), attribute(tag, "height").and_then(length));
-    let size = match (w, h, vb) {
-        (Some(w), Some(h), _) => (w, h),
-        (Some(w), None, Some(b)) => (w, w * b[3] / b[2]),
-        (None, Some(h), Some(b)) => (h * b[2] / b[3], h),
-        (None, None, Some(b)) => (b[2], b[3]),
-        (Some(w), None, None) => (w, 150.0),
-        (None, Some(h), None) => (300.0, h),
-        (None, None, None) => (300.0, 150.0),
-    };
-    (size, vb)
-}
-
-/// The size rasterised: `size` rounded, shrunk to fit the caps.
-fn fit((w, h): (f64, f64)) -> (u32, u32) {
-    let cap = (util::MAX_PIXELS as f64 / (w * h)).sqrt().min(MAX_SIDE / w).min(MAX_SIDE / h).min(1.0);
-    let side = |v: f64| ((v * cap).round() as u32).max(1);
-    (side(w), side(h))
+/// The size rasterised: `size` rounded, or rounded down where rounding
+/// would pass `max_pixels`, after shrinking to fit it; `None` where even
+/// that does not fit, as for a picture one pixel wide and longer than the
+/// cap.
+fn fit((w, h): (f64, f64), max_pixels: u64) -> Option<(u32, u32)> {
+    let cap = (max_pixels as f64 / (w * h)).sqrt().min(1.0);
+    let sides = |f: fn(f64) -> f64| ((f(w * cap) as u32).max(1), (f(h * cap) as u32).max(1));
+    let fits = |&(a, b): &(u32, u32)| u64::from(a) * u64::from(b) <= max_pixels;
+    [sides(f64::round), sides(f64::floor)].into_iter().find(fits)
 }
 
 /// SVGZ's gzip wrapper removed: the member's header skipped, its deflate
@@ -190,116 +107,82 @@ pub fn gunzip(b: &[u8]) -> Result<Vec<u8>, Error> {
     })
 }
 
-type CreateFactory =
-    unsafe extern "system" fn(D2D1_FACTORY_TYPE, *const GUID, *const D2D1_FACTORY_OPTIONS, *mut *mut c_void) -> HRESULT;
-
-/// `D2D1CreateFactory` from d2d1.dll, loaded on first use.
-fn create_factory() -> Option<CreateFactory> {
-    static ENTRY: OnceLock<Option<usize>> = OnceLock::new();
-    let entry = *ENTRY.get_or_init(|| {
-        // SAFETY: loads a system library by name from System32 only; the
-        // module is never freed, so the address stays valid.
-        unsafe {
-            let module: HMODULE = LoadLibraryExW(w!("d2d1.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
-            GetProcAddress(module, s!("D2D1CreateFactory")).map(|f| f as usize)
-        }
-    });
-    // SAFETY: the address is d2d1.dll's D2D1CreateFactory, whose
-    // signature `CreateFactory` spells out.
-    entry.map(|f| unsafe { std::mem::transmute::<usize, CreateFactory>(f) })
-}
+/// The system's fonts, listed the first time text needs one.
+static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
 
 pub fn decode(bytes: &[u8]) -> Result<Pixels, Error> {
-    let tag = root_tag(bytes).ok_or(Error::Bad("not SVG"))?;
-    let (size, vb) = intrinsic_size(tag);
-    let (w, h) = fit(size);
-    let create =
-        create_factory().ok_or(Error::Message("This picture needs Direct2D, which Windows did not provide.".into()))?;
-    let wic = Wic::new()?;
-    // SAFETY: COM calls through interfaces this block holds;
-    // D2D1CreateFactory's out pointer receives an owned ID2D1Factory1
-    // that `from_raw` takes over; the stream reads `bytes`, which
-    // outlives it; SetAttributeValue2 reads exactly the POD it is given.
-    unsafe {
-        let mut p = std::ptr::null_mut();
-        create(D2D1_FACTORY_TYPE_SINGLE_THREADED, &ID2D1Factory1::IID, &D2D1_FACTORY_OPTIONS::default(), &mut p)
-            .ok()
-            .map_err(wic::err)?;
-        let factory = ID2D1Factory1::from_raw(p);
-        let bitmap =
-            wic.f.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).map_err(wic::err)?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        let target = factory.CreateWicBitmapRenderTarget(&bitmap, &props).map_err(wic::err)?;
-        let dc: ID2D1DeviceContext5 =
-            target.cast().map_err(|_| Error::Message("This version of Windows cannot draw SVG pictures.".into()))?;
-        let stream = wic.f.CreateStream().map_err(wic::err)?;
-        stream.InitializeFromMemory(bytes).map_err(wic::err)?;
-        let stream: IStream = stream.cast().map_err(wic::err)?;
-        let viewport = D2D_SIZE_F { width: w as f32, height: h as f32 };
-        let doc = dc.CreateSvgDocument(&stream, viewport).map_err(|_| Error::Bad("SVG markup"))?;
-        // The root is sized to the bitmap, and given a viewBox of its own
-        // size if it has none, so a picture shrunk to fit is scaled
-        // rather than cut off and a size in units Direct2D does not read
-        // still fills the bitmap.
-        let root = doc.GetRoot().map_err(wic::err)?;
-        for (name, v) in [(w!("width"), w), (w!("height"), h)] {
-            let len = D2D1_SVG_LENGTH { value: v as f32, units: D2D1_SVG_LENGTH_UNITS_NUMBER };
-            root.SetAttributeValue2(
-                name,
-                D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH,
-                (&raw const len).cast(),
-                size_of_val(&len) as u32,
-            )
-            .map_err(wic::err)?;
-        }
-        if vb.is_none() {
-            let b = D2D1_SVG_VIEWBOX { x: 0.0, y: 0.0, width: size.0 as f32, height: size.1 as f32 };
-            root.SetAttributeValue2(
-                w!("viewBox"),
-                D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX,
-                (&raw const b).cast(),
-                size_of_val(&b) as u32,
-            )
-            .map_err(wic::err)?;
-        }
-        dc.BeginDraw();
-        dc.Clear(None);
-        dc.DrawSvgDocument(&doc);
-        dc.EndDraw(None, None).map_err(wic::err)?;
-        drop((doc, root, dc, target));
-        wic::to_bgra(&wic.f, &bitmap.cast().map_err(wic::err)?)
-    }
+    decode_within(bytes, util::MAX_PIXELS)
+}
+
+fn decode_within(bytes: &[u8], max_pixels: u64) -> Result<Pixels, Error> {
+    let opts = usvg::Options {
+        // CSS's `medium`, a browser's default; usvg's own is 12.
+        font_size: 16.0,
+        ..usvg::Options::default()
+    };
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            // NOT the default, which reads the file at any path the
+            // markup names; see the module documentation.
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: &*FONTS,
+    };
+    let tree = usvg::Tree::from_data(bytes, &opts, &resolvers).map_err(|e| match e {
+        usvg::Error::ElementsLimitReached => Error::TooLarge,
+        _ => Error::Bad("SVG markup"),
+    })?;
+    let size = tree.size();
+    let (w, h) = fit((f64::from(size.width()), f64::from(size.height())), max_pixels).ok_or(Error::TooLarge)?;
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or(Error::TooLarge)?;
+    // Scaled to the bitmap, so a picture shrunk to fit is scaled rather
+    // than cut off.
+    let scale = tiny_skia::Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
+    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .map(|p| {
+            let c = p.demultiply();
+            u32::from_be_bytes([c.alpha(), c.red(), c.green(), c.blue()])
+        })
+        .collect();
+    Ok(Pixels { width: w, height: h, pixels })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const NS: &str = "xmlns='http://www.w3.org/2000/svg'";
+
+    fn size(markup: &str) -> (u32, u32) {
+        let p = decode(markup.as_bytes()).unwrap();
+        (p.width, p.height)
+    }
+
     #[test]
     fn sizes_from_the_root_element() {
-        let size = |s: &str| intrinsic_size(root_tag(s.as_bytes()).unwrap()).0;
-        assert_eq!(size("<svg width='20' height=\"10px\">"), (20.0, 10.0));
+        assert_eq!(size(&format!("<svg {NS} width='20' height=\"10px\"/>")), (20, 10));
         assert_eq!(
-            size(
-                "<?xml version='1.0'?><!-- x --><!DOCTYPE svg [<!ENTITY a 'b'>]>\n<svg viewBox='0 0 40 30' width='1in'>"
-            ),
-            (96.0, 72.0)
+            size(&format!(
+                "<?xml version='1.0'?><!-- x --><!DOCTYPE svg [<!ENTITY a 'b'>]>\n<svg {NS} viewBox='0 0 40 30' width='1in'/>"
+            )),
+            (96, 72)
         );
-        assert_eq!(size("<svg xmlns='http://www.w3.org/2000/svg' width='100%' viewBox='5,5 8 4'/>"), (8.0, 4.0));
-        assert_eq!(size("<svg>"), (300.0, 150.0));
+        assert_eq!(size(&format!("<svg {NS} width='100%' viewBox='5,5 8 4'/>")), (8, 4));
+        // No viewBox and a side missing or relative: from the origin to
+        // the content's far edges, or usvg's 100 x 100 with no content.
+        assert_eq!(size(&format!("<svg {NS} width='50'><rect x='10' y='5' width='20' height='35'/></svg>")), (30, 40));
+        assert_eq!(size(&format!("<svg {NS}/>")), (100, 100));
+        // A root with no namespace, which a browser would not draw.
+        assert_eq!(size("<svg width='4' height='2'/>"), (4, 2));
         assert!(root_tag(b"<html><svg>").is_none());
         assert!(root_tag(b"<svgfoo>").is_none());
-        assert_eq!(fit((1e6, 10.0)), (16384, 1));
+        assert_eq!(fit((1e6, 10.0), 1 << 28), Some((1_000_000, 10)));
+        assert_eq!(fit((40.0, 20.0), 200), Some((20, 10)));
+        assert_eq!(fit((1e30, 1.0), 1 << 28), None);
     }
 
     #[test]
@@ -318,13 +201,59 @@ mod tests {
 
     #[test]
     fn a_picture_over_the_cap_is_scaled_not_cut() {
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="20000">
-            <rect x="20000" y="0" width="20000" height="20000" fill="lime"/>
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <rect x="20" y="0" width="20" height="20" fill="lime"/>
         </svg>"#;
-        let p = decode(svg).unwrap();
-        assert_eq!((p.width, p.height), (16384, 8192));
+        let p = decode_within(svg, 200).unwrap();
+        assert_eq!((p.width, p.height), (20, 10));
         assert_eq!(p.pixels[0] >> 24, 0);
         assert_eq!(*p.pixels.last().unwrap(), 0xFF00_FF00);
+    }
+
+    #[test]
+    fn text_patterns_masks_and_filters_render() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40">
+            <defs>
+                <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">
+                    <rect width="4" height="4" fill="#0000FF"/>
+                </pattern>
+                <mask id="m"><rect x="20" y="0" width="10" height="20" fill="white"/></mask>
+                <filter id="b"><feGaussianBlur stdDeviation="3"/></filter>
+            </defs>
+            <rect x="0" y="0" width="20" height="20" fill="url(#p)"/>
+            <rect x="20" y="0" width="20" height="20" fill="#FF0000" mask="url(#m)"/>
+            <rect x="50" y="5" width="10" height="10" fill="#000000" filter="url(#b)"/>
+            <text x="2" y="38" font-family="Arial" font-size="16">Hi</text>
+        </svg>"##;
+        let p = decode(svg).unwrap();
+        let at = |x: usize, y: usize| p.pixels[y * 100 + x];
+        assert_eq!(at(10, 10), 0xFF00_00FF, "the pattern's colour");
+        assert_eq!(at(25, 10), 0xFFFF_0000, "inside the mask");
+        assert_eq!(at(35, 10) >> 24, 0, "outside the mask");
+        let edge = at(50, 10) >> 24;
+        assert!(edge > 0 && edge < 0xFF, "the blurred square's edge: alpha {edge:#x}");
+        let text = (20..40).flat_map(|y| (0..20).map(move |x| (x, y)));
+        assert!(text.clone().any(|(x, y)| at(x, y) >> 24 > 0x80), "the text");
+    }
+
+    #[test]
+    fn images_embedded_as_data_are_drawn_and_paths_are_not_followed() {
+        const RED_PNG: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        let file = std::env::temp_dir().join(format!("paintsimple-svg-image-{}.svg", std::process::id()));
+        std::fs::write(&file, format!("<svg {NS} width='1' height='1'><rect width='1' height='1' fill='red'/></svg>"))
+            .unwrap();
+        let svg = format!(
+            "<svg {NS} width='2' height='1'>\
+             <image x='0' y='0' width='1' height='1' href='data:image/png;base64,{RED_PNG}'/>\
+             <image x='1' y='0' width='1' height='1' href='{}'/></svg>",
+            file.display()
+        );
+        let p = decode(svg.as_bytes());
+        std::fs::remove_file(&file).unwrap();
+        let p = p.unwrap();
+        assert_eq!(p.pixels[0], 0xFFFF_0000, "embedded as data");
+        assert_eq!(p.pixels[1] >> 24, 0, "named by path");
     }
 
     #[test]

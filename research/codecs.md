@@ -52,6 +52,17 @@ jxl-oxide costs nothing at run time until it decodes: launch to first frame (the
 
 resvg drew a 480x320 test picture (a gradient, two text runs, a Gaussian blur, a mask, a pattern fill, a clip path) whole in 6.3 ms, after 11-32 ms loading the system's fonts; paintSimple's Direct2D reader drew the gradient and the clip path, left out both texts, the blur and the mask, and filled the pattern black.
 
+**resvg as the SVG reader.** The owner chose resvg with text. resvg 0.51 with `text`, `system-fonts`, `memmap-fonts` and `raster-images` (not `svgz`: the reader inflates SVGZ itself under its cap), measured in the app against the Direct2D build `4f41060`. The draw times are the reader's `decode` on the test picture above at its own size and at 3840x2560, medians of 15 after a first call that also lists the fonts, two runs each; per-package `opt-level` set for the 18 crates the root `Cargo.toml` lists:
+
+| | Direct2D | resvg, `opt-level = 3` | resvg's crates at `"s"` | at `"z"` |
+|---|---|---|---|---|
+| Executable, bytes | 2,164,224 | 5,092,864 | 4,391,424 | 4,276,224 |
+| Draw 480x320, ms | | 2.84, 3.37 | 2.69, 2.69 | 5.31, 5.25 |
+| Draw 3840x2560, ms | | 47.65, 46.45 | 43.19, 42.47 | 185.57, 185.40 |
+| First call, with the fonts listed, ms | | 18.60, 14.80 | 15.52, 16.04 | 19.98, 20.93 |
+
+`"s"` is the build kept: 701,440 bytes smaller than `opt-level = 3` and no slower, where `"z"` saves 115,200 bytes more and draws four times slower. A release rebuild after touching `main.rs` took 46 s twice, against the Direct2D build's median of 32.7 s (the table above). Launch to first frame (the app's `--timing-log`, GDI presenter, 25 alternated runs on the 200% monitor): 49.3 ms against 48.5 ms. 2 s after opening the test picture (medians of 3, the 100% monitor), the working set was 16.9 MB against Direct2D's 21.6 MB and private bytes 8.4 MB against 9.6 MB: Direct2D and WIC's DLLs no longer load for an SVG, and the font list costs less than they did. Without a file both builds held 14.9 MB and 8.4 MB.
+
 ## 4. Imports
 
 The codec's COM calls (`CoInitializeEx`, `CoCreateInstance`, `CreateStreamOnHGlobal`, and `PropVariantClear` in `PROPVARIANT`'s `Drop`) import `ole32.dll`, which `crates/app/build.rs` delay-loads, so it loads at the first file operation rather than at start-up. Naming another DLL does not move them: `windows::core::link!("combase.dll" ...)` and `#[link(name = "combase", kind = "raw-dylib")]` both still resolved through the `windows` crate's import library, which files these functions under ole32. `dumpbin /imports` on a release build lists `ole32.dll` among the delay-load imports only.

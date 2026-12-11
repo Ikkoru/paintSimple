@@ -40,12 +40,13 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindowPlacement, IsIconic, PostMessageW, SPI_GETWORKAREA, SW_SHOWMAXIMIZED,
+    DestroyWindow, GetWindowPlacement, IsIconic, PostMessageW, SPI_GETWORKAREA, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SystemParametersInfoW, WINDOWPLACEMENT, WM_DROPFILES,
     WPF_RESTORETOMAXIMIZED,
 };
+use windows::core::{HSTRING, w};
 
 use crate::args::Args;
 use crate::codec::{self, Decoded, SaveFormat};
@@ -398,6 +399,41 @@ fn error(text: &str) {
     ask(text, Buttons::Ok, Icon::Error);
 }
 
+/// Says why a file could not be opened; where a Store extension would
+/// open it, offers the extension's page in the Store.
+fn refuse(f: codec::Failure) {
+    let Some(extension) = f.extension else { return error(&f.text) };
+    if ask(&f.text, Buttons::YesNo, Icon::Warning) == Answer::Yes {
+        open_store(extension);
+    }
+}
+
+/// Opens `extension`'s page in the Store app; unattended, logs the
+/// address with the message boxes instead.
+fn open_store(extension: codec::Extension) {
+    let uri = format!("ms-windows-store://pdp/?ProductId={}", extension.product);
+    let logged = with(|s| {
+        s.test.as_ref().map(|t| {
+            if let Some(log) = &t.log
+                && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log)
+            {
+                let _ = writeln!(f, "{uri}\tOpened");
+            }
+        })
+    })
+    .flatten();
+    if logged.is_some() {
+        return;
+    }
+    // SAFETY: ShellExecuteW reads the two strings, which outlive the call.
+    let r =
+        unsafe { ShellExecuteW(Some(ui::main_window()), w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL) };
+    // A value above 32 is success.
+    if r.0 as usize <= 32 {
+        error("The Microsoft Store could not be opened.");
+    }
+}
+
 /// Unattended, the next queued path stands for a file dialog's answer.
 fn test_path() -> Option<Option<PathBuf>> {
     with(|s| s.test.as_mut().map(|t| t.paths.pop_front().flatten())).flatten()
@@ -571,7 +607,7 @@ fn open_path_now(path: PathBuf) {
                     if !path.exists() {
                         forget_recent(&path);
                     }
-                    error(&e);
+                    refuse(e);
                 }
             }
             after_busy();
@@ -585,9 +621,9 @@ fn display(path: &Path) -> String {
 
 /// A decoded file as a document, built on the worker so the UI thread only
 /// swaps it in.
-fn decode_document(path: &Path) -> Result<(Document, bool), String> {
+fn decode_document(path: &Path) -> Result<(Document, bool), codec::Failure> {
     let d = codec::decode_file(path)?;
-    to_document(d)
+    Ok(to_document(d)?)
 }
 
 fn to_document(d: Decoded) -> Result<(Document, bool), String> {
@@ -680,7 +716,7 @@ fn start_save(path: PathBuf, format: SaveFormat, then: Then) {
         move || -> Result<Option<Result<Pixels, String>>, String> {
             codec::encode_file(&p, format, &image)?;
             // PNG keeps every pixel as it is.
-            Ok((format != SaveFormat::Png).then(|| codec::decode_file(&p).map(|d| d.image)))
+            Ok((format != SaveFormat::Png).then(|| codec::decode_file(&p).map(|d| d.image).map_err(|f| f.text)))
         },
         move |r| {
             set_busy(None);
@@ -871,7 +907,7 @@ pub fn paste_from() {
             set_busy(None);
             match r {
                 Ok(d) => clipboard::paste_pixels(d.image),
-                Err(e) => error(&e),
+                Err(e) => refuse(e),
             }
             after_busy();
         },

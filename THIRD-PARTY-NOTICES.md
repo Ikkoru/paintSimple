@@ -119,11 +119,11 @@ SOFTWARE.
 
 ## Crates linked into paintSimple.exe
 
-`cargo tree -p paintsimple -e normal --format "{p} {l}"` lists them; proc-macro crates run only at build time and are left out here. A released binary carries each crate's licence text, found in the crate's source in the cargo registry.
+`cargo tree -p paintsimple -e normal --format "{p} {l}"` lists them; proc-macro crates run only at build time and are left out here. `py -3 tools/notices_check.py` fails when this table and the linked crates disagree. A released binary carries each crate's licence text, found in the crate's source in the cargo registry.
 
 | Crates | Licence | Used for |
 |---|---|---|
-| `windows`, `windows-core`, `windows-collections`, `windows-future`, `windows-link`, `windows-numerics`, `windows-result`, `windows-strings`, `windows-threading` | MIT or Apache-2.0 | Win32, COM, WIC, Direct2D |
+| `windows`, `windows-core`, `windows-collections`, `windows-future`, `windows-link`, `windows-numerics`, `windows-result`, `windows-strings`, `windows-threading` | MIT or Apache-2.0 | Win32, COM, WIC, Direct3D 11, DXGI |
 | `exr` | BSD-3-Clause | OpenEXR |
 | `lebe` | BSD-3-Clause | OpenEXR (byte order) |
 | `lz4_flex` | MIT, Copyright (c) 2020 Pascal Seitz | Undo history compression (paint-core) |
@@ -131,6 +131,27 @@ SOFTWARE.
 | `miniz_oxide`, `adler2` | MIT or Zlib or Apache-2.0; 0BSD or MIT or Apache-2.0 | SVGZ's gzip |
 | `simd-adler32` | MIT, Copyright (c) 2021 Marvin Countryman | OpenEXR, through `zune-inflate` |
 | `half`, `bit_field`, `smallvec`, `multiversion`, `target-features`, `cfg-if`, `zerocopy` | MIT or Apache-2.0 (`zerocopy`: also BSD-2-Clause) | OpenEXR |
+| `resvg`, `usvg`, `svgtypes`, `simplecss`, `roxmltree`, `data-url`, `kurbo`, `polycool`, `filtra`, `filtra_core`, `filtra_kernels`, `filtra_types`, `fearless_simd` | MIT or Apache-2.0 | SVG |
+| `xmlwriter` | MIT, Copyright (c) 2019 Reizner Evgeniy | SVG |
+| `pico-args` | MIT, Copyright (c) 2019 Yevhenii Reizner | SVG (resvg's and usvg's command lines, unused) |
+| `tiny-skia`, `tiny-skia-path` | BSD-3-Clause | SVG (drawing) |
+| `arrayref` | BSD-2-Clause | SVG (drawing) |
+| `strict-num` | MIT, Copyright (c) 2022 Yevhenii Reizner | SVG (drawing) |
+| `float-cmp` | MIT, Copyright (c) 2014-2020 Optimal Computing (NZ) Ltd | SVG (drawing) |
+| `skrifa`, `read-fonts`, `font-types`, `memmap2`, `unicode-bidi`, `unicode-script`, `unicode-vo`, `stable_deref_trait` | MIT or Apache-2.0 | SVG text |
+| `harfrust` | MIT, Copyright (c) HarfBuzz developers, Copyright (c) 2020 Yevhenii Reizner; its Unicode data: Unicode-3.0 | SVG text (shaping) |
+| `fontdb` | MIT, Copyright (c) 2020 Yevhenii Reizner | SVG text (the system's fonts) |
+| `yoke`, `zerofrom` | Unicode-3.0 | SVG text |
+| `slotmap` | Zlib | SVG text |
+| `tinyvec`, `bytemuck` | Zlib or Apache-2.0 or MIT | SVG |
+| `png`, `fdeflate`, `crc32fast`, `flate2`, `gif`, `weezl`, `image-webp`, `quick-error`, `zune-jpeg`, `zune-core`, `base64` | MIT or Apache-2.0 (`zune-*`: also Zlib) | Images embedded in SVG |
+| `color_quant` | MIT, Copyright (c) 2016 PistonDevelopers | Images embedded in SVG (GIF) |
+| `byteorder-lite` | Unlicense or MIT | Images embedded in SVG (WebP) |
+| `imagesize` | MIT, Copyright (c) 2017 Maiddog | Images embedded in SVG |
+| `rgb` | MIT, Copyright (c) 2019 Kornel | Images embedded in SVG |
+| `arrayvec`, `bitflags`, `log`, `once_cell`, `siphasher` | MIT or Apache-2.0 | SVG |
+| `memchr` | Unlicense or MIT | SVG |
+| `foldhash` | Zlib | SVG |
 
 The BSD-3-Clause crates' notices:
 
@@ -139,6 +160,8 @@ exr: Copyright (c) Contributors to the exrs Project. All rights reserved.
      The OpenEXR format: Copyright (c) Contributors to the OpenEXR Project.
      All rights reserved.
 lebe: Copyright (c) 2022 Contributors to the lebe Project. All rights reserved.
+tiny-skia, tiny-skia-path: Copyright (c) 2011 Google Inc. All rights reserved.
+     Copyright (c) 2020 Yevhenii Reizner All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:
@@ -165,4 +188,77 @@ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
 CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
+```
+
+The BSD-2-Clause crate's notice:
+
+```
+arrayref: Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The Unicode-3.0 notice, for `yoke` and `zerofrom` (Copyright © 2020-2024 Unicode, Inc.; portions of ICU4X may have been adapted from ICU4C and/or ICU4J, ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others) and for `harfrust`'s Unicode data (Copyright © 1991-2026 Unicode, Inc.):
+
+```
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 ```

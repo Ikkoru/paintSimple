@@ -21,6 +21,47 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# The SVG reader's crates are built for size: smaller than at opt-level 3
+# and no slower to draw, where "z" draws several times slower
+# (research/codecs.md, section 3). A crate left off this list is only
+# built for speed, which costs size, never correctness.
+[profile.release.package.resvg]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.tiny-skia]
+opt-level = "s"
+[profile.release.package.tiny-skia-path]
+opt-level = "s"
+[profile.release.package.harfrust]
+opt-level = "s"
+[profile.release.package.skrifa]
+opt-level = "s"
+[profile.release.package.read-fonts]
+opt-level = "s"
+[profile.release.package.fontdb]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.svgtypes]
+opt-level = "s"
+[profile.release.package.filtra]
+opt-level = "s"
+[profile.release.package.filtra_core]
+opt-level = "s"
+[profile.release.package.filtra_kernels]
+opt-level = "s"
+[profile.release.package.kurbo]
+opt-level = "s"
+[profile.release.package.zune-jpeg]
+opt-level = "s"
+[profile.release.package.image-webp]
+opt-level = "s"
+[profile.release.package.gif]
+opt-level = "s"
+[profile.release.package.png]
+opt-level = "s"
+
 # Drawing code is too slow to judge unoptimised; dependencies are built
 # fully optimised once, our crates lightly so edits still rebuild fast.
 [profile.dev]

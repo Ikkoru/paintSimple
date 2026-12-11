@@ -375,9 +375,10 @@ def wake_displays():
     milliseconds, so checks on menus and dialogs fail at random. Holding
     them on (ES_DISPLAY_REQUIRED) does not wake them; input does, and a
     mouse move of zero pixels is input that leaves the pointer where it
-    is. A DisplayPort monitor that sleeps leaves the desktop and comes
-    back seconds after the wake, moving windows as it does, so the
-    monitor list must stop changing before a window is placed. A
+    is. A DisplayPort monitor may leave the desktop while it sleeps
+    (whether and when is the monitor's choice) and come back seconds
+    after the wake, moving windows as it does, so the monitor list must
+    stop changing before a window is placed. A
     monitor switched off at its own button is not woken: Windows keeps
     composing for one that stays connected, and `App` reports one that
     left (DisplayPort ones do)."""

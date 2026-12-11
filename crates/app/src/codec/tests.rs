@@ -283,8 +283,8 @@ fn files_and_messages() {
     assert_eq!(decode_file(&dir.0.join("old.tga")).unwrap().image.pixels, [0xFF01_0203]);
     assert_eq!(decode_bytes(&tga).unwrap_err(), NOT_A_PICTURE);
     std::fs::write(dir.0.join("junk.png"), b"not a picture at all").unwrap();
-    assert_eq!(decode_file(&dir.0.join("junk.png")).unwrap_err(), NOT_A_PICTURE);
-    assert_eq!(decode_file(&dir.0.join("missing.png")).unwrap_err(), "The file was not found.");
+    assert_eq!(decode_file(&dir.0.join("junk.png")).unwrap_err().text, NOT_A_PICTURE);
+    assert_eq!(decode_file(&dir.0.join("missing.png")).unwrap_err().text, "The file was not found.");
     let empty = Pixels { width: 0, height: 0, pixels: Vec::new() };
     assert!(encode_bytes(SaveFormat::Png, &empty).is_err());
     assert!(encode_file(&dir.0.join("no such folder").join("x.png"), SaveFormat::Png, &img).is_err());
@@ -413,13 +413,65 @@ fn store_codec_formats() {
     avif[20..24].copy_from_slice(b"heic");
     assert!(message(&avif).contains("this HEIF picture"));
     assert_eq!(message(b"\0\0\0\x10ftypisom\0\0\0\0junkjunk"), NOT_A_PICTURE);
-    // WIC tells a file no codec takes from one a codec failed on; only
-    // the first needs the Store extension.
     assert!(matches!(wic::decode(b"no codec takes these bytes"), Err(Error::NoDecoder)));
-    let missing = unreadable(&avif, Error::NoDecoder).opening();
-    assert!(missing.starts_with("Windows could not open this HEIF picture.") && missing.contains("Microsoft Store"));
-    assert_eq!(unreadable(&avif, Error::Bad("")).opening(), "Windows could not open this HEIF picture.");
+    // Whether a codec claimed the file or none did, the message offers
+    // the first extension that is not installed, and only when one is not.
+    for e in [Error::NoDecoder, Error::Bad("")] {
+        match unreadable(&avif, e) {
+            Error::Offer(text, x) => {
+                assert!(text.starts_with("Windows could not open this HEIF picture.") && !x.installed(), "{text}")
+            }
+            Error::Message(text) => {
+                assert_eq!(text, "Windows could not open this HEIF picture.");
+                assert!(store_extensions("HEIF").iter().all(Extension::installed));
+            }
+            e => panic!("{e:?}"),
+        }
+    }
     assert_eq!(unreadable(b"plain", Error::NoDecoder).opening(), NOT_A_PICTURE);
+}
+
+/// The package check agrees with WIC about the JPEG XL extension, and
+/// finds nothing under a family no package has.
+#[test]
+fn store_extensions_are_found_by_package() {
+    let codec = wic::decoders().unwrap().iter().any(|c| c.extensions.iter().any(|e| e == "jxl"));
+    assert_eq!(JPEG_XL.installed(), codec);
+    assert!(!package_installed("Nobody.NoSuchPackage_8wekyb3d8bbwe"));
+}
+
+/// The message names every extension a format needs, says which are not
+/// installed, offers the first of those, and offers nothing when none is
+/// missing.
+#[test]
+fn store_messages() {
+    let offer = |format, needs: &[Extension], missing: &[Extension]| match store_message(format, needs, missing) {
+        Error::Offer(text, x) => (text, x),
+        e => panic!("{e:?}"),
+    };
+    assert!(matches!(
+        store_message("JPEG XL", &[JPEG_XL], &[]),
+        Error::Message(m) if m == "Windows could not open this JPEG XL picture."
+    ));
+    let (text, x) = offer("JPEG XL", &[JPEG_XL], &[JPEG_XL]);
+    assert_eq!(x, JPEG_XL);
+    assert_eq!(
+        text,
+        "Windows could not open this JPEG XL picture. It reads JPEG XL pictures through the JPEG XL Image Extension \
+         from the Microsoft Store, which is not installed.\n\nOpen the Store's page for it?"
+    );
+    let (text, x) = offer("HEIF", &[HEIF, HEVC], &[HEIF, HEVC]);
+    assert_eq!(x, HEIF);
+    assert_eq!(
+        text,
+        "Windows could not open this HEIF picture. It reads HEIF pictures through extensions from the Microsoft \
+         Store:\n\nHEIF Image Extension: not installed\nHEVC Video Extensions (sold, not free): not installed\n\nOpen \
+         the Store's page for the HEIF Image Extension? Once it is installed, opening the picture again offers the next."
+    );
+    let (text, x) = offer("AVIF", &[HEIF, AV1], &[AV1]);
+    assert_eq!(x, AV1);
+    assert!(text.contains("HEIF Image Extension: installed\nAV1 Video Extension: not installed\n\n"), "{text}");
+    assert!(text.ends_with("Open the Store's page for the AV1 Video Extension?"), "{text}");
 }
 
 /// A JPEG opens as its EXIF orientation says to view it: 1 as stored, 6

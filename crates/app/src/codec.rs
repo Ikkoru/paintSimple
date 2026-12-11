@@ -8,8 +8,8 @@
 //! applies the EXIF orientation; what neither recognises goes to the
 //! reader its extension names. JPEG XL, WebP, HEIF and AVIF open only
 //! through WIC codecs that come from Microsoft Store extensions; where
-//! one is missing, the message says so. Every fully transparent pixel opens as
-//! 0x00000000, whatever colour the file stores under it.
+//! one is missing, the message says so. Every fully transparent pixel
+//! opens as 0x00000000, whatever colour the file stores under it.
 //!
 //! Writing encodes in memory, then writes the file in one call, in
 //! place: a failed encoding leaves the old file untouched, and the file

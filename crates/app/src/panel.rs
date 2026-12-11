@@ -387,8 +387,9 @@ pub enum Event {
     Selected(usize),
     /// A list box's line was double-clicked, or Enter pressed on it.
     Activate(usize),
-    /// Enter in an edit box or combo box: `Action::Pass` lets the default
-    /// button have it.
+    /// Enter in a combo box: `Action::Pass` lets the default button have
+    /// it. Enter in an edit box goes to the default button, as in Windows'
+    /// dialogs.
     Commit,
     /// The pointer over a custom control: pixels from its top-left.
     Mouse(Mouse, i32, i32),
@@ -1295,9 +1296,9 @@ impl Panel {
                 }
                 _ => {}
             }
-            // A field or a custom control may take Enter itself.
+            // A combo box or a custom control may take Enter itself.
             let event = match self.form.controls[i].kind {
-                Kind::Edit { .. } | Kind::Combo { .. } => Some(Event::Commit),
+                Kind::Combo { .. } => Some(Event::Commit),
                 Kind::Custom { .. } => Some(Event::Key(VK_RETURN.0)),
                 _ => None,
             };
@@ -2215,13 +2216,20 @@ pub fn close_tool(key: &str) {
 
 /// Runs `f` on an open tool window's logic and controls, then repaints
 /// it. `None` if it is not open, or busy with a message of its own.
+/// The logic in `logic`, as its own type `L`. Through the trait object:
+/// `logic.as_any_mut()` would pick `AsAny`'s blanket impl for the Box
+/// itself, and no downcast would match (pinned by a test).
+fn downcast<L: Logic>(logic: &mut Box<dyn Logic>) -> Option<&mut L> {
+    (**logic).as_any_mut().downcast_mut::<L>()
+}
+
 pub fn with_tool<L: Logic, R>(key: &str, f: impl FnOnce(&mut L, &mut Form) -> R) -> Option<R> {
     let hwnd = tool(key)?;
     let cell = lookup(hwnd)?;
     let r = {
         let mut p = cell.try_borrow_mut().ok()?;
         let p = &mut *p;
-        let logic = p.logic.as_any_mut().downcast_mut::<L>()?;
+        let logic = downcast::<L>(&mut p.logic)?;
         let r = f(logic, &mut p.form);
         if p.form.resize.is_some() {
             p.ops.push(Op::Resize);
@@ -2584,7 +2592,7 @@ fn handle(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
             SURFACE.with(|surface| {
                 let mut surface = surface.borrow_mut();
                 if w > 0 && h > 0 && surface.reserve(w, h) {
-                    let t = crate::ui::theme();
+                    let t = crate::ui::theme_colors();
                     if let Some(mut painter) = surface.painter(p.s(), t) {
                         p.paint(&mut painter);
                         surface.blit(hdc, 0, 0, rc(0, 0, w, h));
@@ -2703,7 +2711,7 @@ extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 SURFACE.with(|surface| {
                     let mut surface = surface.borrow_mut();
                     if surface.reserve(cr.right, cr.bottom)
-                        && let Some(mut painter) = surface.painter(p.s(), crate::ui::theme())
+                        && let Some(mut painter) = surface.painter(p.s(), crate::ui::theme_colors())
                     {
                         p.paint_drop(&mut painter, cr.right, cr.bottom);
                         surface.blit(hdc, 0, 0, cr);
@@ -2740,6 +2748,18 @@ extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logic_downcasts_to_its_type() {
+        struct Seven(u8);
+        impl Logic for Seven {
+            fn event(&mut self, _: &mut Form, _: u32, _: Event) -> Action {
+                Action::None
+            }
+        }
+        let mut b: Box<dyn Logic> = Box::new(Seven(7));
+        assert_eq!(downcast::<Seven>(&mut b).map(|l| l.0), Some(7));
+    }
 
     fn form() -> Form {
         Form::new(

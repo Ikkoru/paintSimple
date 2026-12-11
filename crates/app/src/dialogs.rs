@@ -13,12 +13,13 @@ use paint_core::Turn;
 use paint_core::editor::{Attributes, FlipRotate, MAX_PIXELS, StretchSkew};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MB_ICONASTERISK, MB_ICONEXCLAMATION, MB_ICONHAND,
-    MB_ICONQUESTION, OIC_ERROR, OIC_INFORMATION, OIC_QUES, OIC_WARNING,
+    DestroyIcon, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MB_ICONASTERISK,
+    MB_ICONEXCLAMATION, MB_ICONHAND, MB_ICONQUESTION, OIC_ERROR, OIC_INFORMATION, OIC_QUES, OIC_WARNING,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
@@ -39,7 +40,6 @@ pub enum Buttons {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "the file flows' prompts and errors use the rest as they are built")]
 pub enum Icon {
     Info,
     Warning,
@@ -91,19 +91,31 @@ impl Logic for MessageLogic {
 /// sound for `icon`.
 pub fn message_box(owner: HWND, title: &str, text: &str, buttons: Buttons, icon: Icon) -> Answer {
     let s = scale_of(owner);
-    let (oic, sound) = match icon {
-        Icon::Info => (OIC_INFORMATION, MB_ICONASTERISK),
-        Icon::Warning => (OIC_WARNING, MB_ICONEXCLAMATION),
-        Icon::Error => (OIC_ERROR, MB_ICONHAND),
-        Icon::Question => (OIC_QUES, MB_ICONQUESTION),
+    // The icons MessageBoxW shows are user32.dll's icon resources 101 to
+    // 104. Loaded from there they come unshared at the scaled size; the
+    // documented OIC_* path gives only a shared icon cached at one size,
+    // so it is the fallback.
+    let (resource, oic, sound) = match icon {
+        Icon::Info => (104, OIC_INFORMATION, MB_ICONASTERISK),
+        Icon::Warning => (101, OIC_WARNING, MB_ICONEXCLAMATION),
+        Icon::Error => (103, OIC_ERROR, MB_ICONHAND),
+        Icon::Question => (102, OIC_QUES, MB_ICONQUESTION),
     };
-    // SAFETY: an OEM icon by its ordinal, loaded at the scaled size (not
-    // shared, so it is destroyed below); the sound only plays.
-    let hicon = unsafe {
+    let size = 32 * s;
+    let id = |n: u32| PCWSTR(n as usize as *const u16);
+    // SAFETY: user32.dll is loaded in every GUI process; icons by
+    // resource ordinal; the sound only plays.
+    let (hicon, shared) = unsafe {
         let _ = MessageBeep(sound);
-        LoadImageW(None, PCWSTR(oic as usize as *const u16), IMAGE_ICON, 32 * s, 32 * s, LR_DEFAULTCOLOR)
+        let own = GetModuleHandleW(w!("user32.dll"))
             .ok()
-            .map(|h| HICON(h.0))
+            .and_then(|m| LoadImageW(Some(m.into()), id(resource), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).ok());
+        match own {
+            Some(h) => (Some(HICON(h.0)), false),
+            None => {
+                (LoadImageW(None, id(oic), IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE).ok().map(|h| HICON(h.0)), true)
+            }
+        }
     };
     let labels: &[(u32, &str)] = match buttons {
         Buttons::Ok => &[(IDOK, "OK")],
@@ -138,7 +150,7 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: Buttons, icon:
     let logic = MessageLogic { answer: Answer::Cancel, ok_only: buttons == Buttons::Ok };
     let first = labels[0].0;
     let done = panel::modal(owner, spec, controls, Some(first), logic);
-    if let Some(i) = hicon {
+    if let Some(i) = hicon.filter(|_| !shared) {
         // SAFETY: loaded above, not shared, no longer drawn.
         let _ = unsafe { DestroyIcon(i) };
     }

@@ -31,12 +31,32 @@ wParam; for keys the app reads Ctrl and Shift with `GetKeyState`, which
 `key` sets in the app's own input state for the moment of the key.
 `compare.py` beside this file runs one scenario in both presenters and
 compares the captures.
+
+The app runs `--unattended` with a `--data-dir` of its own (a fresh
+temporary folder unless one is given), so the owner's settings and crash
+recovery are not touched and no message box or file dialog shows: each
+message box is logged (`messages`) and answered from a queue (`answer`),
+No or OK when it is empty, so `close` discards unsaved changes; file
+dialogs take paths queued with `file`. `command` runs a menu command and
+`drop` drops a file on the window, both through `WM_COPYDATA`
+(`files::test_command` in crates/app/src/files.rs).
+
+Dialogs and tool windows are the app's own top-level windows, found by
+class (`windows`, `wait_window`): `open_dialog` runs a command that
+opens a modal dialog without waiting for it to close; `key`, `char`,
+`mnemonic` and `click` drive it; `capture_window` captures it;
+`look_active` draws a caption active, which `--noactivate` otherwise
+leaves inactive. `dialogs.py` beside this file captures the frame and
+every dialog in each theme.
 """
 import argparse
 import ctypes
 import ctypes.wintypes as wt
 import os
+import shutil
 import subprocess
+import tempfile
+import threading
 import time
 
 from PIL import Image
@@ -68,12 +88,28 @@ gdi.DeleteDC.argtypes = [wt.HDC]
 k32 = ctypes.WinDLL("kernel32")
 u32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
 
-WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL = 0x0010, 0x0200, 0x020A
+u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.SendMessageW.restype = ctypes.c_ssize_t
+u32.IsWindow.argtypes = [wt.HWND]
+u32.IsWindowVisible.argtypes = [wt.HWND]
+u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+
+WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_COPYDATA = 0x0010, 0x0200, 0x020A, 0x004A
+# `files::TEST_COMMAND` in crates/app/src/files.rs.
+TEST_COMMAND = 0x7053_5443
+
+
+class COPYDATASTRUCT(ctypes.Structure):
+    _fields_ = [("dwData", ctypes.c_size_t), ("cbData", wt.DWORD), ("lpData", ctypes.c_void_p)]
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 VK_SHIFT, VK_CONTROL, VK_ESCAPE, VK_PRIOR, VK_NEXT = 0x10, 0x11, 0x1B, 0x21, 0x22
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0201, 0x0202, 0x0204, 0x0205
 MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MK_CONTROL = 0x0001, 0x0002, 0x0004, 0x0008
 PW_RENDERFULLCONTENT = 2
+WM_LBUTTONDBLCLK, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_SYSCHAR = 0x0203, 0x0104, 0x0105, 0x0106
+WM_NCHITTEST, WM_NCACTIVATE, VK_MENU = 0x0084, 0x0086, 0x12
+# The window classes of crates/app/src/panel.rs.
+DIALOG, TOOL, DROP_LIST = "paintSimple.Dialog", "paintSimple.Tool", "paintSimple.DropList"
 
 # crates/app/src/chrome.rs, in pixels at 100%.
 STATUS_H, COLORBOX_H, SWATCH, SWATCH_LEFT, SWATCH_TOP, SWATCH_COLUMNS = 20, 48, 16, 40, 8, 14
@@ -129,15 +165,38 @@ def client_size(hwnd):
     return r.right, r.bottom
 
 
+def print_window(hwnd, w, h):
+    """Window `hwnd`, `w` x `h`, as DWM composes it."""
+    sdc = u32.GetDC(None)
+    mdc = gdi.CreateCompatibleDC(sdc)
+    bmp = gdi.CreateCompatibleBitmap(sdc, w, h)
+    gdi.SelectObject(mdc, bmp)
+    try:
+        if not u32.PrintWindow(hwnd, mdc, PW_RENDERFULLCONTENT):
+            raise RuntimeError("PrintWindow failed")
+        # BITMAPINFOHEADER: 32 bpp, top-down (negative height).
+        hdr = (ctypes.c_uint32 * 10)(40, w, (-h) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi.GetDIBits(mdc, bmp, 0, h, buf, hdr, 0)
+    finally:
+        gdi.DeleteObject(bmp)
+        gdi.DeleteDC(mdc)
+        u32.ReleaseDC(None, sdc)
+    return Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+
+
 class App:
-    def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8):
+    def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8, data_dir=None):
         l, t, _, _, dpi = monitors()[monitor]
         # The app's UI scale: max(1, round(dpi / 96)).
         self.scale = max(1, (dpi + 48) // 96)
         s = self.scale
         pos = f"{l + 60 * s},{t + 60 * s},{size[0] * s},{size[1] * s}"
+        self.own_data_dir = data_dir is None
+        self.data_dir = tempfile.mkdtemp(prefix="paintSimple-appdrive-") if data_dir is None else data_dir
         # CreateProcess does not resolve a relative path with forward slashes.
-        cmd = [os.path.abspath(exe), "--presenter", presenter, "--noactivate", "--pos", pos, *args]
+        cmd = [os.path.abspath(exe), "--presenter", presenter, "--noactivate", "--pos", pos]
+        cmd += ["--unattended", "--data-dir", self.data_dir, *args]
         self.image = DEFAULT_IMAGE
         if "--size" in args:
             w, h = args[list(args).index("--size") + 1].split("x")
@@ -273,9 +332,10 @@ class App:
         u32.PostMessageW(self.view, WM_RBUTTONUP if right else WM_LBUTTONUP, keys, lparam(*self.image_to_view(x, y)))
         time.sleep(settle)
 
-    def key(self, vk, ctrl=False, shift=False, settle=0.3):
-        """Press and release virtual key `vk` in the main window, with Ctrl
-        and Shift down as the app's GetKeyState sees them.
+    def key(self, vk, ctrl=False, shift=False, settle=0.3, hwnd=None, alt=False):
+        """Press and release virtual key `vk` in the main window (or in
+        window `hwnd`, a dialog's), with Ctrl, Shift and Alt down as the
+        app's GetKeyState sees them; with Alt it goes as WM_SYSKEYDOWN.
 
         This thread joins the app's input state (AttachThreadInput), marks
         the modifiers down there (SetKeyboardState), posts the key, waits
@@ -292,9 +352,12 @@ class App:
             saved = bytes(state)
             state[VK_CONTROL] = 0x80 if ctrl else 0
             state[VK_SHIFT] = 0x80 if shift else 0
+            state[VK_MENU] = 0x80 if alt else 0
             u32.SetKeyboardState(state)
-            u32.PostMessageW(self.main, WM_KEYDOWN, vk, 1)
-            u32.PostMessageW(self.main, WM_KEYUP, vk, 1 | (3 << 30))
+            target = hwnd or self.main
+            down, up, context = (WM_SYSKEYDOWN, WM_SYSKEYUP, 1 << 29) if alt else (WM_KEYDOWN, WM_KEYUP, 0)
+            u32.PostMessageW(target, down, vk, 1 | context)
+            u32.PostMessageW(target, up, vk, 1 | context | (3 << 30))
             # The app reads the state when it takes the message, so the
             # state stays until then.
             time.sleep(settle)
@@ -340,23 +403,7 @@ class App:
         """The window as DWM composes it; with view_only, the view's client area."""
         r = wt.RECT()
         u32.GetWindowRect(self.main, ctypes.byref(r))
-        w, h = r.right - r.left, r.bottom - r.top
-        sdc = u32.GetDC(None)
-        mdc = gdi.CreateCompatibleDC(sdc)
-        bmp = gdi.CreateCompatibleBitmap(sdc, w, h)
-        gdi.SelectObject(mdc, bmp)
-        try:
-            if not u32.PrintWindow(self.main, mdc, PW_RENDERFULLCONTENT):
-                raise RuntimeError("PrintWindow failed")
-            # BITMAPINFOHEADER: 32 bpp, top-down (negative height).
-            hdr = (ctypes.c_uint32 * 10)(40, w, (-h) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)
-            buf = ctypes.create_string_buffer(w * h * 4)
-            gdi.GetDIBits(mdc, bmp, 0, h, buf, hdr, 0)
-        finally:
-            gdi.DeleteObject(bmp)
-            gdi.DeleteDC(mdc)
-            u32.ReleaseDC(None, sdc)
-        img = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+        img = print_window(self.main, r.right - r.left, r.bottom - r.top)
         if not view_only:
             return img
         p = wt.POINT(0, 0)
@@ -365,12 +412,157 @@ class App:
         x, y = p.x - r.left, p.y - r.top
         return img.crop((x, y, x + vw, y + vh))
 
+    def send(self, line, settle=0.3):
+        """Sends a test command line (`verb argument`) through WM_COPYDATA;
+        returns whether the app took it."""
+        data = ctypes.create_unicode_buffer(line)
+        cds = COPYDATASTRUCT(TEST_COMMAND, len(line) * 2, ctypes.cast(data, ctypes.c_void_p))
+        taken = u32.SendMessageW(self.main, WM_COPYDATA, 0, ctypes.addressof(cds))
+        time.sleep(settle)
+        return bool(taken)
+
+    def answer(self, a):
+        """Queues the answer to the next message box: yes, no, cancel or ok."""
+        return self.send(f"answer {a}", settle=0)
+
+    def file(self, path=None):
+        """Queues the path the next file dialog returns; None cancels it."""
+        return self.send(f"file {path or ''}".rstrip(), settle=0)
+
+    def command(self, name, settle=0.8):
+        """Runs a menu command: new, open, save, save-as, exit, cut, copy,
+        paste, copy-to, paste-from, get-colors, save-colors, select-all."""
+        return self.send(f"command {name}", settle=settle)
+
+    def drop(self, path, settle=0.8):
+        """Drops a file on the window, as Explorer does."""
+        return self.send(f"drop {os.path.abspath(path)}", settle=settle)
+
+    def messages(self):
+        """The message boxes shown so far: (text, answer) pairs."""
+        try:
+            with open(os.path.join(self.data_dir, "messages.log"), encoding="utf-8") as f:
+                return [tuple(line.rstrip("\n").split("\t")) for line in f]
+        except FileNotFoundError:
+            return []
+
+    # ---- Dialogs and tool windows.
+
+    def windows(self, cls):
+        """The app's visible top-level windows of class `cls` (DIALOG,
+        TOOL or DROP_LIST), topmost first."""
+        found = []
+
+        def cb(h, lp):
+            p = wt.DWORD()
+            u32.GetWindowThreadProcessId(h, ctypes.byref(p))
+            buf = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(h, buf, 64)
+            if p.value == self.proc.pid and buf.value == cls and u32.IsWindowVisible(h):
+                found.append(h)
+            return True
+
+        u32.EnumWindows(WNDENUMPROC(cb), 0)
+        return found
+
+    def wait_window(self, cls, before=(), timeout=5.0, settle=0.3):
+        """The first window of class `cls` not in `before` to appear."""
+        end = time.time() + timeout
+        while time.time() < end:
+            new = [w for w in self.windows(cls) if w not in before]
+            if new:
+                time.sleep(settle)
+                return new[0]
+            time.sleep(0.02)
+        raise RuntimeError(f"no new {cls} window appeared")
+
+    def wait_closed(self, hwnd, timeout=5.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if not u32.IsWindow(hwnd) or not u32.IsWindowVisible(hwnd):
+                return
+            time.sleep(0.02)
+        raise RuntimeError("the window did not close")
+
+    def open_dialog(self, name, settle=0.3):
+        """Runs menu command `name` (`command`'s names) that opens a modal
+        dialog, and returns the dialog's window. The app answers the
+        WM_COPYDATA only once the command returns, when the dialog has
+        closed, so it goes from a thread of its own."""
+        before = self.windows(DIALOG)
+        t = threading.Thread(target=self.send, args=(f"command {name}",), kwargs={"settle": 0}, daemon=True)
+        t.start()
+        return self.wait_window(DIALOG, before, settle=settle)
+
+    def window_title(self, hwnd):
+        buf = ctypes.create_unicode_buffer(256)
+        u32.GetWindowTextW(hwnd, buf, 256)
+        return buf.value
+
+    def look_active(self, hwnd, active=True, settle=0.2):
+        """Draws `hwnd`'s caption active (or inactive) without activating
+        it: the app runs `--noactivate`, so its captions are otherwise
+        drawn inactive."""
+        u32.PostMessageW(hwnd, WM_NCACTIVATE, 1 if active else 0, 0)
+        time.sleep(settle)
+
+    def char(self, hwnd, text, settle=0.2):
+        """Types `text` into window `hwnd` as posted WM_CHAR."""
+        for ch in text:
+            units = ch.encode("utf-16-le")
+            for i in range(0, len(units), 2):
+                u32.PostMessageW(hwnd, WM_CHAR, int.from_bytes(units[i : i + 2], "little"), 1)
+        time.sleep(settle)
+
+    def mnemonic(self, hwnd, ch, settle=0.2):
+        """Alt+`ch` in window `hwnd`: the WM_SYSCHAR a dialog's mnemonic
+        takes."""
+        u32.PostMessageW(hwnd, WM_SYSCHAR, ord(ch), 1 | (1 << 29))
+        time.sleep(settle)
+
+    def click(self, hwnd, x, y, double=False, settle=0.2):
+        """A left click at client point x, y of window `hwnd`."""
+        u32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam(x, y))
+        u32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam(x, y))
+        if double:
+            u32.PostMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, lparam(x, y))
+            u32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def drag(self, hwnd, points, settle=0.2):
+        """Press at the first client point of window `hwnd`, move through
+        the rest, release at the last."""
+        u32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam(*points[0]))
+        for p in points[1:]:
+            u32.PostMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, lparam(*p))
+        u32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam(*points[-1]))
+        time.sleep(settle)
+
+    def hit_test(self, x, y):
+        """What the main window's WM_NCHITTEST answers for screen point
+        x, y: HTCAPTION, HTMAXBUTTON and the others."""
+        return u32.SendMessageW(self.main, WM_NCHITTEST, 0, lparam(x, y))
+
+    def capture_window(self, hwnd):
+        """Window `hwnd` (a dialog, a tool window) as DWM composes it."""
+        r = wt.RECT()
+        u32.GetWindowRect(hwnd, ctypes.byref(r))
+        return print_window(hwnd, r.right - r.left, r.bottom - r.top)
+
+    def title(self):
+        buf = ctypes.create_unicode_buffer(512)
+        u32.GetWindowTextW(self.main, buf, 512)
+        return buf.value
+
     def close(self):
         u32.PostMessageW(self.main, WM_CLOSE, 0, 0)
         try:
             self.proc.wait(5)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        if self.own_data_dir:
+            shutil.rmtree(self.data_dir, ignore_errors=True)
 
 
 def main():

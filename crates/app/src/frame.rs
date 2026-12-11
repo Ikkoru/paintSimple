@@ -340,7 +340,7 @@ pub fn paint(hwnd: HWND) {
         return;
     }
     let g = geometry(hwnd);
-    let t = crate::ui::theme();
+    let t = crate::ui::theme_colors();
     let title = window_text(hwnd);
     let press = PRESS.get();
     let pressed = |b: Button| press == Some((b, true));

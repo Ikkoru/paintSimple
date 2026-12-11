@@ -182,8 +182,13 @@ struct FontsLogic {
 
 impl FontsLogic {
     /// Applies `font` to the text box once the toolbar is free, then
-    /// gives the keyboard back to the picture.
-    fn apply(&mut self, form: &Form, font: Font) -> Action {
+    /// gives the keyboard back to the picture. Not while a file is read
+    /// or written, when the picture must not change (`files::busy`).
+    fn apply(&mut self, form: &mut Form, font: Font) -> Action {
+        if crate::files::busy() {
+            self.show(form);
+            return Action::None;
+        }
         self.shown = font.clone();
         let hwnd = form.hwnd;
         Action::Later(Box::new(move || {
@@ -306,6 +311,12 @@ impl Logic for HistoryLogic {
             }
             (LIST, Event::Selected(k) | Event::Activate(k)) => {
                 let Some(&node) = self.ids.get(k) else { return Action::None };
+                // While a file is read or written the picture must not
+                // change: the list goes back to the current state.
+                if crate::files::busy() {
+                    self.built = None;
+                    return Action::Later(Box::new(|| refresh_history(true)));
+                }
                 Action::Later(Box::new(move || crate::ui::editor_do(|ed, _| ed.go_to(node))))
             }
             _ => Action::None,

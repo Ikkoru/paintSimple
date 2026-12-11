@@ -91,14 +91,17 @@ Start-Sleep 1
 
 paintSimple's drawing window has class `paintSimple.View`; its measurement options are listed in [crates/app/src/args.rs](../../crates/app/src/args.rs). It turns off DWM's open animation for its own window unless started with `--transitions`; `--topmost` keeps other windows from covering it during a latency session; `--timing-log <file>` records, among its own start-up marks, every change of the swap chain's present mode (composed, overlay, independent flip). Its release build is `target\release\paintSimple.exe` under the repository root.
 
+Pass `--data-dir` an empty folder of the measurement's own, so the owner's saved settings (a theme, a window place, a palette) do not change what is measured, and `--unattended` where the session draws, so the close afterwards discards the strokes instead of waiting on "Save changes?".
+
 ```powershell
 $app = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\target\release\paintSimple.exe"
+$data = (New-Item -ItemType Directory -Force "$env:TEMP\paintSimple-measure").FullName
 
 # start-up to window and to the first frame showing the grey workspace above and left of the centred image
-& $psh startup --exe $app --args "--noactivate --topmost --pos 100,100,1000,700 --presenter gdi" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '2,2' --expect 808080
+& $psh startup --exe $app --args "--noactivate --topmost --pos 100,100,1000,700 --presenter gdi --data-dir `"$data`"" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '2,2' --expect 808080
 
 # click to frame: start paintSimple, measure, close it
-$p = Start-Process $app -ArgumentList '--noactivate --topmost --pos 100,100,1000,700 --presenter flip' -PassThru
+$p = Start-Process $app -ArgumentList "--noactivate --topmost --pos 100,100,1000,700 --presenter flip --unattended --data-dir `"$data`"" -PassThru
 Start-Sleep 1.5
 & $psh latency --class paintSimple.View --runs 900
 $p.CloseMainWindow()

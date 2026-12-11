@@ -1,0 +1,350 @@
+//! Settings kept between runs: `settings.ini` in `%APPDATA%\paintSimple`
+//! (PLAN.md, Name), or in the folder `--data-dir` names.
+//!
+//! One `key=value` per line, UTF-8, `#` starts a comment; `recent` repeats,
+//! newest first. A value that does not parse leaves its setting at the
+//! default, and keys this version does not know are written back as they
+//! were, so a newer version's settings survive an older one. The file is
+//! written whole to a temporary file that is then renamed over it, so a
+//! crash while writing leaves the previous file.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use paint_core::editor::{DEFAULT_PALETTE, Font};
+
+use crate::shared::ThemeId;
+use crate::ui::Parts;
+
+pub const FILE: &str = "settings.ini";
+
+/// The File menu's recent files: Paint 98 lists four.
+pub const MAX_RECENT: usize = 4;
+
+/// The main window's last place: its normal (restored) rectangle in
+/// screen pixels, and whether it was maximized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub theme: ThemeId,
+    /// What View shows; Fullscreen is never kept.
+    pub parts: Parts,
+    pub window: Option<Placement>,
+    /// Newest first, at most [`MAX_RECENT`].
+    pub recent: Vec<PathBuf>,
+    /// The colour box, when it differs from the default palette.
+    pub palette: Option<Vec<u32>>,
+    /// The text tool's font.
+    pub font: Font,
+    /// Lines this version does not read, kept in order.
+    unknown: Vec<(String, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeId::ClassicLight,
+            parts: Parts::default(),
+            window: None,
+            recent: Vec::new(),
+            palette: None,
+            font: Font::default(),
+            unknown: Vec::new(),
+        }
+    }
+}
+
+fn flag(v: &str) -> Option<bool> {
+    match v {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// `RRGGBB` (opaque) or `AARRGGBB`.
+fn color(v: &str) -> Option<u32> {
+    let n = u32::from_str_radix(v, 16).ok()?;
+    match v.len() {
+        6 => Some(0xFF00_0000 | n),
+        8 => Some(n),
+        _ => None,
+    }
+}
+
+fn color_text(c: u32) -> String {
+    if c >> 24 == 0xFF { format!("{:06X}", c & 0xFF_FFFF) } else { format!("{c:08X}") }
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        let mut maximized = false;
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let (key, v) = (key.trim(), value.trim());
+            // A known key with a bad value is dropped: the default stands,
+            // and the next write replaces it.
+            let set = |slot: &mut bool| {
+                if let Some(b) = flag(v) {
+                    *slot = b;
+                }
+            };
+            match key {
+                "theme" => s.theme = ThemeId::from_key(v).unwrap_or(s.theme),
+                "tool-box" => set(&mut s.parts.tool_box),
+                "color-box" => set(&mut s.parts.color_box),
+                "status-bar" => set(&mut s.parts.status_bar),
+                "text-toolbar" => set(&mut s.parts.text_toolbar),
+                "thumbnail" => set(&mut s.parts.thumbnail),
+                "window" => {
+                    let n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                    if let [x, y, w, h] = n[..]
+                        && w > 0
+                        && h > 0
+                    {
+                        s.window = Some(Placement { x, y, w, h, maximized: false });
+                    }
+                }
+                "maximized" => set(&mut maximized),
+                "recent" => {
+                    if !v.is_empty() && s.recent.len() < MAX_RECENT {
+                        s.recent.push(PathBuf::from(v));
+                    }
+                }
+                "palette" => {
+                    let p: Option<Vec<u32>> = v.split(',').map(|c| color(c.trim())).collect();
+                    s.palette = p.filter(|p| !p.is_empty()).or(s.palette.take());
+                }
+                "font" if !v.is_empty() => s.font.family = v.to_string(),
+                "font-size" => {
+                    if let Some(n) = v.parse().ok().filter(|n| (1..=4096).contains(n)) {
+                        s.font.size_pt = n;
+                    }
+                }
+                "font-bold" => set(&mut s.font.bold),
+                "font-italic" => set(&mut s.font.italic),
+                "font-underline" => set(&mut s.font.underline),
+                "font-antialias" => set(&mut s.font.antialias),
+                "font" => {}
+                _ => s.unknown.push((key.to_string(), v.to_string())),
+            }
+        }
+        if let Some(p) = &mut s.window {
+            p.maximized = maximized;
+        }
+        s
+    }
+
+    pub fn to_text(&self) -> String {
+        let b = |v: bool| if v { "1" } else { "0" };
+        let mut out = String::from("# paintSimple settings\n");
+        let mut put = |k: &str, v: &str| {
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+            out.push('\n');
+        };
+        put("theme", self.theme.key());
+        put("tool-box", b(self.parts.tool_box));
+        put("color-box", b(self.parts.color_box));
+        put("status-bar", b(self.parts.status_bar));
+        put("text-toolbar", b(self.parts.text_toolbar));
+        put("thumbnail", b(self.parts.thumbnail));
+        if let Some(p) = self.window {
+            put("window", &format!("{},{},{},{}", p.x, p.y, p.w, p.h));
+            put("maximized", b(p.maximized));
+        }
+        for r in &self.recent {
+            put("recent", &r.to_string_lossy());
+        }
+        if let Some(p) = &self.palette {
+            put("palette", &p.iter().map(|&c| color_text(c)).collect::<Vec<_>>().join(","));
+        }
+        put("font", &self.font.family);
+        put("font-size", &self.font.size_pt.to_string());
+        put("font-bold", b(self.font.bold));
+        put("font-italic", b(self.font.italic));
+        put("font-underline", b(self.font.underline));
+        put("font-antialias", b(self.font.antialias));
+        for (k, v) in &self.unknown {
+            put(k, v);
+        }
+        out
+    }
+
+    /// The palette to keep: `None` when it is the default one.
+    pub fn palette_to_keep(palette: &[u32]) -> Option<Vec<u32>> {
+        (palette != DEFAULT_PALETTE).then(|| palette.to_vec())
+    }
+}
+
+/// Reads the settings in `dir`; defaults where the file is missing or
+/// unreadable.
+pub fn load(dir: &Path) -> Settings {
+    match std::fs::read(dir.join(FILE)) {
+        Ok(bytes) => Settings::parse(&String::from_utf8_lossy(&bytes)),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// Writes the settings to `dir`, creating it, through a temporary file
+/// renamed over the old one.
+pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    write_atomic(&dir.join(FILE), s.to_text().as_bytes())
+}
+
+/// Writes `bytes` to `path` so that a reader sees the old file or the new
+/// one, never part of either: a temporary file beside it, flushed to disk,
+/// renamed over it (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, atomic
+/// on one NTFS volume). The temporary name is unique to the process and
+/// the call, so two writers of one file never share it.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Puts `path` first in `list`, removing an earlier entry for the same file
+/// (paths compare without regard to case, as Windows names files), and
+/// keeps at most [`MAX_RECENT`].
+pub fn add_recent(list: &mut Vec<PathBuf>, path: &Path) {
+    list.retain(|p| !same_path(p, path));
+    list.insert(0, path.to_path_buf());
+    list.truncate(MAX_RECENT);
+}
+
+/// Drops `path` from `list`.
+pub fn remove_recent(list: &mut Vec<PathBuf>, path: &Path) {
+    list.retain(|p| !same_path(p, path));
+}
+
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("paintSimple-settings-test-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn round_trip() {
+        let s = Settings {
+            theme: ThemeId::Occult,
+            parts: Parts { tool_box: false, text_toolbar: true, ..Parts::default() },
+            window: Some(Placement { x: -1900, y: 20, w: 900, h: 640, maximized: true }),
+            recent: vec![PathBuf::from(r"C:\Pictures\a b.png"), PathBuf::from(r"D:\x=y\é.bmp")],
+            palette: Some(vec![0xFF00_0000, 0x80FF_FFFF, 0xFF12_3456]),
+            font: Font { family: "Comic Sans MS".into(), size_pt: 36, bold: true, ..Font::default() },
+            unknown: vec![],
+        };
+        assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn empty_and_missing_give_defaults() {
+        assert_eq!(Settings::parse(""), Settings::default());
+        assert_eq!(load(Path::new(r"C:\nonexistent\paintSimple\nowhere")), Settings::default());
+    }
+
+    #[test]
+    fn bad_values_leave_defaults() {
+        let s = Settings::parse(
+            "theme=plaid\ntool-box=maybe\nwindow=1,2,3\npalette=00000G,FFFFFF\nfont-size=0\nfont-size=99999\n",
+        );
+        assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn unknown_keys_survive() {
+        let text = "\u{FEFF}# comment\r\nfuture-thing = 42\r\ntheme=classic-dark\r\nno equals sign\r\n";
+        let s = Settings::parse(text);
+        assert_eq!(s.theme, ThemeId::ClassicDark);
+        let again = Settings::parse(&s.to_text());
+        assert_eq!(again, s);
+        assert!(s.to_text().contains("\nfuture-thing=42\n"));
+    }
+
+    #[test]
+    fn maximized_without_window_is_ignored_and_recent_is_capped() {
+        let mut text = String::from("maximized=1\n");
+        for i in 0..6 {
+            text.push_str(&format!("recent=C:\\{i}.png\n"));
+        }
+        let s = Settings::parse(&text);
+        assert_eq!(s.window, None);
+        assert_eq!(s.recent.len(), MAX_RECENT);
+        assert_eq!(s.recent[0], PathBuf::from(r"C:\0.png"));
+    }
+
+    #[test]
+    fn save_then_load_and_no_temporary_left() {
+        let dir = scratch();
+        let s = Settings { theme: ThemeId::ClassicDark, ..Settings::default() };
+        save(&dir, &s).unwrap();
+        assert_eq!(load(&dir), s);
+        // Overwriting goes through the rename too.
+        let s2 = Settings { theme: ThemeId::Occult, ..Settings::default() };
+        save(&dir, &s2).unwrap();
+        assert_eq!(load(&dir), s2);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(FILE)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recent_list() {
+        let mut l = Vec::new();
+        for p in [r"C:\a.png", r"C:\b.png", r"C:\c.png", r"C:\d.png", r"C:\e.png"] {
+            add_recent(&mut l, Path::new(p));
+        }
+        let names = |l: &[PathBuf]| l.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&l), [r"C:\e.png", r"C:\d.png", r"C:\c.png", r"C:\b.png"]);
+        // Opening one again moves it first, whatever its case.
+        add_recent(&mut l, Path::new(r"c:\C.PNG"));
+        assert_eq!(names(&l), [r"c:\C.PNG", r"C:\e.png", r"C:\d.png", r"C:\b.png"]);
+        remove_recent(&mut l, Path::new(r"C:\E.png"));
+        assert_eq!(names(&l), [r"c:\C.PNG", r"C:\d.png", r"C:\b.png"]);
+    }
+
+    #[test]
+    fn default_palette_is_not_kept() {
+        assert_eq!(Settings::palette_to_keep(&DEFAULT_PALETTE), None);
+        let mut p = DEFAULT_PALETTE.to_vec();
+        p[3] = 0xFF12_3456;
+        assert_eq!(Settings::palette_to_keep(&p), Some(p));
+    }
+}

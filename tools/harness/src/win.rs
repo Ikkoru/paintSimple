@@ -14,7 +14,11 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::Media::timeBeginPeriod;
+use windows::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::Threading::PROCESS_VM_READ;
 use windows::Win32::System::Threading::{
     CreateProcessW, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -27,8 +31,9 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EnumChildWindows,
@@ -221,6 +226,14 @@ pub fn foreground() -> Hwnd {
 pub fn window_from_point(x: i32, y: i32) -> Hwnd {
     // SAFETY: plain query.
     unsafe { WindowFromPoint(POINT { x, y }) }.0 as Hwnd
+}
+
+/// The top-level window `w` belongs to (itself if it is one). Windows 11
+/// Paint and browsers put their content in child windows of their own
+/// processes, so "is this point on the measured program" compares roots.
+pub fn root(w: Hwnd) -> Hwnd {
+    // SAFETY: plain query; a null result means `w` is no window.
+    unsafe { GetAncestor(hw(w), GA_ROOT) }.0 as Hwnd
 }
 
 /// The first window of class `class`, top-level or child, preferring one
@@ -623,4 +636,54 @@ pub fn send_mouse(x: i32, y: i32, extra: MOUSE_EVENT_FLAGS) -> Res<()> {
 
 pub const LEFT_DOWN: MOUSE_EVENT_FLAGS = MOUSEEVENTF_LEFTDOWN;
 pub const LEFT_UP: MOUSE_EVENT_FLAGS = MOUSEEVENTF_LEFTUP;
+pub const RIGHT_DOWN: MOUSE_EVENT_FLAGS = MOUSEEVENTF_RIGHTDOWN;
+pub const RIGHT_UP: MOUSE_EVENT_FLAGS = MOUSEEVENTF_RIGHTUP;
 pub const NO_BUTTON: MOUSE_EVENT_FLAGS = MOUSE_EVENT_FLAGS(0);
+
+/// Presses the keys of a chord in order and releases them in reverse,
+/// in one `SendInput` call so nothing can come between them. Each key is
+/// (virtual key, extended); the extended flag tells navigation keys
+/// (Page Up, Insert, arrows) from their number-pad twins.
+pub fn send_chord(keys: &[(u16, bool)]) -> Res<()> {
+    let event = |vk: u16, ext: bool, up: bool| {
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if ext {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            },
+        }
+    };
+    let mut inputs: Vec<INPUT> = keys.iter().map(|&(vk, ext)| event(vk, ext, false)).collect();
+    inputs.extend(keys.iter().rev().map(|&(vk, ext)| event(vk, ext, true)));
+    // SAFETY: fully initialised INPUTs and their size.
+    let n = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    if n as usize == inputs.len() {
+        Ok(())
+    } else {
+        Err("SendInput was blocked (UIPI, or another desktop is active)".into())
+    }
+}
+
+/// A process's private bytes now and its peak, from
+/// `GetProcessMemoryInfo`, in bytes.
+pub fn process_memory(pid: u32) -> Option<(u64, u64)> {
+    // SAFETY: plain call; the handle is closed below.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid) }.ok()?;
+    let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+    // SAFETY: `c` is a PROCESS_MEMORY_COUNTERS_EX whose `cb` gives its
+    // size; the call fills at most that many bytes.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(h, &mut c as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS, c.cb)
+    }
+    .as_bool();
+    // SAFETY: the handle was opened above and is closed once.
+    let _ = unsafe { CloseHandle(h) };
+    ok.then_some((c.PrivateUsage as u64, c.PeakPagefileUsage as u64))
+}

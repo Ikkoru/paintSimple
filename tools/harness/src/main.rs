@@ -5,6 +5,7 @@
 //! `QueryPerformanceCounter`, the clock Desktop Duplication stamps its
 //! frames with. README.md describes what each subcommand measures.
 
+mod action;
 mod args;
 mod clock;
 mod display;
@@ -75,6 +76,7 @@ fn main() -> ExitCode {
     let result = match cmd.as_str() {
         "startup" => startup::run(rest),
         "latency" => latency::run(rest),
+        "action" => action::run(rest),
         "target" => target::run(rest),
         "monitors" => display::run(rest),
         "selfcheck" => selfcheck::run(rest),

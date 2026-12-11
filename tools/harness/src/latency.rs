@@ -19,7 +19,7 @@ const WHITE: u32 = 0xFF_FFFF;
 const BLACK: u32 = 0;
 
 /// Reads every frame already waiting, so slot 0 holds the latest image.
-fn drain(d: &mut Duplicator) -> Res<()> {
+pub fn drain(d: &mut Duplicator) -> Res<()> {
     for _ in 0..16 {
         if let Acquired::Timeout = d.acquire(0, 0)? {
             return Ok(());
@@ -34,8 +34,9 @@ fn make_lparam(x: i32, y: i32) -> isize {
 
 /// Moves the real pointer to (x, y) and waits until Windows reports it
 /// there, so the click that follows cannot land elsewhere.
-fn move_pointer(w: Hwnd, x: i32, y: i32) -> Res<()> {
-    if win::window_from_point(x, y) != w {
+pub fn move_pointer(w: Hwnd, x: i32, y: i32) -> Res<()> {
+    let on_target = || win::root(win::window_from_point(x, y)) == win::root(w);
+    if !on_target() {
         return Err(format!("({x},{y}) is not on the measured window (covered?); stopped before clicking"));
     }
     win::send_mouse(x, y, win::NO_BUTTON)?;
@@ -49,7 +50,7 @@ fn move_pointer(w: Hwnd, x: i32, y: i32) -> Res<()> {
         }
         std::thread::yield_now();
     }
-    if win::window_from_point(x, y) != w {
+    if !on_target() {
         return Err(format!("({x},{y}) is no longer on the measured window; stopped before clicking"));
     }
     Ok(())

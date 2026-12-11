@@ -165,8 +165,9 @@ pub(crate) fn up(ed: &mut Editor, view: &mut View, p: Pointer, r: &mut Response)
     let Some(d) = ed.canvas.drag.take() else { return };
     r.status = true;
     if (d.rect.w, d.rect.h) == (ed.doc.width() as i32, ed.doc.height() as i32) {
-        // jspaint makes no step for a resize to the same size, and an
-        // unchanged size means an unchanged corner too: one side moves.
+        // jspaint makes no step for a resize to the same size. A handle
+        // moves one side of each axis at most, so the same size is the
+        // same canvas.
         return;
     }
     // A polygon or curve in progress is in the old image's coordinates.
@@ -185,9 +186,10 @@ pub(crate) fn up(ed: &mut Editor, view: &mut View, p: Pointer, r: &mut Response)
 
     // The image pixel under the pointer keeps its screen position; at a
     // zoom that is no whole multiple, pixels elsewhere may move by one
-    // screen pixel. Growing at the top or left of an image that fits in
-    // the view, or cropping there, needs a scroll below zero: the clamp
-    // keeps the image at the view's top left, as Paint does.
+    // screen pixel. Where the scroll cannot go that far (growing an image
+    // that still fits in the view, or cropping at the top or left, whose
+    // edge is on screen), the clamp keeps the image at the view's top
+    // left, as Paint does, and the content moves.
     let (ix, iy) = view.screen_to_image(p.sx, p.sy);
     let before = view.image_to_screen(ix, iy);
     view.image_w = d.rect.w;

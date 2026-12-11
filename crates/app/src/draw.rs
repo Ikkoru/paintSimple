@@ -124,6 +124,10 @@ pub fn fonts(dpi: u32) -> Fonts {
 /// The width and height `text` takes in `font`, `&` mnemonics left out
 /// when `prefix` is set.
 pub fn measure(font: HFONT, text: &str, prefix: bool) -> (i32, i32) {
+    // DrawTextW reads an empty string's dangling pointer: see `text`.
+    if text.is_empty() {
+        return (0, 0);
+    }
     MEASURE_DC.with(|&dc| {
         let mut w: Vec<u16> = text.encode_utf16().collect();
         let mut r = RECT::default();
@@ -165,6 +169,10 @@ pub fn char_edges(font: HFONT, text: &str) -> Vec<i32> {
 /// Lines of `text` broken to fit `max_w` pixels in `font` (DrawText's
 /// word break), as the rectangle they need.
 pub fn measure_wrapped(font: HFONT, text: &str, max_w: i32) -> (i32, i32) {
+    // DrawTextW reads an empty string's dangling pointer: see `text`.
+    if text.is_empty() {
+        return (0, 0);
+    }
     MEASURE_DC.with(|&dc| {
         let mut w: Vec<u16> = text.encode_utf16().collect();
         let mut r = rc(0, 0, max_w, 0);
@@ -241,10 +249,6 @@ impl Surface {
         false
     }
 
-    pub fn dc(&self) -> HDC {
-        self.dc
-    }
-
     /// Copies `src` (surface pixels) to `(x, y)` of `to`.
     pub fn blit(&self, to: HDC, x: i32, y: i32, src: RECT) {
         // SAFETY: both DCs are valid for the call.
@@ -256,7 +260,16 @@ impl Surface {
         if self.bits.is_null() {
             return None;
         }
-        Some(Painter { bits: self.bits, w: self.w, h: self.h, dc: self.dc, s: s.max(1), t, gdi: true, _surface: PhantomData })
+        Some(Painter {
+            bits: self.bits,
+            w: self.w,
+            h: self.h,
+            dc: self.dc,
+            s: s.max(1),
+            t,
+            gdi: true,
+            _surface: PhantomData,
+        })
     }
 
     fn free(&mut self) {
@@ -308,8 +321,17 @@ impl Glyph {
 
 const CLOSE: [&str; 7] = ["kk....kk", ".kk..kk.", "..kkkk..", "...kk...", "..kkkk..", ".kk..kk.", "kk....kk"];
 const MINIMIZE: [&str; 2] = ["kkkkkk", "kkkkkk"];
-const MAXIMIZE: [&str; 9] =
-    ["kkkkkkkkk", "kkkkkkkkk", "k.......k", "k.......k", "k.......k", "k.......k", "k.......k", "k.......k", "kkkkkkkkk"];
+const MAXIMIZE: [&str; 9] = [
+    "kkkkkkkkk",
+    "kkkkkkkkk",
+    "k.......k",
+    "k.......k",
+    "k.......k",
+    "k.......k",
+    "k.......k",
+    "k.......k",
+    "kkkkkkkkk",
+];
 const RESTORE: [&str; 9] =
     ["..kkkkkk", "..kkkkkk", "..k....k", "kkkkkk.k", "kkkkkk.k", "k....kkk", "k....k..", "k....k..", "kkkkkk.."];
 const SMALL_CLOSE: [&str; 5] = ["kk..kk", ".kkkk.", "..kk..", ".kkkk.", "kk..kk"];
@@ -335,6 +357,33 @@ const RADIO_DOT: [&str; 4] = [".kk.", "kkkk", "kkkk", ".kk."];
 const CHECK: [&str; 7] = ["......k", ".....kk", "k...kkk", "kk.kkk.", "kkkkk..", ".kkk...", "..k...."];
 /// A drop-down arrow, as on a combo box's button and a scroll bar's.
 pub const ARROW_DOWN: [&str; 4] = ["kkkkkkk", ".kkkkk.", "..kkk..", "...k..."];
+/// 98.css's slider thumb (`indicator-horizontal.svg`): `h` ButtonHilight,
+/// `f` ButtonFace, `s` ButtonShadow, `k` ButtonDkShadow.
+const SLIDER_THUMB: [&str; 21] = [
+    "hhhhhhhhhhk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    "hffffffffsk",
+    ".hffffffsk.",
+    "..hffffsk..",
+    "...hffsk...",
+    "....hsk....",
+    ".....k.....",
+];
+/// A slider thumb's size at 100%.
+pub const SLIDER_THUMB_SIZE: (i32, i32) = (11, 21);
 
 /// Size of a radio button's circle and a check box's box, at 100%.
 pub const RADIO_SIZE: i32 = 12;
@@ -359,10 +408,6 @@ pub struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    pub fn dc(&self) -> HDC {
-        self.dc
-    }
-
     /// The pixels for the CPU, after GDI has finished its queued work.
     fn px(&mut self) -> &mut [u32] {
         if self.gdi {
@@ -390,15 +435,6 @@ impl Painter<'_> {
             let row = (y * w) as usize;
             px[row + x0 as usize..row + x1 as usize].fill(c);
         }
-    }
-
-    /// The pixel at `(x, y)`, or 0 outside the surface.
-    pub fn get(&mut self, x: i32, y: i32) -> u32 {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h {
-            return 0;
-        }
-        let w = self.w;
-        self.px()[(y * w + x) as usize]
     }
 
     /// One `s`-thick ring of a bevel, as Windows draws one: the top-left
@@ -504,7 +540,7 @@ impl Painter<'_> {
         if w <= 0 || h <= 0 {
             return;
         }
-        let mut dot = |i: i32, j: i32, p: &mut Self| {
+        let dot = |i: i32, j: i32, p: &mut Self| {
             if (i + j) % 2 == 0 {
                 let (x, y) = (r.left + i * s, r.top + j * s);
                 p.fill(rc(x, y, x + s, y + s), c);
@@ -536,7 +572,14 @@ impl Painter<'_> {
 
     /// Part `(sx, sy, w, h)` of `sprite` at `(x, y)`, each pixel an `s`
     /// block; `map` gives the colour drawn for each opaque one.
-    pub fn sprite(&mut self, sprite: &Sprite, (sx, sy, w, h): (i32, i32, i32, i32), x: i32, y: i32, map: impl Fn(u32) -> u32) {
+    pub fn sprite(
+        &mut self,
+        sprite: &Sprite,
+        (sx, sy, w, h): (i32, i32, i32, i32),
+        x: i32,
+        y: i32,
+        map: impl Fn(u32) -> u32,
+    ) {
         let s = self.s;
         for j in 0..h.min(sprite.h - sy) {
             for i in 0..w.min(sprite.w - sx) {
@@ -560,6 +603,11 @@ impl Painter<'_> {
 
     /// `text` in `r` with DrawText's `flags`, in `color`.
     pub fn text(&mut self, r: RECT, text: &str, font: HFONT, color: u32, flags: DRAW_TEXT_FORMAT) {
+        // An empty slice reaches DrawTextW as a dangling pointer with a
+        // count of 0, which it reads anyway (an access violation).
+        if text.is_empty() {
+            return;
+        }
         let mut w: Vec<u16> = text.encode_utf16().collect();
         let mut r = r;
         // SAFETY: our memory DC; the font stays valid (fonts are kept for
@@ -652,7 +700,7 @@ impl Painter<'_> {
         let text_right = c.buttons.iter().map(|b| b.1.left).min().unwrap_or(c.rect.right) - 2 * s;
         if text_right > text_left {
             let r = rc(text_left, c.rect.top, text_right, c.rect.bottom);
-            self.text(r, &c.title, font, tc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | DT_LEFT);
+            self.text(r, c.title, font, tc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | DT_LEFT);
         }
         for &(g, r, pressed) in &c.buttons {
             self.caption_button(r, g, pressed, true);
@@ -698,6 +746,21 @@ impl Painter<'_> {
             let s = self.s;
             self.glyph(&RADIO_DOT, x + 4 * s, y + 4 * s, |ch| (ch == b'k').then_some(dot));
         }
+    }
+
+    /// A slider (trackbar) with its thumb's top-left at `(x, y)` and its
+    /// channel, 4 pixels tall, under the thumb's middle from `left` to
+    /// `right`.
+    pub fn slider(&mut self, left: i32, right: i32, x: i32, y: i32) {
+        let (s, t) = (self.s, self.t);
+        self.sunken(rc(left, y + 8 * s, right, y + 12 * s));
+        self.glyph(&SLIDER_THUMB, x, y, |ch| match ch {
+            b'h' => Some(t.hilight),
+            b'f' => Some(t.face),
+            b's' => Some(t.shadow),
+            b'k' => Some(t.dk_shadow),
+            _ => None,
+        });
     }
 
     /// A check box's box with its top-left at `(x, y)`.
@@ -782,7 +845,8 @@ mod tests {
     /// is a rectangle of pixels.
     #[test]
     fn glyphs_are_rectangular() {
-        for rows in [&CLOSE[..], &MINIMIZE, &MAXIMIZE, &RESTORE, &SMALL_CLOSE, &RADIO, &RADIO_DOT, &CHECK, &ARROW_DOWN] {
+        for rows in [&CLOSE[..], &MINIMIZE, &MAXIMIZE, &RESTORE, &SMALL_CLOSE, &RADIO, &RADIO_DOT, &CHECK, &ARROW_DOWN]
+        {
             assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{rows:?}");
         }
         assert_eq!(RADIO.len() as i32, RADIO_SIZE);
@@ -802,8 +866,8 @@ mod tests {
             let (rows, x, y) = g.art();
             assert!(x >= 2 && y >= 2, "{g:?}");
             // One pixel is left for the pressed shift.
-            assert!(x + rows[0].len() as i32 + 1 <= w - 2, "{g:?} too wide");
-            assert!(y + rows.len() as i32 + 1 <= h - 2, "{g:?} too tall");
+            assert!(x + (rows[0].len() as i32) < w - 2, "{g:?} too wide");
+            assert!(y + (rows.len() as i32) < h - 2, "{g:?} too tall");
         }
     }
 }

@@ -29,16 +29,16 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetMonitorInfoW,
-    GetWindowDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
-    ReleaseDC,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+    GetMonitorInfoW, GetWindowDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_FRAME, RDW_INVALIDATE,
+    RedrawWindow, ReleaseDC,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DefWindowProcW, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HICON, HTBOTTOM, HTBOTTOMLEFT,
-    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTNOWHERE, HTRIGHT, HTSYSMENU, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, ICONINFO, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE,
+    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTNOWHERE, HTRIGHT, HTSYSMENU,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, ICONINFO, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE,
     SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCPAINT, WM_SETICON,
@@ -83,7 +83,7 @@ fn scale_for(dpi: u32) -> i32 {
 }
 
 /// Where the parts of the frame are, in screen coordinates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geometry {
     pub scale: i32,
     /// The window rectangle.
@@ -238,7 +238,15 @@ pub fn set_hidden(main: HWND, hidden: bool) {
         // SAFETY: our own window; the frame change sends WM_NCCALCSIZE,
         // answered from HIDDEN without the app state.
         let _ = unsafe {
-            SetWindowPos(main, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+            SetWindowPos(
+                main,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
         };
     }
 }
@@ -258,12 +266,8 @@ pub fn init(hwnd: HWND) {
     // SAFETY: our own window; each value is a local of the attribute's
     // documented type and size.
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_NCRENDERING_POLICY,
-            (&raw const off).cast(),
-            size_of_val(&off) as u32,
-        );
+        let _ =
+            DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, (&raw const off).cast(), size_of_val(&off) as u32);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -365,7 +369,6 @@ pub fn paint(hwnd: HWND) {
             let Some(mut p) = surface.painter(g.scale, t) else { continue };
             let sh = |r: RECT| draw::offset(r, -strip.left, -strip.top);
             draw_frame(&mut p, &g, t, sh, &title, font, pressed);
-            drop(p);
             surface.blit(dc, strip.left - ox, strip.top - oy, rc(0, 0, w, h));
         }
     });

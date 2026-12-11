@@ -275,7 +275,7 @@ impl EditColors {
         let at = self.grid(id).focus;
         let to = match vk {
             v if v == VK_RIGHT.0 && at % 8 != 7 => at + 1,
-            v if v == VK_LEFT.0 && at % 8 != 0 => at - 1,
+            v if v == VK_LEFT.0 && !at.is_multiple_of(8) => at - 1,
             v if v == VK_DOWN.0 && at + 8 < n => at + 8,
             v if v == VK_UP.0 && at >= 8 => at - 8,
             v if v == VK_HOME.0 => 0,
@@ -480,13 +480,21 @@ pub fn run(owner: HWND, initial: u32) -> Option<u32> {
         Control::custom(LUM, (RIGHT_X + 202, 7, 12, RAINBOW_SIZE.1 + 2), false).disabled(),
         Control::custom(RESULT, (RIGHT_X + 10, 198, 60, 42), false),
         // Drawn by the logic; its text gives Alt+O.
-        Control::new(SOLID, Kind::Custom { focusable: false, fill: false }, (RIGHT_X + 10, 243, 60, 16), "Color|S&olid")
-            .disabled(),
+        Control::new(
+            SOLID,
+            Kind::Custom { focusable: false, fill: false },
+            (RIGHT_X + 10, 243, 60, 16),
+            "Color|S&olid",
+        )
+        .disabled(),
     ];
-    for (k, (label, field)) in ["Hu&e:", "&Sat:", "&Lum:", "&Red:", "&Green:", "Bl&ue:"].iter().zip(FIELDS).enumerate() {
+    for (k, (label, field)) in ["Hu&e:", "&Sat:", "&Lum:", "&Red:", "&Green:", "Bl&ue:"].iter().zip(FIELDS).enumerate()
+    {
         let (col, row) = ((k / 3) as i32, (k % 3) as i32);
         let y = 202 + row * 22;
-        controls.push(Control::label_id(FIELD_LABELS[k], label, (RIGHT_X + 63 + col * 80, y, 40, 20), Align::Right).disabled());
+        controls.push(
+            Control::label_id(FIELD_LABELS[k], label, (RIGHT_X + 63 + col * 80, y, 40, 20), Align::Right).disabled(),
+        );
         let fy = y + i32::from(row > 1);
         controls.push(Control::edit(field, (RIGHT_X + 106 + col * 80, fy, 25, 18), "", Filter::Digits, 3).disabled());
     }

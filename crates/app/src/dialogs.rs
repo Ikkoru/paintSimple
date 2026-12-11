@@ -5,25 +5,32 @@
 //! user chose, `None` on Cancel; the caller applies it. The dialogs'
 //! fields, limits and behaviour follow jspaint's (`src/functions.js`:
 //! `show_custom_zoom_window`, `image_flip_and_rotate`,
-//! `image_stretch_and_skew`, `image_attributes`); their layouts follow
-//! Windows 98 Paint's. See THIRD-PARTY-NOTICES.md.
+//! `image_stretch_and_skew`, `image_attributes`,
+//! `show_convert_to_black_and_white`); their layouts follow Windows 98
+//! Paint's. See THIRD-PARTY-NOTICES.md.
 
 use paint_core::Turn;
-use paint_core::editor::{Attributes, FlipRotate, StretchSkew};
-use windows::Win32::Foundation::HWND;
+use paint_core::editor::{Attributes, FlipRotate, MAX_PIXELS, StretchSkew};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MB_ICONASTERISK, MB_ICONEXCLAMATION, MB_ICONHAND,
-    MB_ICONQUESTION, MessageBeep, OIC_ERROR, OIC_INFORMATION, OIC_QUES, OIC_WARNING,
+    MB_ICONQUESTION, OIC_ERROR, OIC_INFORMATION, OIC_QUES, OIC_WARNING,
 };
 use windows::core::PCWSTR;
 
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
+};
+
 use crate::art;
-use crate::draw::{self, Align};
+use crate::draw::{self, Align, SLIDER_THUMB_SIZE};
 use crate::panel::{self, Action, Art, Control, Event, Form, IDCANCEL, IDOK, Item, Logic, Spec};
 use crate::widgets::{Filter, format_number};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(dead_code, reason = "the file flows' prompts and errors use the rest as they are built")]
 pub enum Buttons {
     Ok,
     OkCancel,
@@ -32,6 +39,7 @@ pub enum Buttons {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(dead_code, reason = "the file flows' prompts and errors use the rest as they are built")]
 pub enum Icon {
     Info,
     Warning,
@@ -137,13 +145,33 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: Buttons, icon:
     done.answer
 }
 
-/// jspaint's answer to a field that holds no number.
-fn alert_later(hwnd: HWND, text: &'static str, field: u32) -> Action {
+/// jspaint's answer to a field that holds no number: a message, then
+/// the field again.
+fn alert_later(hwnd: HWND, text: impl Into<String>, field: u32) -> Action {
+    let text = text.into();
     Action::Later(Box::new(move || {
-        message_box(hwnd, "paintSimple", text, Buttons::Ok, Icon::Warning);
+        message_box(hwnd, "paintSimple", &text, Buttons::Ok, Icon::Warning);
         // Back to the field, selected, to type it again.
         panel::with_form(hwnd, |form| form.focus_on(field));
     }))
+}
+
+/// The message for a result larger than the editor holds.
+fn too_large() -> String {
+    format!("The picture would be too large: paintSimple holds up to {} pixels.", group_digits(MAX_PIXELS))
+}
+
+/// `n` with its thousands separated by commas.
+fn group_digits(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if n < 0 { format!("-{out}") } else { out }
 }
 
 // ---- View > Zoom > Custom.
@@ -264,7 +292,7 @@ impl Logic for FlipLogic {
                 Action::None
             }
             (IDOK, Event::Click) => {
-                self.result = Some(if form.checked(FLIP_H) {
+                let op = if form.checked(FLIP_H) {
                     FlipRotate::FlipHorizontal
                 } else if form.checked(FLIP_V) {
                     FlipRotate::FlipVertical
@@ -275,7 +303,13 @@ impl Logic for FlipLogic {
                         return alert_later(form.hwnd, "Please enter a number.", ANGLE_FIELD);
                     };
                     rotation(deg)
-                });
+                };
+                // Turning by an angle grows the picture to hold it.
+                if crate::ui::with_editor(|ed, _| ed.flip_rotate_size(op)) == Some(None) {
+                    let field = if matches!(op, FlipRotate::RotateDegrees(_)) { ANGLE_FIELD } else { ROTATE };
+                    return alert_later(form.hwnd, too_large(), field);
+                }
+                self.result = Some(op);
                 Action::Close
             }
             _ => Action::None,
@@ -296,7 +330,8 @@ fn rotation(deg: f64) -> FlipRotate {
 
 /// Image > Flip/Rotate.
 pub fn flip_rotate(owner: HWND) -> Option<FlipRotate> {
-    let sub = |id: u32, text: &str, y: i32, on: bool| Control::radio(id, text, (40, y, 80, 16), 2, on).disabled().waking();
+    let sub =
+        |id: u32, text: &str, y: i32, on: bool| Control::radio(id, text, (40, y, 80, 16), 2, on).disabled().waking();
     let controls = vec![
         Control::group("Flip or rotate", (8, 6, 192, 156)),
         Control::radio(FLIP_H, "&Flip horizontal", (18, 24, 170, 16), 1, true),
@@ -336,8 +371,8 @@ impl Logic for StretchLogic {
                 for (k, (field, lo, hi, range)) in [
                     (STRETCH_X, 1, 5000, "Please enter a stretch from 1% to 5000%."),
                     (STRETCH_Y, 1, 5000, "Please enter a stretch from 1% to 5000%."),
-                    (SKEW_X, -89, 89, "Please enter a skew from -89 to 89 degrees."),
-                    (SKEW_Y, -89, 89, "Please enter a skew from -89 to 89 degrees."),
+                    (SKEW_X, -90, 90, "Please enter a skew from -90 to 90 degrees."),
+                    (SKEW_Y, -90, 90, "Please enter a skew from -90 to 90 degrees."),
                 ]
                 .into_iter()
                 .enumerate()
@@ -351,12 +386,23 @@ impl Logic for StretchLogic {
                     }
                     v[k] = n;
                 }
-                self.result = Some(StretchSkew {
+                let op = StretchSkew {
                     stretch_x: v[0] as u32,
                     stretch_y: v[1] as u32,
                     skew_x: v[2] as i32,
                     skew_y: v[3] as i32,
-                });
+                };
+                // A skew near 90 degrees, or a large stretch, can make a
+                // picture larger than the editor holds.
+                if crate::ui::with_editor(|ed, _| ed.stretch_skew_size(op)) == Some(None) {
+                    let field = match (op.skew_x.abs(), op.skew_y.abs()) {
+                        (0, 0) => STRETCH_X,
+                        (x, y) if x >= y => SKEW_X,
+                        _ => SKEW_Y,
+                    };
+                    return alert_later(hwnd, too_large(), field);
+                }
+                self.result = Some(op);
                 Action::Close
             }
             _ => Action::None,
@@ -461,6 +507,9 @@ impl Logic for AttributesLogic {
                         return alert_later(hwnd, "Please enter a size from 1 to 65535 pixels.", field);
                     }
                 }
+                if self.px.0.trunc() * self.px.1.trunc() > MAX_PIXELS as f64 {
+                    return alert_later(hwnd, too_large(), WIDTH);
+                }
                 UNIT.set(self.unit);
                 self.result = Some(Attributes {
                     width: self.px.0.trunc() as u32,
@@ -521,6 +570,94 @@ pub fn attributes(owner: HWND, current: Attributes) -> Option<Attributes> {
         }
     }
     panel::modal(owner, spec, controls, Some(WIDTH), logic).result
+}
+
+// ---- Image > Attributes > Black and white: the threshold.
+
+const SLIDER: u32 = 10;
+/// The slider's thumb travels between its ends less half a thumb.
+const SLIDER_W: i32 = 220;
+
+struct ThresholdLogic {
+    /// 0 to 1 in hundredths, as jspaint's range input steps.
+    value: f64,
+    keep: bool,
+}
+
+impl ThresholdLogic {
+    fn set(&mut self, v: f64) -> Action {
+        let v = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        if v == self.value {
+            return Action::None;
+        }
+        self.value = v;
+        // The picture follows the slider, one undo step amended in place.
+        Action::Later(Box::new(move || crate::ui::editor_do(|ed, _| ed.make_monochrome(v))))
+    }
+
+    /// The value under `x` pixels from the slider's left edge.
+    fn value_at(x: i32, s: i32) -> f64 {
+        let half = SLIDER_THUMB_SIZE.0 / 2;
+        f64::from(x / s - half) / f64::from(SLIDER_W - 2 * half - 1)
+    }
+}
+
+impl Logic for ThresholdLogic {
+    fn event(&mut self, form: &mut Form, id: u32, e: Event) -> Action {
+        match (id, e) {
+            (IDCANCEL, Event::Click) => Action::Close,
+            (IDOK, Event::Click) => {
+                self.keep = true;
+                Action::Close
+            }
+            (SLIDER, Event::Mouse(_, x, _)) => self.set(Self::value_at(x, form.s)),
+            (SLIDER, Event::Key(vk)) => {
+                let v = self.value;
+                let to = match VIRTUAL_KEY(vk) {
+                    VK_LEFT | VK_DOWN => v - 0.01,
+                    VK_RIGHT | VK_UP => v + 0.01,
+                    VK_PRIOR => v + 0.1,
+                    VK_NEXT => v - 0.1,
+                    VK_HOME => 0.0,
+                    VK_END => 1.0,
+                    _ => return Action::Pass,
+                };
+                self.set(to)
+            }
+            _ => Action::None,
+        }
+    }
+
+    fn paint(&mut self, p: &mut draw::Painter, form: &Form, id: u32, r: RECT) {
+        if id != SLIDER {
+            return;
+        }
+        let s = p.s;
+        let half = SLIDER_THUMB_SIZE.0 / 2;
+        let travel = SLIDER_W - 2 * half - 1;
+        let x = r.left + (self.value * f64::from(travel)).round() as i32 * s;
+        p.slider(r.left + half * s, r.right - half * s, x, r.top + 2 * s);
+        if form.focus.is_some_and(|f| form.controls[f].id == SLIDER) {
+            p.focus_rect(r, p.t.text);
+        }
+    }
+}
+
+/// Image > Attributes turning a picture of more than two colours black
+/// and white: the threshold between them, shown on the picture as the
+/// slider moves. OK keeps the conversion; Cancel takes it back.
+pub fn black_and_white(owner: HWND) {
+    crate::ui::editor_do(|ed, _| ed.make_monochrome(0.5));
+    let controls = vec![
+        Control::group("Threshold:", (8, 6, 236, 50)),
+        Control::custom(SLIDER, (16, 24, SLIDER_W, 26), true),
+        Control::default_button(IDOK, "OK", (90, 64, 75, 23)),
+        Control::button(IDCANCEL, "Cancel", (169, 64, 75, 23)),
+    ];
+    let spec = Spec::dialog("Convert to Black and White", 252, 95);
+    let done = panel::modal(owner, spec, controls, Some(IDOK), ThresholdLogic { value: 0.5, keep: false });
+    let keep = done.keep;
+    crate::ui::editor_do(|ed, _| ed.end_make_monochrome(keep));
 }
 
 // ---- Colors > Edit Colors.
@@ -623,6 +760,21 @@ mod tests {
         assert_eq!(rotation(540.0), FlipRotate::Rotate(Turn::Half));
         assert_eq!(rotation(45.0), FlipRotate::RotateDegrees(45.0));
         assert_eq!(rotation(0.0), FlipRotate::RotateDegrees(0.0));
+    }
+
+    #[test]
+    fn digits_group_by_thousands() {
+        assert_eq!(group_digits(67_108_864), "67,108,864");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1,000");
+        assert_eq!(group_digits(-1234), "-1,234");
+    }
+
+    #[test]
+    fn slider_ends_are_its_values() {
+        let half = SLIDER_THUMB_SIZE.0 / 2;
+        assert_eq!(ThresholdLogic::value_at(half, 1), 0.0);
+        assert_eq!(ThresholdLogic::value_at((SLIDER_W - half - 1) * 2, 2), 1.0);
     }
 
     #[test]

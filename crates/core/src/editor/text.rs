@@ -21,6 +21,7 @@ use super::{
     View,
 };
 use crate::Rect;
+use crate::paint::Swatch;
 use crate::render::handle_rects;
 
 /// A font as the Fonts toolbar sets it.
@@ -412,8 +413,8 @@ struct Saved {
     rect: Rect,
     text: String,
     font: Font,
-    primary: u32,
-    secondary: u32,
+    primary: Swatch,
+    secondary: Swatch,
     opaque: bool,
 }
 
@@ -453,7 +454,8 @@ fn draw_glyphs(st: &mut State) {
 
 /// Builds the box's layer from its glyphs in the primary colour: over the
 /// secondary colour with Draw Opaque, over the image under the box
-/// without it.
+/// without it. A patterned colour is taken pixel by pixel, in image
+/// coordinates, as jspaint's text fills with the pattern.
 fn compose(ed: &mut Editor, r: &mut Response) {
     let layer = match &ed.text.open {
         None => Layer::default(),
@@ -465,8 +467,9 @@ fn compose(ed: &mut Editor, r: &mut Response) {
                 for x in 0..b.rect.w.min(g.w as i32) {
                     let c = g.coverage[(y * g.w as i32 + x) as usize];
                     let (ix, iy) = (b.rect.x + x, b.rect.y + y);
+                    let fg = fg.at(ix, iy);
                     if ed.options.draw_opaque {
-                        l.put(ix, iy, over(fg, ed.colors.secondary, c));
+                        l.put(ix, iy, over(fg, ed.colors.secondary.at(ix, iy), c));
                     } else if c > 0
                         && let Some(under) = ed.doc.get(ix, iy)
                     {
@@ -506,6 +509,19 @@ fn discard(ed: &mut Editor, r: &mut Response) {
         ed.hover_cursor = None;
     }
     r.status = true;
+}
+
+/// File > New and Open: the box and any drag go without writing anything.
+pub(crate) fn reset(ed: &mut Editor, r: &mut Response) {
+    ed.text.drag = None;
+    if ed.text.open.is_some() {
+        discard(ed, r);
+    }
+}
+
+/// Whether a box is open with text typed in it, which no step holds yet.
+pub(crate) fn has_text(ed: &Editor) -> bool {
+    ed.text.open.as_ref().is_some_and(|b| !b.text.is_empty())
 }
 
 /// Changes the open box's text with `f`, then lays it out again.
@@ -1036,7 +1052,7 @@ mod tests {
 
     fn inked(t: &Rig, col: i32, line: i32) -> bool {
         let r = tb(t).rect;
-        cell_at(t, (r.x, r.y), col, line) == t.ed.colors().primary
+        cell_at(t, (r.x, r.y), col, line) == t.ed.colors().primary.color()
     }
 
     fn lines(t: &Rig) -> Vec<String> {
@@ -1297,10 +1313,10 @@ mod tests {
     #[test]
     fn opaque_fills_with_the_secondary_colour_and_transparent_shows_the_image() {
         let mut t = Rig::new(200, 120);
-        let _ = t.ed.set_colors(Colors { primary: RED, secondary: WHITE, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(RED, WHITE, None));
         // A red line under where the text will be.
         t.drag(&[(0, 12), (199, 12)], Button::Left);
-        let _ = t.ed.set_colors(Colors { primary: BLACK, secondary: 0xFF00_FF00, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(BLACK, 0xFF00_FF00, None));
         let _ = t.ed.select_tool(ToolId::Text);
         t.drag(&[(10, 10), (100, 40)], Button::Left);
         typed(&mut t, "a");
@@ -1311,7 +1327,7 @@ mod tests {
         assert_eq!(t.shown(20, 12), RED, "transparent: the image shows");
         assert_eq!(t.shown(20, 30), WHITE);
         assert_eq!(t.shown(12, 12), BLACK);
-        let _ = t.ed.set_colors(Colors { primary: BLUE, secondary: 0xFF00_FF00, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(BLUE, 0xFF00_FF00, None));
         assert_eq!(t.shown(12, 12), BLUE, "the text takes the new primary colour");
         let _ = t.ed.commit_pending();
         assert_eq!(t.px(12, 12), BLUE);
@@ -1421,7 +1437,7 @@ mod tests {
         let mut t = rig();
         let font = Font { size_pt: 14, ..t.ed.font().clone() };
         let _ = t.ed.set_font(font.clone());
-        let _ = t.ed.set_colors(Colors { primary: BLUE, secondary: RED, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(BLUE, RED, None));
         t.drag(&[(10, 10), (100, 40)], Button::Left);
         typed(&mut t, "ab");
         let rect = tb(&t).rect;
@@ -1429,7 +1445,7 @@ mod tests {
         let fin = t.ed.history().current();
         let soft = t.ed.history().parent(fin).unwrap();
         let _ = t.ed.select_tool(ToolId::Brush);
-        let _ = t.ed.set_colors(Colors { primary: BLACK, secondary: WHITE, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(BLACK, WHITE, None));
         let _ = t.ed.set_font(Font::default());
         let o = Options { draw_opaque: false, ..t.ed.options() };
         let _ = t.ed.set_options(o);
@@ -1439,8 +1455,8 @@ mod tests {
         let _ = t.ed.after_move(m);
         assert_eq!(t.ed.tool(), ToolId::Text);
         assert_eq!(t.ed.font(), &font);
-        assert_eq!(t.ed.colors().primary, BLUE);
-        assert_eq!(t.ed.colors().secondary, RED);
+        assert_eq!(t.ed.colors().primary, Swatch::Color(BLUE));
+        assert_eq!(t.ed.colors().secondary, Swatch::Color(RED));
         assert!(t.ed.options().draw_opaque);
         assert_eq!(tb(&t).text, "ab");
         assert_eq!(tb(&t).rect, rect);
@@ -1482,9 +1498,9 @@ mod tests {
     #[test]
     fn pick_color_keeps_the_box_and_hands_back_its_colour() {
         let mut t = Rig::new(200, 120);
-        let _ = t.ed.set_colors(Colors { primary: RED, secondary: WHITE, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(RED, WHITE, None));
         t.drag(&[(150, 100)], Button::Left);
-        let _ = t.ed.set_colors(Colors { primary: BLACK, secondary: WHITE, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(BLACK, WHITE, None));
         let _ = t.ed.select_tool(ToolId::Text);
         t.drag(&[(10, 10), (100, 40)], Button::Left);
         typed(&mut t, "a");

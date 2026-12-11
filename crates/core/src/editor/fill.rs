@@ -3,7 +3,7 @@
 
 use super::{Button, Editor, Mark, MarkStyle, Pointer, Press, Response, ToolId, View};
 use crate::Rect;
-use crate::paint;
+use crate::paint::{self, Swatch};
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
@@ -51,7 +51,7 @@ pub(crate) fn drag(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press,
 pub(crate) fn up(ed: &mut Editor, _view: &mut View, p: Pointer, press: Press, r: &mut Response) {
     if ed.tool == ToolId::PickColor {
         pick(ed, p, r);
-        let c = ed.fill.picked.take().expect("set by pick");
+        let c = Swatch::Color(ed.fill.picked.take().expect("set by pick"));
         // jspaint's `pick_color_slot`: Ctrl picks the ternary colour.
         let colors = &mut ed.colors;
         if p.mods.ctrl {
@@ -160,7 +160,7 @@ mod tests {
         // A vertical wall splits the image.
         t.drag(&[(5, 0), (5, 9)], Button::Left);
         let _ = t.ed.select_tool(ToolId::Fill);
-        let _ = t.ed.set_colors(Colors { primary: 0xFFFF_0000, secondary: 0xFF00_FF00, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(0xFFFF_0000, 0xFF00_FF00, None));
         t.drag(&[(1, 1)], Button::Left);
         assert_eq!(t.px(0, 9), 0xFFFF_0000);
         assert_eq!(t.px(6, 0), 0xFFFF_FFFF, "the wall stops it");
@@ -178,17 +178,17 @@ mod tests {
     #[test]
     fn pick_color_takes_the_colour_and_returns() {
         let mut t = Rig::new(10, 10);
-        let _ = t.ed.set_colors(Colors { primary: 0xFF12_3456, secondary: 0xFFFF_FFFF, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(0xFF12_3456, 0xFFFF_FFFF, None));
         t.drag(&[(3, 3)], Button::Left);
-        let _ = t.ed.set_colors(Colors { primary: 0xFF00_0000, secondary: 0xFFFF_FFFF, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(0xFF00_0000, 0xFFFF_FFFF, None));
         let _ = t.ed.select_tool(ToolId::PickColor);
         let _ = t.down(0, 0, Button::Right);
         assert_eq!(t.ed.picked_color(), Some(0xFFFF_FFFF));
         let _ = t.move_to(3, 3);
         assert_eq!(t.ed.picked_color(), Some(0xFF12_3456), "follows the drag");
         let _ = t.up(3, 3, Button::Right);
-        assert_eq!(t.ed.colors().secondary, 0xFF12_3456);
-        assert_eq!(t.ed.colors().primary, 0xFF00_0000);
+        assert_eq!(t.ed.colors().secondary, Swatch::Color(0xFF12_3456));
+        assert_eq!(t.ed.colors().primary, Swatch::Color(0xFF00_0000));
         assert_eq!(t.ed.tool(), ToolId::Pencil, "back to the tool before");
         assert!(!t.ed.history().can_redo());
     }

@@ -1,25 +1,27 @@
 //! The menu commands that act on the picture or the selection as a whole:
-//! Image > Flip/Rotate, Stretch/Skew, Invert Colors, Attributes, Clear
-//! Image; Edit > Cut and Copy; the palette (Colors > Edit, Get and Save
-//! Colors); replacing the document (File > New and Open) and the saved
-//! state File > Save compares against.
+//! Image > Flip/Rotate, Stretch/Skew, Invert Colors, Attributes and its
+//! black-and-white conversion, Clear Image; Edit > Cut and Copy; replacing
+//! the document (File > New and Open) and the saved state File > Save
+//! compares against.
 //!
-//! Each acts on the floating selection when there is one, else on the
-//! whole picture, as jspaint's `image_flip_and_rotate`,
-//! `image_stretch_and_skew` and `image_invert_colors` do
-//! (research/jspaint-map.md section 2.1).
+//! Ported from jspaint (MIT; see `THIRD-PARTY-NOTICES.md`):
+//! `apply_image_transformation` and the Image menu's commands
+//! (`src/image-manipulation.js`, `src/functions.js`).
+//!
+//! Flip/Rotate, Stretch/Skew and Invert Colors act on the floating
+//! selection when there is one, else on the whole picture, as jspaint's
+//! `apply_image_transformation` does (research/jspaint-map.md section
+//! 2.1). On the selection each is a soft step named "... (Selection)",
+//! the selection staying afloat about the same centre. On the picture each
+//! first puts down whatever is pending (a selection, a text box, a polygon)
+//! and is one step: flips, quarter turns and the plain inversion store no
+//! pixels; rotation by other angles and Stretch/Skew store the images
+//! before and after.
 
-use crate::{Document, Response, Turn};
-
-use super::Editor;
-
-/// jspaint's default palette (`color-data.js`), two rows of 14.
-pub const DEFAULT_PALETTE: [u32; 28] = [
-    0xFF000000, 0xFF808080, 0xFF800000, 0xFF808000, 0xFF008000, 0xFF008080, 0xFF000080, 0xFF800080, 0xFF808040,
-    0xFF004040, 0xFF0080FF, 0xFF004080, 0xFF4000FF, 0xFF804000, //
-    0xFFFFFFFF, 0xFFC0C0C0, 0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF, 0xFFFFFF80,
-    0xFF00FF80, 0xFF80FFFF, 0xFF8080FF, 0xFFFF0080, 0xFFFF8040,
-];
+use super::transform::{self, Raster};
+use super::{Editor, MAX_PIXELS, Meta, Response, select, shapes, text};
+use crate::paint::{Painter, Swatch};
+use crate::{Document, History, ImageOp, Sink, Turn};
 
 /// Image > Flip/Rotate's choices.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,12 +33,14 @@ pub enum FlipRotate {
     /// Any angle in degrees, clockwise, nearest-neighbour: the picture or
     /// selection grows to hold the turned image, the corners it leaves
     /// uncovered taking the background colour (transparent in a
-    /// transparent document, as jspaint's canvas leaves them).
+    /// transparent document, as jspaint's canvas leaves them). A whole
+    /// number of quarter turns is exact; a whole turn changes nothing.
     RotateDegrees(f64),
 }
 
 /// Image > Stretch/Skew's fields: stretch in percent of the current size,
-/// skew in degrees.
+/// 1 to 5000, skew in degrees, -90 to 90 (jspaint's limits, to which
+/// other values are clamped).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StretchSkew {
     pub stretch_x: u32,
@@ -48,6 +52,26 @@ pub struct StretchSkew {
 impl Default for StretchSkew {
     fn default() -> Self {
         Self { stretch_x: 100, stretch_y: 100, skew_x: 0, skew_y: 0 }
+    }
+}
+
+impl StretchSkew {
+    fn clamped(self) -> Self {
+        Self {
+            stretch_x: self.stretch_x.clamp(1, 5000),
+            stretch_y: self.stretch_y.clamp(1, 5000),
+            skew_x: self.skew_x.clamp(-90, 90),
+            skew_y: self.skew_y.clamp(-90, 90),
+        }
+    }
+
+    /// jspaint's step name.
+    fn name(self) -> &'static str {
+        match (self.skew_x != 0 || self.skew_y != 0, self.stretch_x != 100 || self.stretch_y != 100) {
+            (true, true) => "Stretch and Skew",
+            (true, false) => "Skew",
+            (false, _) => "Stretch",
+        }
     }
 }
 
@@ -71,29 +95,181 @@ pub struct Pixels {
     pub pixels: Vec<u32>,
 }
 
+/// What a Flip/Rotate choice does to an image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    FlipHorizontal,
+    FlipVertical,
+    Turn(Turn),
+    /// By an angle that is no whole quarter turn, in degrees.
+    Rotate(f64),
+}
+
+/// The step's name and the change, or `None` for a choice that changes
+/// nothing (a whole turn, or an angle that is no number).
+fn flip_rotate_change(op: FlipRotate) -> Option<(String, Change)> {
+    // jspaint names a rotation by its angle (`rotate`'s "Rotate by angle
+    // N Degrees"); the menu's quarter turns pass 90 and -90.
+    let rotation = |deg: f64| format!("Rotate by angle {deg} Degrees");
+    Some(match op {
+        FlipRotate::FlipHorizontal => ("Flip horizontal".into(), Change::FlipHorizontal),
+        FlipRotate::FlipVertical => ("Flip vertical".into(), Change::FlipVertical),
+        FlipRotate::Rotate(t) => {
+            let deg = match t {
+                Turn::Cw90 => 90.0,
+                Turn::Half => 180.0,
+                Turn::Ccw90 => -90.0,
+            };
+            (rotation(deg), Change::Turn(t))
+        }
+        FlipRotate::RotateDegrees(deg) => {
+            if !deg.is_finite() {
+                return None;
+            }
+            let change = match deg.rem_euclid(360.0) {
+                0.0 => return None,
+                90.0 => Change::Turn(Turn::Cw90),
+                180.0 => Change::Turn(Turn::Half),
+                270.0 => Change::Turn(Turn::Ccw90),
+                _ => Change::Rotate(deg),
+            };
+            (rotation(deg), change)
+        }
+    })
+}
+
+/// `change` applied to `src`; `None` when the result would pass
+/// [`MAX_PIXELS`]. `fill` is what the corners a rotation leaves take.
+fn flip_rotate_raster(src: &Raster, change: Change, fill: Option<Swatch>) -> Option<Raster> {
+    Some(match change {
+        Change::FlipHorizontal => transform::flip_horizontal(src),
+        Change::FlipVertical => transform::flip_vertical(src),
+        Change::Turn(t) => transform::turn(src, t),
+        Change::Rotate(deg) => transform::rotation(src.w, src.h, deg)?.apply(src, fill),
+    })
+}
+
+fn flip_rotate_size(w: i32, h: i32, change: Change) -> Option<(i32, i32)> {
+    match change {
+        Change::FlipHorizontal | Change::FlipVertical | Change::Turn(Turn::Half) => Some((w, h)),
+        Change::Turn(_) => Some((h, w)),
+        Change::Rotate(deg) => transform::rotation(w, h, deg).map(|warp| (warp.w, warp.h)),
+    }
+}
+
 impl Editor {
     /// Image > Flip/Rotate, on the selection or the whole picture, as one
-    /// undo step.
+    /// undo step. Nothing when the result would be larger than the editor
+    /// takes ([`flip_rotate_size`](Self::flip_rotate_size) is `None`).
     pub fn flip_rotate(&mut self, op: FlipRotate) -> Response {
-        let _ = op;
-        Response::default()
+        let Some((name, change)) = flip_rotate_change(op) else { return Response::default() };
+        let mut r = self.cancel_press();
+        if let Some(src) = select::raster(self) {
+            if let Some(out) = flip_rotate_raster(&src, change, self.selection_fill()) {
+                select::replace(self, out, &format!("{name} (Selection)"), &mut r);
+            }
+            return self.finish(r);
+        }
+        let (w, h) = (self.doc.width() as i32, self.doc.height() as i32);
+        if flip_rotate_size(w, h, change).is_none() {
+            return self.finish(r);
+        }
+        r.merge(self.commit_pending());
+        match change {
+            Change::FlipHorizontal => self.apply_op(ImageOp::FlipHorizontal, &name, &mut r),
+            Change::FlipVertical => self.apply_op(ImageOp::FlipVertical, &name, &mut r),
+            Change::Turn(t) => self.apply_op(ImageOp::Rotate(t), &name, &mut r),
+            Change::Rotate(_) => {
+                let fill = Some(self.erase_swatch());
+                if let Some(out) = flip_rotate_raster(&self.picture(), change, fill) {
+                    self.replace_picture(out, &name, &mut r);
+                }
+            }
+        }
+        self.finish(r)
     }
 
-    /// Image > Stretch/Skew, on the selection or the whole picture.
+    /// The size Flip/Rotate would make of the selection, or of the picture
+    /// without one; `None` when that is larger than the editor takes, or
+    /// for a choice that changes nothing.
+    pub fn flip_rotate_size(&self, op: FlipRotate) -> Option<(u32, u32)> {
+        let (_, change) = flip_rotate_change(op)?;
+        let (w, h) = self.target_size();
+        flip_rotate_size(w, h, change).map(|(w, h)| (w as u32, h as u32))
+    }
+
+    /// Image > Stretch/Skew, on the selection or the whole picture, as one
+    /// undo step. Nothing for 100% and no skew, or when the result would
+    /// be larger than the editor takes (see
+    /// [`stretch_skew_size`](Self::stretch_skew_size)).
     pub fn stretch_skew(&mut self, s: StretchSkew) -> Response {
-        let _ = s;
-        Response::default()
+        let s = s.clamped();
+        if s == StretchSkew::default() {
+            return Response::default();
+        }
+        let mut r = self.cancel_press();
+        let (w, h) = self.target_size();
+        let Some(warp) = transform::stretch_skew(w, h, s) else { return self.finish(r) };
+        if let Some(src) = select::raster(self) {
+            let out = warp.apply(&src, self.selection_fill());
+            select::replace(self, out, &format!("{} (Selection)", s.name()), &mut r);
+            return self.finish(r);
+        }
+        r.merge(self.commit_pending());
+        let out = warp.apply(&self.picture(), Some(self.erase_swatch()));
+        self.replace_picture(out, s.name(), &mut r);
+        self.finish(r)
     }
 
-    /// Image > Invert Colors, on the selection or the whole picture.
+    /// The size Stretch/Skew would make of the selection, or of the
+    /// picture without one; `None` when that is larger than the editor
+    /// takes (a skew near 90 degrees reaches any size).
+    pub fn stretch_skew_size(&self, s: StretchSkew) -> Option<(u32, u32)> {
+        let (w, h) = self.target_size();
+        transform::stretch_skew(w, h, s.clamped()).map(|warp| (warp.w as u32, warp.h as u32))
+    }
+
+    /// Image > Invert Colors, on the selection or the whole picture: red,
+    /// green and blue inverted, alpha kept, fully transparent pixels left
+    /// alone. In black-and-white mode an image of at most two colours
+    /// swaps them instead (jspaint's `invert_monochrome`).
     pub fn invert_colors(&mut self) -> Response {
-        Response::default()
+        let mut r = self.cancel_press();
+        if let Some(mut src) = select::raster(self) {
+            self.invert_raster(&mut src.pixels, src.mask.as_deref());
+            select::replace(self, src, "Invert Colors (Selection)", &mut r);
+            return self.finish(r);
+        }
+        r.merge(self.commit_pending());
+        let mono = if self.is_monochrome() { transform::monochrome_info(self.doc.pixels(), None) } else { None };
+        if mono.is_some() {
+            let mut px = self.doc.pixels().to_vec();
+            self.invert_raster(&mut px, None);
+            self.begin();
+            self.overwrite(&px);
+            self.commit("Invert Colors");
+            self.picture_changed(&mut r);
+        } else {
+            self.apply_op(ImageOp::Invert, "Invert Colors", &mut r);
+        }
+        self.finish(r)
     }
 
     /// Image > Clear Image: the whole picture in the background colour
-    /// (transparent in a transparent document).
+    /// (transparent in a transparent document), after putting down a
+    /// floating selection, as jspaint's `clear` does.
     pub fn clear_image(&mut self) -> Response {
-        Response::default()
+        let mut r = self.commit_pending();
+        let fill = self.erase_swatch();
+        let (w, h) = (self.doc.width() as i32, self.doc.height() as i32);
+        self.begin();
+        let mut paint = Painter::new(&mut self.doc, fill);
+        for y in 0..h {
+            paint.span(y, 0, w);
+        }
+        self.commit("Clear Image");
+        self.picture_changed(&mut r);
+        self.finish(r)
     }
 
     /// The picture's attributes as Image > Attributes shows them.
@@ -101,55 +277,445 @@ impl Editor {
         Attributes {
             width: self.doc.width(),
             height: self.doc.height(),
-            monochrome: false,
+            monochrome: self.is_monochrome(),
             transparent: self.transparent,
         }
     }
 
-    /// Image > Attributes' OK: a new size crops or extends the picture at
-    /// the right and bottom, the new area in the background colour.
+    /// Image > Attributes' OK, in jspaint's order (`image_attributes`):
+    ///
+    /// 1. Transparent or Opaque is set.
+    /// 2. A change of Colors / Black and white puts down whatever is
+    ///    pending and switches the palette ([`is_monochrome`]); the
+    ///    picture is not changed yet.
+    /// 3. A new size (at least 1, at most what the editor takes) crops or
+    ///    extends the picture at the right and bottom as the step "Resize
+    ///    Canvas", the new area in the background colour (transparent in a
+    ///    transparent document). A floating selection stays afloat.
+    /// 4. Opaque, a picture with any pixel of alpha below 253 is drawn
+    ///    over the background colour as the step "Make Opaque".
+    ///
+    /// When black and white was just turned on, the caller then asks
+    /// [`needs_monochrome_conversion`] and, if so, shows the threshold
+    /// dialog, which drives [`make_monochrome`].
+    ///
+    /// [`is_monochrome`]: Self::is_monochrome
+    /// [`needs_monochrome_conversion`]: Self::needs_monochrome_conversion
+    /// [`make_monochrome`]: Self::make_monochrome
     pub fn set_attributes(&mut self, a: Attributes) -> Response {
-        let _ = a;
-        Response::default()
+        let mut r = self.cancel_press();
+        if a.transparent != self.transparent {
+            self.transparent = a.transparent;
+            r.chrome = true;
+        }
+        if a.monochrome != self.is_monochrome() {
+            // jspaint melds the selection so that the colours it counts
+            // are those of the picture with the selection.
+            r.merge(self.commit_pending());
+            r.merge(self.set_monochrome(a.monochrome));
+        }
+        let (w, h) = (a.width.max(1), a.height.max(1));
+        if (w, h) != (self.doc.width(), self.doc.height()) && u64::from(w) * u64::from(h) <= MAX_PIXELS as u64 {
+            self.cancel_op(&mut r);
+            let fill = self.erase_color();
+            self.apply_op(ImageOp::ResizeCanvas { width: w, height: h, dx: 0, dy: 0, fill }, "Resize Canvas", &mut r);
+        }
+        if !self.transparent && transform::has_translucency(self.doc.pixels()) {
+            let mut px = self.doc.pixels().to_vec();
+            transform::make_opaque(&mut px, self.doc.width() as usize, self.colors.secondary);
+            self.begin();
+            self.overwrite(&px);
+            self.commit("Make Opaque");
+            self.picture_changed(&mut r);
+        }
+        self.finish(r)
     }
 
-    /// The selection's pixels, for Edit > Copy and Copy To; `None` without
-    /// a selection.
+    /// The black-and-white conversion's threshold dialog, from 0 to 1
+    /// (jspaint's slider, 0.5 at first): the picture as it was when the
+    /// dialog opened, opaque white where the mean of red, green and blue
+    /// is above `threshold` and opaque black elsewhere. The first call
+    /// makes the step "Make Monochrome"; later ones, while that step is
+    /// current, change it in place, as jspaint's `make_or_update_undoable`
+    /// does.
+    pub fn make_monochrome(&mut self, threshold: f64) -> Response {
+        let mut r = self.commit_pending();
+        let current = self.history.current();
+        let ongoing = match &self.colorbox.converting {
+            Some((id, _)) => *id == current && self.history.children(current).is_empty(),
+            None => false,
+        };
+        if !ongoing {
+            self.colorbox.converting = Some((current, self.doc.pixels().to_vec()));
+        }
+        let Some((_, original)) = &self.colorbox.converting else { unreachable!("set above") };
+        let mut px = original.clone();
+        transform::threshold(&mut px, threshold);
+        self.begin();
+        self.overwrite(&px);
+        let meta = self.snapshot();
+        let id = if ongoing {
+            self.history.amend(&mut self.doc, MAKE_MONOCHROME, meta)
+        } else {
+            self.history.commit(&mut self.doc, MAKE_MONOCHROME, meta)
+        };
+        if let Some((step, _)) = &mut self.colorbox.converting {
+            *step = id;
+        }
+        self.picture_changed(&mut r);
+        self.finish(r)
+    }
+
+    /// The threshold dialog closed: with OK the picture stays converted;
+    /// with Cancel the conversion is undone, or, if the step it made is no
+    /// longer current, the picture as it was goes back as the step "Cancel
+    /// Make Monochrome" (jspaint's Cancel).
+    pub fn end_make_monochrome(&mut self, keep: bool) -> Response {
+        let Some((id, original)) = self.colorbox.converting.take() else { return Response::default() };
+        if keep {
+            return Response::default();
+        }
+        if self.history.current() == id {
+            return self.undo();
+        }
+        let mut r = self.commit_pending();
+        if original.len() == self.doc.pixels().len() {
+            self.begin();
+            self.overwrite(&original);
+            self.commit("Cancel Make Monochrome");
+            self.picture_changed(&mut r);
+        }
+        self.finish(r)
+    }
+
+    /// The selection's pixels as shown, for Edit > Copy and Copy To, as
+    /// jspaint copies the selection's canvas: pixels outside a free-form
+    /// outline, those of alpha 0 or 1, and, drawn transparent, those of the
+    /// secondary colour come out as `0x00000000`. `None` without a
+    /// selection.
     pub fn copy_selection(&self) -> Option<Pixels> {
-        None
+        let layer = self.selection_layer()?;
+        let rect = layer.rect();
+        let pixels = (rect.y..rect.bottom())
+            .flat_map(|y| (rect.x..rect.right()).map(move |x| layer.get(x, y).unwrap_or(0)))
+            .collect();
+        Some(Pixels { width: rect.w as u32, height: rect.h as u32, pixels })
     }
 
     /// Edit > Cut: what [`copy_selection`](Self::copy_selection) gives,
-    /// then the selection cleared.
+    /// then the selection gone as the step "Cut", its hole left.
     pub fn cut(&mut self) -> (Option<Pixels>, Response) {
-        (None, Response::default())
-    }
-
-    /// The colour box's swatches, two rows of 14.
-    pub fn palette(&self) -> &[u32] {
-        &self.palette
-    }
-
-    /// Colors > Get Colors, or Edit Colors changing one swatch.
-    pub fn set_palette(&mut self, palette: Vec<u32>) -> Response {
-        self.palette = palette;
-        Response { chrome: true, ..Default::default() }
+        let mut r = self.cancel_press();
+        let pixels = self.copy_selection();
+        select::cut(self, &mut r);
+        (pixels, self.finish(r))
     }
 
     /// File > New and Open: `doc` replaces the picture and the history
-    /// starts again from it; `transparent` sets the document's mode, as
-    /// opening an image with translucent pixels does in jspaint.
+    /// starts again from it, as the step "New", which is the saved state.
+    /// What was pending (a floating selection, a text box, a polygon or
+    /// curve in progress, a press) goes without being written. The colours
+    /// go back to black on white (jspaint's `reset_selected_colors`);
+    /// black-and-white mode stays for a picture of at most two colours and
+    /// ends for any other. `transparent` sets the document's mode, as
+    /// opening an image with translucent pixels does in jspaint. The
+    /// history's memory budget carries over.
     pub fn replace_document(&mut self, doc: Document, transparent: bool) -> Response {
-        let _ = (doc, transparent);
-        Response::default()
+        let mut r = self.cancel_press();
+        shapes::escape(self, &mut r);
+        select::reset(self, &mut r);
+        text::reset(self, &mut r);
+        self.clear_preview(&mut r);
+        let budget = self.history.budget();
+        self.doc = doc;
+        self.doc.mark_all_dirty();
+        self.history = History::new(&self.doc, "New", Meta::default());
+        self.history.set_budget(budget);
+        self.saved = Some(self.history.root());
+        self.transparent = transparent;
+        self.colorbox.converting = None;
+        r.merge(self.monochrome_for_new_document());
+        self.picture_changed(&mut r);
+        r.view_changed = true;
+        r.chrome = true;
+        if let Some(p) = self.hover {
+            r.merge(self.route_hover(p));
+        }
+        self.finish(r)
     }
 
-    /// Whether the picture differs from the state last marked saved (or
-    /// the one it was opened or created in).
+    /// Whether the picture differs from the state last marked saved (or the
+    /// one it was opened or created in): any step away from it, even one
+    /// that changed no pixel, as jspaint counts them, but not a step back
+    /// to it. An open text box with text in it counts too, since no step
+    /// holds that text yet.
     pub fn is_modified(&self) -> bool {
-        false
+        self.saved != Some(self.history.current()) || text::has_text(self)
     }
 
-    /// File > Save succeeded: the current state is the saved one.
-    pub fn mark_saved(&mut self) {}
+    /// File > Save succeeded: the current step is the saved state. Save
+    /// puts down what is pending ([`commit_pending`](Self::commit_pending))
+    /// before reading the pixels, so that this is the step they came from.
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.history.current());
+    }
+
+    // ---- Helpers.
+
+    /// The size of what the Image menu changes: the floating selection, or
+    /// the picture.
+    fn target_size(&self) -> (i32, i32) {
+        match select::raster(self) {
+            Some(src) => (src.w, src.h),
+            None => (self.doc.width() as i32, self.doc.height() as i32),
+        }
+    }
+
+    /// The picture's pixels as an image the transforms take.
+    fn picture(&self) -> Raster {
+        Raster::new(self.doc.width() as i32, self.doc.height() as i32, self.doc.pixels().to_vec(), None)
+    }
+
+    /// What a rotated or skewed selection's new corners take: the
+    /// background colour, as jspaint fills its new canvas with it, or
+    /// nothing in a transparent document, where they stay out of the
+    /// selection.
+    fn selection_fill(&self) -> Option<Swatch> {
+        if self.transparent { None } else { Some(self.colors.secondary) }
+    }
+
+    /// Inverts `px` as Invert Colors does in the current mode.
+    fn invert_raster(&self, px: &mut [u32], mask: Option<&[bool]>) {
+        let mono = if self.is_monochrome() { transform::monochrome_info(px, mask) } else { None };
+        match mono {
+            Some(info) => {
+                let (first, second) = self.base_colors();
+                transform::invert_monochrome(px, mask, &info, first, second);
+            }
+            None => transform::invert_rgb(px, mask),
+        }
+    }
+
+    /// A whole-picture operation as the step `name`.
+    fn apply_op(&mut self, op: ImageOp, name: &str, r: &mut Response) {
+        let meta = self.snapshot();
+        self.history.apply(&mut self.doc, op, name, meta);
+        self.picture_changed(r);
+    }
+
+    /// `img` in place of the picture as the step `name`.
+    fn replace_picture(&mut self, img: Raster, name: &str, r: &mut Response) {
+        let meta = self.snapshot();
+        self.history.replace(&mut self.doc, img.w as u32, img.h as u32, img.pixels, name, meta);
+        self.picture_changed(r);
+    }
+
+    /// Writes `px`, a whole picture's pixels, where they differ from the
+    /// document's, inside an open operation: only the differing stretch of
+    /// each row is written, so the step holds only the tiles it changed.
+    pub(crate) fn overwrite(&mut self, px: &[u32]) {
+        let w = self.doc.width() as usize;
+        assert_eq!(px.len(), self.doc.pixels().len(), "a pixel for each of the picture's");
+        for (y, new) in px.chunks_exact(w).enumerate() {
+            let old = self.doc.row(y as u32);
+            let Some(a) = (0..w).find(|&x| old[x] != new[x]) else { continue };
+            let b = (a..w).rfind(|&x| old[x] != new[x]).expect("a differs") + 1;
+            if let Some((_, out)) = self.doc.span_mut(y as i32, a as i32, b as i32) {
+                out.copy_from_slice(&new[a..b]);
+            }
+        }
+    }
+
+    /// The picture's pixels or size changed: repaint it all, and follow a
+    /// new size in the editor's view.
+    pub(crate) fn picture_changed(&mut self, r: &mut Response) {
+        r.redraw_all = true;
+        r.status = true;
+        let (w, h) = (self.doc.width() as i32, self.doc.height() as i32);
+        if (self.view.image_w, self.view.image_h) != (w, h) {
+            self.view.image_w = w;
+            self.view.image_h = h;
+            self.view.clamp_scroll();
+            r.view_changed = true;
+        }
+    }
+}
+
+const MAKE_MONOCHROME: &str = "Make Monochrome";
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::Rig;
+    use super::super::*;
+    use super::*;
+
+    const WHITE: u32 = 0xFFFF_FFFF;
+    const BLACK: u32 = 0xFF00_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+
+    fn numbered(w: u32, h: u32) -> Rig {
+        let mut t = Rig::new(w, h);
+        let mut doc = Document::new(w, h, 0);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                doc.put(x, y, 0xFF80_0000 | (y as u32) << 8 | x as u32);
+            }
+        }
+        t.ed = Editor::new(doc, Box::new(text::CellText));
+        t
+    }
+
+    /// A picture of pseudo-random opaque pixels, which the history cannot
+    /// compress: what a step stores shows in its size.
+    fn noise(w: u32, h: u32) -> Rig {
+        let mut t = Rig::new(w, h);
+        let mut doc = Document::new(w, h, 0);
+        let mut s = 0x9E37_79B9_u32;
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                doc.put(x, y, 0xFF00_0000 | s);
+            }
+        }
+        t.ed = Editor::new(doc, Box::new(text::CellText));
+        t
+    }
+
+    fn current_bytes(t: &Rig) -> usize {
+        let h = t.ed.history();
+        h.node_bytes(h.current())
+    }
+
+    #[test]
+    fn exact_turns_store_no_pixels_and_other_angles_do() {
+        let mut t = noise(128, 96);
+        let picture = 128 * 96 * 4;
+        for op in [FlipRotate::FlipHorizontal, FlipRotate::FlipVertical, FlipRotate::Rotate(Turn::Cw90)] {
+            let _ = t.ed.flip_rotate(op);
+            assert!(current_bytes(&t) < picture / 16, "{op:?}: {} bytes", current_bytes(&t));
+        }
+        let _ = t.ed.invert_colors();
+        assert!(current_bytes(&t) < picture / 16, "Invert Colors");
+        let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(30.0));
+        assert!(current_bytes(&t) >= picture, "both images");
+    }
+
+    #[test]
+    fn a_new_size_reaches_the_editors_view() {
+        let mut t = numbered(10, 6);
+        let r = t.ed.flip_rotate(FlipRotate::Rotate(Turn::Cw90));
+        assert!(r.view_changed && r.status);
+        assert_eq!((t.ed.view.image_w, t.ed.view.image_h), (6, 10));
+        let r = t.ed.flip_rotate(FlipRotate::FlipVertical);
+        assert!(r.redraw_all && !r.view_changed, "same size");
+    }
+
+    #[test]
+    fn a_resize_leaves_the_selection_afloat() {
+        let mut t = numbered(20, 20);
+        let _ = t.ed.select_tool(ToolId::Select);
+        t.drag(&[(2, 2), (5, 5)], Button::Left);
+        let a = t.ed.attributes();
+        let _ = t.ed.set_attributes(Attributes { width: 30, ..a });
+        assert!(t.ed.has_selection(), "jspaint resizes without melding it");
+        assert_eq!(t.ed.history().name(t.ed.history().current()), "Resize Canvas");
+        // Switching to black and white puts it down first.
+        let _ = t.ed.set_attributes(Attributes { width: 30, monochrome: true, ..a });
+        assert!(!t.ed.has_selection());
+    }
+
+    #[test]
+    fn the_threshold_step_is_one_step_while_the_slider_moves() {
+        let mut t = numbered(8, 8);
+        let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+        let _ = t.ed.make_monochrome(0.5);
+        let id = t.ed.history().current();
+        for v in [0.1, 0.9, 0.3] {
+            let _ = t.ed.make_monochrome(v);
+            assert_eq!(t.ed.history().current(), id);
+        }
+        let mut want = t.ed.colorbox.converting.as_ref().unwrap().1.clone();
+        transform::threshold(&mut want, 0.3);
+        assert_eq!(t.ed.doc.pixels(), &want[..]);
+        // Undone from elsewhere, Cancel puts the picture back as a step.
+        let _ = t.ed.undo();
+        let _ = t.ed.redo();
+        t.drag(&[(0, 0)], Button::Left);
+        let _ = t.ed.end_make_monochrome(false);
+        assert_eq!(t.ed.history().name(t.ed.history().current()), "Cancel Make Monochrome");
+        assert_eq!(t.ed.doc.get(5, 5), Some(0xFF80_0505));
+    }
+
+    #[test]
+    fn clear_image_paints_a_patterned_background() {
+        let mut t = Rig::new(10, 10);
+        let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+        let _ = t.ed.pick_swatch(7, Button::Right, false);
+        let Swatch::Pattern(p) = t.ed.colors().secondary else { panic!("a dither") };
+        let _ = t.ed.clear_image();
+        for (x, y) in [(0, 0), (1, 0), (3, 5), (9, 9)] {
+            assert_eq!(t.px(x, y), p.at(x, y));
+        }
+    }
+
+    #[test]
+    fn a_one_colour_selection_inverts_to_the_other_base_colour() {
+        let mut t = Rig::new(10, 10);
+        let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+        let _ = t.ed.select_tool(ToolId::Select);
+        t.drag(&[(2, 2), (5, 5)], Button::Left);
+        let _ = t.ed.invert_colors();
+        assert_eq!(t.shown(3, 3), BLACK, "white becomes the first swatch");
+        let _ = t.ed.invert_colors();
+        assert_eq!(t.shown(3, 3), WHITE);
+    }
+
+    #[test]
+    fn a_two_colour_picture_swaps_its_colours_in_black_and_white() {
+        const RED: u32 = 0xFFFF_0000;
+        let mut t = Rig::new(4, 4);
+        let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+        let _ = t.ed.clear_image();
+        t.ed.colors.primary = Swatch::Color(RED);
+        t.drag(&[(1, 1)], Button::Left);
+        let _ = t.ed.invert_colors();
+        assert_eq!((t.px(0, 0), t.px(1, 1)), (RED, WHITE), "not the RGB inverse");
+        assert_eq!(t.ed.history().name(t.ed.history().current()), "Invert Colors");
+        let _ = t.ed.undo();
+        assert_eq!((t.px(0, 0), t.px(1, 1)), (WHITE, RED));
+    }
+
+    #[test]
+    fn replacing_the_document_keeps_the_budget_and_ends_the_mode_for_colour() {
+        let mut t = Rig::new(10, 10);
+        t.ed.history.set_budget(1 << 20);
+        let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+        let mut two = Document::new(4, 4, WHITE);
+        two.put(1, 1, BLACK);
+        let _ = t.ed.replace_document(two, false);
+        assert!(t.ed.is_monochrome(), "two colours keep it");
+        assert_eq!(t.ed.history().budget(), 1 << 20);
+        let mut three = Document::new(4, 4, WHITE);
+        three.put(1, 1, GREEN);
+        three.put(2, 2, BLACK);
+        let r = t.ed.replace_document(three, false);
+        assert!(r.chrome);
+        assert!(!t.ed.is_monochrome());
+        assert_eq!(t.ed.palette_colors(), DEFAULT_PALETTE.to_vec());
+    }
+
+    #[test]
+    fn names_follow_jspaint() {
+        let name = |op| flip_rotate_change(op).map(|(n, _)| n);
+        assert_eq!(name(FlipRotate::RotateDegrees(12.5)).as_deref(), Some("Rotate by angle 12.5 Degrees"));
+        assert_eq!(name(FlipRotate::RotateDegrees(270.0)).as_deref(), Some("Rotate by angle 270 Degrees"));
+        assert_eq!(flip_rotate_change(FlipRotate::RotateDegrees(450.0)).unwrap().1, Change::Turn(Turn::Cw90));
+        assert_eq!(name(FlipRotate::RotateDegrees(-360.0)), None);
+        let s = |sx, sy, kx, ky| StretchSkew { stretch_x: sx, stretch_y: sy, skew_x: kx, skew_y: ky }.name();
+        assert_eq!((s(150, 100, 0, 0), s(100, 100, 0, 5), s(100, 99, 0, 5)), ("Stretch", "Skew", "Stretch and Skew"));
+        let c = StretchSkew { stretch_x: 0, stretch_y: 9000, skew_x: -100, skew_y: 100 }.clamped();
+        assert_eq!(c, StretchSkew { stretch_x: 1, stretch_y: 5000, skew_x: -90, skew_y: 90 });
+    }
 }

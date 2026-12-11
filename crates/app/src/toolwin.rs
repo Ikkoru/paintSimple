@@ -207,12 +207,10 @@ impl Logic for FontsLogic {
     fn event(&mut self, form: &mut Form, id: u32, e: Event) -> Action {
         let mut font = self.shown.clone();
         match (id, e) {
-            (IDCANCEL, Event::Click) => {
-                Action::Later(Box::new(|| {
-                    let p = crate::ui::parts();
-                    crate::ui::set_parts(crate::ui::Parts { text_toolbar: false, ..p });
-                }))
-            }
+            (IDCANCEL, Event::Click) => Action::Later(Box::new(|| {
+                let p = crate::ui::parts();
+                crate::ui::set_parts(crate::ui::Parts { text_toolbar: false, ..p });
+            })),
             (FAMILY, Event::Selected(_) | Event::Commit) => {
                 let typed = form.text(FAMILY);
                 match families().into_iter().find(|f| f.eq_ignore_ascii_case(typed.trim())) {
@@ -387,8 +385,7 @@ fn refresh_history(force: bool) {
     if stale != Some(true) {
         return;
     }
-    let Some((ids, items, sel)) = crate::ui::with_editor(|ed: &mut Editor, _| history_items(ed.history(), tree))
-    else {
+    let Some((ids, items, sel)) = crate::ui::with_editor(|ed: &mut Editor, _| history_items(ed.history(), tree)) else {
         return;
     };
     panel::with_tool::<HistoryLogic, _>(HISTORY, |logic, form| {
@@ -502,10 +499,14 @@ mod tests {
     fn history_orders() {
         let mut doc = Document::new(4, 4, 0xFFFF_FFFF);
         let mut h: History<()> = History::new(&doc, "New", ());
-        let a = h.commit(&mut doc, "Pencil", ());
-        let b = h.commit(&mut doc, "Brush", ());
+        let step = |h: &mut History<()>, doc: &mut Document, name: &str| {
+            h.begin(doc);
+            h.commit(doc, name, ())
+        };
+        let a = step(&mut h, &mut doc, "Pencil");
+        let b = step(&mut h, &mut doc, "Brush");
         h.undo(&mut doc);
-        let c = h.commit(&mut doc, "Text", ());
+        let c = step(&mut h, &mut doc, "Text");
         let root = h.root();
         let linear: Vec<NodeId> = history_order(&h, false).into_iter().map(|(id, _)| id).collect();
         assert_eq!(linear, [root, a, b, c]);

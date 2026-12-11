@@ -44,10 +44,6 @@ impl TextField {
         self.chars.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.chars.is_empty()
-    }
-
     pub fn caret(&self) -> usize {
         self.caret
     }
@@ -403,7 +399,7 @@ mod tests {
         assert!(!f.delete());
         f.select_all();
         assert!(f.delete());
-        assert!(f.is_empty());
+        assert_eq!(f.len(), 0);
     }
 
     #[test]

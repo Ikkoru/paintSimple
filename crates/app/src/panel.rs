@@ -35,14 +35,14 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, EndPaint, GetMonitorInfoW, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
+    DT_WORDBREAK, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    PAINTSTRUCT, ScreenToClient,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, ReleaseCapture, SetActiveWindow, SetCapture, VIRTUAL_KEY,
@@ -52,14 +52,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCaretBlinkTime, GetClientRect,
     GetCursorPos, GetMessageW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_IBEAM, IsWindow, KillTimer, LoadCursorW, MA_ACTIVATE,
-    MA_NOACTIVATE, MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_IBEAM, KillTimer, LoadCursorW, MA_ACTIVATE, MA_NOACTIVATE,
+    MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -200,28 +200,59 @@ pub struct Item {
 }
 
 pub enum Kind {
-    Label { align: Align, wrap: bool },
+    Label {
+        align: Align,
+        wrap: bool,
+    },
     /// A push button; the default one answers Enter.
-    Button { default: bool },
-    Check { checked: bool },
+    Button {
+        default: bool,
+    },
+    #[expect(dead_code, reason = "no dialog has a check box yet; the framework draws and runs one")]
+    Check {
+        checked: bool,
+    },
     /// A radio button; the buttons with the same `group` exclude each
     /// other and share one tab stop.
-    Radio { checked: bool, group: u32 },
+    Radio {
+        checked: bool,
+        group: u32,
+    },
     Group,
     /// An etched horizontal line.
     Separator,
-    Edit { field: TextField, scroll: i32 },
-    Combo { field: TextField, scroll: i32, items: Vec<String>, editable: bool, rows: i32 },
+    Edit {
+        field: TextField,
+        scroll: i32,
+    },
+    Combo {
+        field: TextField,
+        scroll: i32,
+        items: Vec<String>,
+        editable: bool,
+        rows: i32,
+    },
     /// `highlight`: the chosen line shows in the selection colours;
     /// otherwise only the focus rectangle marks it.
-    List { items: Vec<Item>, sel: Option<usize>, bar: ScrollBar, highlight: bool },
-    Toggle { on: bool, art: Art },
+    List {
+        items: Vec<Item>,
+        sel: Option<usize>,
+        bar: ScrollBar,
+        highlight: bool,
+    },
+    Toggle {
+        on: bool,
+        art: Art,
+    },
     Image(Art),
     /// A system icon, `size` square at 100%.
     Icon(windows::Win32::UI::WindowsAndMessaging::HICON, i32),
     /// Drawn and handled by the dialog's [`Logic`]; `fill` makes it
     /// cover the whole content area.
-    Custom { focusable: bool, fill: bool },
+    Custom {
+        focusable: bool,
+        fill: bool,
+    },
 }
 
 pub struct Control {
@@ -265,6 +296,7 @@ impl Control {
         Self::new(id, Kind::Button { default: true }, r, text)
     }
 
+    #[expect(dead_code, reason = "no dialog has a check box yet; the framework draws and runs one")]
     pub fn check(id: u32, text: &str, r: (i32, i32, i32, i32), checked: bool) -> Self {
         Self::new(id, Kind::Check { checked }, r, text)
     }
@@ -549,13 +581,6 @@ impl Form {
         }
     }
 
-    /// A combo box's lines.
-    pub fn set_items(&mut self, id: u32, items: Vec<String>) {
-        if let Some(Kind::Combo { items: it, .. }) = self.get_mut(id).map(|c| &mut c.kind) {
-            *it = items;
-        }
-    }
-
     pub fn items(&self, id: u32) -> &[String] {
         match self.get(id).map(|c| &c.kind) {
             Some(Kind::Combo { items, .. }) => items,
@@ -576,13 +601,6 @@ impl Form {
         }
     }
 
-    pub fn list_sel(&self, id: u32) -> Option<usize> {
-        match self.get(id).map(|c| &c.kind) {
-            Some(Kind::List { sel, .. }) => *sel,
-            _ => None,
-        }
-    }
-
     /// Asks for the content to become `w` x `h` (at 100%).
     pub fn set_size(&mut self, w: i32, h: i32) {
         self.resize = Some((w, h));
@@ -599,10 +617,6 @@ impl Form {
             Kind::Custom { fill: true, .. } => self.content,
             _ => self.px(self.controls[i].rect),
         }
-    }
-
-    pub fn rect_of(&self, id: u32) -> Option<RECT> {
-        self.index(id).map(|i| self.rect(i))
     }
 
     fn focusable(&self, i: usize) -> bool {
@@ -739,7 +753,11 @@ impl Form {
         let Kind::List { items, bar, .. } = &self.controls[i].kind else { return (inner, 1, 1) };
         let line = list_line(items, self.fonts.line, self.s);
         let rows = (height(&inner) / line).max(1);
-        let lines = if bar.total > rows { rc(inner.left, inner.top, inner.right - SCROLL_W * self.s, inner.bottom) } else { inner };
+        let lines = if bar.total > rows {
+            rc(inner.left, inner.top, inner.right - SCROLL_W * self.s, inner.bottom)
+        } else {
+            inner
+        };
         (lines, line, rows)
     }
 
@@ -806,8 +824,6 @@ struct Panel {
     spec: Spec,
     form: Form,
     logic: Box<dyn Logic>,
-    /// A tool window's name, for finding it; empty for dialogs.
-    key: &'static str,
     /// A dialog's caption is active.
     active: bool,
     has_focus: bool,
@@ -861,6 +877,12 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
 
 fn point_from(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
+/// Queues a repaint of panel `hwnd`. Sends no message, so it is safe
+/// while the app state is borrowed.
+pub fn invalidate_window(hwnd: HWND) {
+    invalidate(hwnd);
 }
 
 fn invalidate(hwnd: HWND) {
@@ -1225,6 +1247,7 @@ impl Panel {
                 }
                 let cur = sel.map_or(-1, |k| k as i32);
                 let page = bar.page.max(1);
+                let id = self.form.controls[i].id;
                 let to = match vk {
                     VK_UP => cur - 1,
                     VK_DOWN => cur + 1,
@@ -1239,7 +1262,7 @@ impl Panel {
                     *sel = Some(to);
                     bar.show(to as i32);
                 }
-                if Some(to) != sel.map(|_| cur as usize) || cur < 0 {
+                if to as i32 != cur {
                     self.fire(id, Event::Selected(to));
                 }
                 true
@@ -1265,22 +1288,23 @@ impl Panel {
                     self.activate(i);
                     return;
                 }
-                Kind::Edit { .. } | Kind::Combo { .. } => {
-                    if self.fire(id, Event::Commit) {
-                        return;
-                    }
-                }
                 Kind::List { sel: Some(k), .. } => {
                     let k = *k;
                     self.fire(id, Event::Activate(k));
                     return;
                 }
-                Kind::Custom { .. } => {
-                    if self.fire(id, Event::Key(VK_RETURN.0)) {
-                        return;
-                    }
-                }
                 _ => {}
+            }
+            // A field or a custom control may take Enter itself.
+            let event = match self.form.controls[i].kind {
+                Kind::Edit { .. } | Kind::Combo { .. } => Some(Event::Commit),
+                Kind::Custom { .. } => Some(Event::Key(VK_RETURN.0)),
+                _ => None,
+            };
+            if let Some(e) = event
+                && self.fire(id, e)
+            {
+                return;
             }
         }
         if let Some(d) = self.form.default_button() {
@@ -1479,7 +1503,8 @@ impl Panel {
             VK_END => n - 1,
             _ => {
                 let i = d.ctl;
-                return self.form.controls[i].takes_text() && self.edit_key(i, vk, key_down(VK_CONTROL), key_down(VK_SHIFT));
+                return self.form.controls[i].takes_text()
+                    && self.edit_key(i, vk, key_down(VK_CONTROL), key_down(VK_SHIFT));
             }
         };
         if n > 0 {
@@ -1931,7 +1956,7 @@ fn set_clipboard_text(hwnd: HWND, text: &str) {
                 std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
                 let _ = GlobalUnlock(g);
                 if SetClipboardData(CF_UNICODETEXT, Some(windows::Win32::Foundation::HANDLE(g.0))).is_err() {
-                    let _ = GlobalFree(Some(g));
+                    let _ = windows::Win32::Foundation::GlobalFree(Some(g));
                 }
             }
         }
@@ -1949,7 +1974,9 @@ fn register() {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-        for (class, proc_) in [(DIALOG_CLASS, panel_proc as _), (TOOL_CLASS, panel_proc as _), (DROP_CLASS, drop_proc as _)] {
+        for (class, proc_) in
+            [(DIALOG_CLASS, panel_proc as _), (TOOL_CLASS, panel_proc as _), (DROP_CLASS, drop_proc as _)]
+        {
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 style: CS_DBLCLKS,
@@ -1970,7 +1997,8 @@ fn set_dwm(hwnd: HWND) {
     // SAFETY: our own window; each value is a local of the attribute's
     // type and size.
     unsafe {
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, (&raw const off).cast(), size_of_val(&off) as u32);
+        let _ =
+            DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, (&raw const off).cast(), size_of_val(&off) as u32);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -2057,7 +2085,6 @@ fn create(
         spec,
         form,
         logic,
-        key,
         active: false,
         has_focus: false,
         press: None,
@@ -2137,7 +2164,7 @@ pub fn modal<L: Logic>(owner: HWND, spec: Spec, controls: Vec<Control>, focus: O
     let _ = unsafe { DestroyWindow(hwnd) };
     let cell = remove(hwnd).expect("the dialog's state");
     let panel = Rc::try_unwrap(cell).ok().expect("no other reference to a closed dialog").into_inner();
-    *panel.logic.into_any().downcast::<L>().ok().expect("the dialog's own logic")
+    *panel.logic.into_any().downcast::<L>().expect("the dialog's own logic")
 }
 
 /// Opens a tool window named `key` at screen position `pos`, without
@@ -2488,9 +2515,9 @@ fn handle(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
             }
-            let typing = p.hit_control(pt.x, pt.y).is_some_and(|i| {
-                p.form.controls[i].takes_text() && !contains(&p.form.combo_button(i), pt.x, pt.y)
-            });
+            let typing = p
+                .hit_control(pt.x, pt.y)
+                .is_some_and(|i| p.form.controls[i].takes_text() && !contains(&p.form.combo_button(i), pt.x, pt.y));
             Some(LRESULT((if typing { MA_ACTIVATE } else { MA_NOACTIVATE }) as isize))
         }
         WM_SETFOCUS => {
@@ -2560,7 +2587,6 @@ fn handle(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
                     let t = crate::ui::theme();
                     if let Some(mut painter) = surface.painter(p.s(), t) {
                         p.paint(&mut painter);
-                        drop(painter);
                         surface.blit(hdc, 0, 0, rc(0, 0, w, h));
                     }
                 }
@@ -2576,9 +2602,9 @@ fn handle(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
                 let _ = GetCursorPos(&mut pt);
                 let _ = ScreenToClient(hwnd, &mut pt);
             }
-            let text = p.hit_control(pt.x, pt.y).is_some_and(|i| {
-                p.form.controls[i].takes_text() && contains(&p.form.text_area(i), pt.x, pt.y)
-            });
+            let text = p
+                .hit_control(pt.x, pt.y)
+                .is_some_and(|i| p.form.controls[i].takes_text() && contains(&p.form.text_area(i), pt.x, pt.y));
             if text {
                 // SAFETY: a system cursor.
                 unsafe { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()) };
@@ -2657,9 +2683,10 @@ extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     // SAFETY: the default handler, with the message as received.
     let default = || unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     // SAFETY: plain query on our own window.
-    let owner =
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::GW_OWNER) }
-            .unwrap_or_default();
+    let owner = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::GW_OWNER)
+    }
+    .unwrap_or_default();
     let Some(cell) = lookup(owner) else { return default() };
     let r = match cell.try_borrow_mut() {
         Ok(mut p) if p.drop.as_ref().is_some_and(|d| d.hwnd == hwnd) => match msg {
@@ -2679,7 +2706,6 @@ extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         && let Some(mut painter) = surface.painter(p.s(), crate::ui::theme())
                     {
                         p.paint_drop(&mut painter, cr.right, cr.bottom);
-                        drop(painter);
                         surface.blit(hdc, 0, 0, cr);
                     }
                 });
@@ -2709,13 +2735,6 @@ extern "system" fn drop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     };
     run_ops(owner, &cell);
     r.unwrap_or_else(default)
-}
-
-/// Whether `hwnd` is a live window (a closed tool window's handle is
-/// not).
-pub fn is_window(hwnd: HWND) -> bool {
-    // SAFETY: plain query.
-    unsafe { IsWindow(Some(hwnd)).as_bool() }
 }
 
 #[cfg(test)]

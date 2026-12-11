@@ -999,6 +999,12 @@ mod tests {
         let _ = t.ed.text_input(s);
     }
 
+    /// The marks but the canvas's handles, which always show when no box
+    /// is open or being made.
+    fn box_marks(t: &Rig) -> Vec<Mark> {
+        t.ed.marks().iter().filter(|m| !matches!(m, Mark::Handles { kind: HandleKind::Canvas, .. })).cloned().collect()
+    }
+
     /// The caret's top, in image pixels, from its mark.
     fn caret(t: &Rig) -> (i32, i32) {
         t.ed.marks()
@@ -1042,7 +1048,7 @@ mod tests {
         let mut t = rig();
         t.drag(&[(10, 10)], Button::Left);
         assert!(t.ed.text.open.is_none(), "a click makes no box");
-        assert!(t.ed.marks().is_empty());
+        assert!(box_marks(&t).is_empty());
 
         let r = t.down(80, 40, Button::Left);
         assert_eq!(r.capture, Some(true));
@@ -1352,7 +1358,7 @@ mod tests {
             let t = put_down_by(route);
             assert!(t.ed.text.open.is_none(), "{route}");
             assert!(t.ed.text.layer().is_empty(), "{route}");
-            assert!(!t.ed.marks().iter().any(|m| matches!(m, Mark::Handles { .. })), "{route}");
+            assert!(box_marks(&t).is_empty(), "{route}");
             assert_eq!(t.px(13, 16), BLACK, "{route}: the first glyph");
             assert_eq!(t.px(19, 16), BLACK, "{route}: the second glyph");
             assert_eq!(t.px(25, 16), WHITE, "{route}");

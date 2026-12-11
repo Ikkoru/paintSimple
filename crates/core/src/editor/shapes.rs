@@ -876,14 +876,15 @@ mod tests {
         assert_eq!(shown(&t), white());
         assert!(!t.ed.history().can_undo());
 
-        // A press off the image adds nothing and keeps the polygon.
+        // A press off the image, beyond the canvas handles' reach, adds
+        // nothing and keeps the polygon.
         let _ = t.ed.select_tool(ToolId::Polygon);
         polygon(&mut t, (5, 5), (30, 5), &[]);
         let before = shown(&t);
         t.t += Duration::from_secs(1);
-        let r = t.down(-6, 20, Button::Left);
+        let r = t.down(-20, 20, Button::Left);
         assert_eq!(r.capture, None);
-        let _ = t.up(-6, 20, Button::Left);
+        let _ = t.up(-20, 20, Button::Left);
         assert_eq!(shown(&t), before);
         assert_eq!(t.ed.status_size(), Some((25, 1)));
         // A drag from the image can take a corner off it.

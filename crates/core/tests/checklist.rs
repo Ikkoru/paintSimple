@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use paint_core::brush::{AIRBRUSH_TICK, Brush, Eraser, Shape};
-use paint_core::editor::{Colors, FillStyle, Font, Mark, MarkStyle, Options, TextImage, TextRenderer};
+use paint_core::editor::{Colors, FillStyle, Font, Mark, MarkStyle, Options, TextImage, TextRenderer, TextRun};
 use paint_core::{Button, Document, Editor, Key, Mask, Mods, Pointer, Rect, Response, ToolId, View};
 
 const WHITE: u32 = 0xFFFF_FFFF;
@@ -21,11 +21,38 @@ const RED: u32 = 0xFFFF_0000;
 const GREEN: u32 = 0xFF00_FF00;
 const BLUE: u32 = 0xFF00_00FF;
 
-struct NoText;
+/// Text in cells 6 pixels wide and 12 tall, each character but a space a
+/// solid block inside its cell's one-pixel margin.
+struct CellText;
 
-impl TextRenderer for NoText {
-    fn render(&mut self, _text: &str, _font: &Font, w: u32, h: u32, _wrap: bool) -> TextImage {
-        TextImage { w, h, coverage: vec![0; (w * h) as usize] }
+const CELL_W: i32 = 6;
+const CELL_H: i32 = 12;
+
+impl TextRenderer for CellText {
+    fn line_height(&mut self, _font: &Font) -> i32 {
+        CELL_H
+    }
+
+    fn advances(&mut self, _font: &Font, text: &str, out: &mut Vec<i32>) {
+        out.clear();
+        out.extend((1..=text.chars().count() as i32).map(|i| i * CELL_W));
+    }
+
+    fn render(&mut self, _font: &Font, runs: &[TextRun<'_>], w: u32, h: u32) -> TextImage {
+        let mut coverage = vec![0u8; (w * h) as usize];
+        for run in runs {
+            for (i, c) in run.text.chars().enumerate() {
+                if c == ' ' {
+                    continue;
+                }
+                for y in (run.y + 1).max(0)..(run.y + CELL_H - 1).min(h as i32) {
+                    for x in (run.xs[i] + 1).max(0)..(run.xs[i + 1] - 1).min(w as i32) {
+                        coverage[(y * w as i32 + x) as usize] = 255;
+                    }
+                }
+            }
+        }
+        TextImage { w, h, coverage }
     }
 }
 
@@ -39,7 +66,7 @@ struct T {
 
 impl T {
     fn new(w: u32, h: u32) -> Self {
-        let ed = Editor::new(Document::new(w, h, WHITE), Box::new(NoText));
+        let ed = Editor::new(Document::new(w, h, WHITE), Box::new(CellText));
         let mut view = View::new(w as i32, h as i32, 0);
         view.set_viewport(w as i32 + 64, h as i32 + 64);
         Self { ed, view, t: Duration::ZERO }

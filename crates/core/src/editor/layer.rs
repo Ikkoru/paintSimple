@@ -227,6 +227,12 @@ pub enum Mark {
     Path { points: Vec<(i32, i32)>, closed: bool, style: MarkStyle },
     /// The eight handles around `rect`.
     Handles { rect: Rect, kind: HandleKind },
+    /// A dotted line one screen pixel wide (times the UI scale) along the
+    /// inside edge of `rect`'s area on screen, its dots alternately black
+    /// and white so it shows over the image and the grey workspace alike
+    /// (inverting would leave it invisible over the workspace): the
+    /// canvas a resize handle's drag would give.
+    DottedOutline { rect: Rect },
 }
 
 impl Mark {
@@ -246,6 +252,7 @@ impl Mark {
                 }
                 if points.is_empty() { Rect::new(0, 0, 0, 0) } else { Rect::new(x0, y0, x1 - x0, y1 - y0) }
             }
+            Mark::DottedOutline { rect } => *rect,
         }
     }
 }

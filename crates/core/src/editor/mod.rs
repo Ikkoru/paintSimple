@@ -472,15 +472,22 @@ impl Editor {
         if self.status.is_empty() { self.tool.description() } else { &self.status }
     }
 
-    /// The size the status bar shows beside the position: a selection's, a
-    /// shape's or a text box's while one is being made, floats or is open.
+    /// The size the status bar shows beside the position: the canvas's
+    /// while a handle is dragged; a selection's, a shape's or a text box's
+    /// while one is being made, floats or is open.
     pub fn status_size(&self) -> Option<(i32, i32)> {
-        select::status_size(self).or_else(|| shapes::status_size(self)).or_else(|| text::status_size(self))
+        canvas::status_size(self)
+            .or_else(|| select::status_size(self))
+            .or_else(|| shapes::status_size(self))
+            .or_else(|| text::status_size(self))
     }
 
     /// The pointer shape over the view: the tool's over the image, an
     /// arrow over the workspace around it.
     pub fn cursor(&self) -> Cursor {
+        if let Some(c) = canvas::cursor(self) {
+            return c;
+        }
         if let Some(c) = self.hover_cursor {
             return c;
         }
@@ -779,7 +786,7 @@ impl Editor {
         self.hover = Some(p);
         self.view = *view;
         let mut r = Response::default();
-        if canvas::dragging(self) {
+        if canvas::dragging(self) && button == Button::Left {
             canvas::up(self, view, p, &mut r);
             r.capture = Some(false);
             return self.finish(r);
@@ -895,7 +902,7 @@ impl Editor {
         }
         match key {
             Key::Escape => {
-                if self.press.is_some() {
+                if self.press.is_some() || canvas::dragging(self) {
                     r.merge(self.cancel_press());
                 } else if !shapes::escape(self, &mut r) {
                     return None;

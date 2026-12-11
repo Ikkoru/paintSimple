@@ -42,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCPAINT, WM_SETICON,
-    WM_SETTEXT, WM_SIZE, WM_SYSCOMMAND, WS_VISIBLE,
+    WM_SETTEXT, WM_SIZE, WM_SYSCOMMAND, WS_CAPTION, WS_VISIBLE,
 };
 use windows::core::BOOL;
 
@@ -72,8 +72,6 @@ thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     /// A caption button held down, and whether the pointer is over it.
     static PRESS: Cell<Option<(Button, bool)>> = const { Cell::new(None) };
-    /// Fullscreen: no frame at all.
-    static HIDDEN: Cell<bool> = const { Cell::new(false) };
     static MAIN: Cell<HWND> = Cell::new(HWND::default());
     static SURFACE: std::cell::RefCell<Surface> = std::cell::RefCell::new(Surface::new());
 }
@@ -201,7 +199,16 @@ fn geometry_at(hwnd: HWND, window: RECT) -> Geometry {
             work = mi.rcWork;
         }
     }
-    Geometry::new(window, scale_for(dpi), zoomed, work, HIDDEN.get())
+    Geometry::new(window, scale_for(dpi), zoomed, work, frameless(hwnd))
+}
+
+/// Whether the window has no frame at all: fullscreen (`screen.rs`)
+/// takes WS_CAPTION and WS_THICKFRAME away, and the client area then
+/// covers the window.
+fn frameless(hwnd: HWND) -> bool {
+    // SAFETY: plain query on our own window.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    style & WS_CAPTION.0 != WS_CAPTION.0
 }
 
 pub fn geometry(hwnd: HWND) -> Geometry {
@@ -228,26 +235,6 @@ pub fn activation_changed(on: bool, other: HWND) {
             paint(main);
         }
         crate::panel::app_activation_changed();
-    }
-}
-
-/// Fullscreen: hides the frame, so the client area covers the window.
-#[expect(dead_code, reason = "Fullscreen (View > Fullscreen) calls this when it is built")]
-pub fn set_hidden(main: HWND, hidden: bool) {
-    if HIDDEN.replace(hidden) != hidden {
-        // SAFETY: our own window; the frame change sends WM_NCCALCSIZE,
-        // answered from HIDDEN without the app state.
-        let _ = unsafe {
-            SetWindowPos(
-                main,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
     }
 }
 
@@ -336,7 +323,7 @@ pub fn make_icon(sprite: &Sprite) -> Option<HICON> {
 
 /// Draws the frame of `hwnd` into its window DC.
 pub fn paint(hwnd: HWND) {
-    if HIDDEN.get() {
+    if frameless(hwnd) {
         return;
     }
     let g = geometry(hwnd);
@@ -478,7 +465,7 @@ pub fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         }
         WM_NCHITTEST => {
             let (x, y) = screen_point(lp);
-            Some(LRESULT(geometry(hwnd).hit(x, y, HIDDEN.get()) as isize))
+            Some(LRESULT(geometry(hwnd).hit(x, y, frameless(hwnd)) as isize))
         }
         WM_NCPAINT => {
             paint(hwnd);

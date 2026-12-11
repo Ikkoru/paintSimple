@@ -3,6 +3,8 @@
 //! `assets/convert.py` writes from the PNGs, so nothing is decoded at
 //! start-up. `assets/MANIFEST.md` records where each one came from.
 
+use crate::shared::Icons;
+
 /// An embedded bitmap: `w` x `h` indices into a palette of `0xAARRGGBB`
 /// colours, in which every transparent pixel is `0`.
 pub struct Sprite {
@@ -47,12 +49,35 @@ macro_rules! sprite {
 
 /// The 16 tool icons, 16 x 16 each, in `ToolId::ALL`'s order.
 pub static TOOLS: Sprite = sprite!("tools");
+/// [`TOOLS`] for Classic Dark and for Occult.
+pub static TOOLS_DARK: Sprite = sprite!("dark/tools");
+pub static TOOLS_OCCULT: Sprite = sprite!("occult/tools");
 /// 1x, 2x, 6x and 8x, 23 x 9 each.
 pub static MAGNIFICATION: Sprite = sprite!("options-magnification");
 /// The three airbrush sizes, 24 x 24 each.
 pub static AIRBRUSH_SIZES: Sprite = sprite!("options-airbrush-size");
 /// Opaque above transparent, 35 x 23 each, sharing row 22.
 pub static TRANSPARENCY: Sprite = sprite!("options-transparency");
+/// [`TRANSPARENCY`] for Occult; Classic Dark keeps the classic one, as
+/// jspaint's dark theme does.
+pub static TRANSPARENCY_OCCULT: Sprite = sprite!("occult/options-transparency");
+
+/// The tool icons a theme draws.
+pub fn tools(icons: Icons) -> &'static Sprite {
+    match icons {
+        Icons::Classic => &TOOLS,
+        Icons::Dark => &TOOLS_DARK,
+        Icons::Occult => &TOOLS_OCCULT,
+    }
+}
+
+/// The opaque and transparent pictures a theme draws.
+pub fn transparency(icons: Icons) -> &'static Sprite {
+    match icons {
+        Icons::Classic | Icons::Dark => &TRANSPARENCY,
+        Icons::Occult => &TRANSPARENCY_OCCULT,
+    }
+}
 
 /// The program's icon, 16 x 16 and 32 x 32.
 pub static ICON_16: Sprite = sprite!("icon-16");
@@ -86,10 +111,14 @@ mod tests {
     /// The sizes the chrome's source rectangles assume.
     #[test]
     fn sprite_sizes() {
-        assert_eq!((TOOLS.w, TOOLS.h), (256, 16));
+        for t in [&TOOLS, &TOOLS_DARK, &TOOLS_OCCULT] {
+            assert_eq!((t.w, t.h), (256, 16));
+        }
         assert_eq!((MAGNIFICATION.w, MAGNIFICATION.h), (92, 9));
         assert_eq!((AIRBRUSH_SIZES.w, AIRBRUSH_SIZES.h), (72, 24));
-        assert_eq!((TRANSPARENCY.w, TRANSPARENCY.h), (35, 45));
+        for t in [&TRANSPARENCY, &TRANSPARENCY_OCCULT] {
+            assert_eq!((t.w, t.h), (35, 45));
+        }
         assert_eq!((ICON_16.w, ICON_16.h), (16, 16));
         assert_eq!((ICON_32.w, ICON_32.h), (32, 32));
         assert_eq!((TEXT_TOOLS.w, TEXT_TOOLS.h), (186, 15));
@@ -121,10 +150,12 @@ mod tests {
         assert_eq!(TOOLS.at(0, 0), 0);
         assert_eq!(MAGNIFICATION.at(1, 1), 0xFF00_0000);
         // Every pixel is opaque or exactly 0, as convert.py promises.
-        for y in 0..TOOLS.h {
-            for x in 0..TOOLS.w {
-                let c = TOOLS.at(x, y);
-                assert!(c == 0 || c >> 24 == 0xFF, "{x},{y}: {c:08X}");
+        for t in [&TOOLS, &TOOLS_DARK, &TOOLS_OCCULT] {
+            for y in 0..t.h {
+                for x in 0..t.w {
+                    let c = t.at(x, y);
+                    assert!(c == 0 || c >> 24 == 0xFF, "{x},{y}: {c:08X}");
+                }
             }
         }
     }

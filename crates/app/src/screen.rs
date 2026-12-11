@@ -1,0 +1,318 @@
+//! What covers the whole screen: View > Fullscreen and View > View Bitmap.
+//!
+//! Fullscreen keeps the window as it is, menu bar and parts included, and
+//! takes the frame and caption away so its client area covers its
+//! monitor, as a browser's F11 does to a page (jspaint's Fullscreen is
+//! the browser's). Leaving restores the style and placement saved on
+//! entering, maximized or not.
+//!
+//! View Bitmap shows the picture alone at 100% in the middle of the
+//! monitor, over the theme's desktop colour as jspaint draws it, until a
+//! key (not a held key's repeats) or a click. It shows the picture as
+//! composed, a floating selection in place, without marks.
+
+use std::cell::RefCell;
+
+use paint_core::render::Scene;
+use paint_core::{Editor, Rect, View};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowPlacement, HWND_TOP, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_CAPTURECHANGED,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_THICKFRAME,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::gdi::GdiPresenter;
+use crate::ui;
+
+const BITMAP_CLASS: PCWSTR = w!("paintSimple.ViewBitmap");
+
+/// The monitor `hwnd` is on, in screen coordinates.
+fn monitor_of(hwnd: HWND) -> Option<RECT> {
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: `mi` is a local with its size set.
+    unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) }
+        .as_bool()
+        .then_some(mi.rcMonitor)
+}
+
+// ---- Fullscreen.
+
+/// The style and placement fullscreen took over.
+struct Saved {
+    style: isize,
+    placement: WINDOWPLACEMENT,
+}
+
+/// The frame and caption fullscreen removes from the window's style.
+const FRAME_STYLE: isize = (WS_CAPTION.0 | WS_THICKFRAME.0) as isize;
+
+thread_local! {
+    static SAVED: RefCell<Option<Saved>> = const { RefCell::new(None) };
+}
+
+/// Puts the main window `main` in fullscreen or takes it out. Sends
+/// messages (the window's WM_SIZE lays it out again), so the app's state
+/// must not be borrowed.
+pub fn set_fullscreen(main: HWND, on: bool) {
+    if on == SAVED.with(|s| s.borrow().is_some()) {
+        return;
+    }
+    if on {
+        let Some(m) = monitor_of(main) else { return };
+        let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        // SAFETY: our own window; `placement` is a local with its length
+        // set.
+        let (style, ok) = unsafe { (GetWindowLongPtrW(main, GWL_STYLE), GetWindowPlacement(main, &mut placement)) };
+        if ok.is_err() {
+            return;
+        }
+        SAVED.with(|s| *s.borrow_mut() = Some(Saved { style, placement }));
+        // SAFETY: our own window. The style change takes effect with the
+        // SWP_FRAMECHANGED move, which covers the monitor.
+        unsafe {
+            SetWindowLongPtrW(main, GWL_STYLE, style & !FRAME_STYLE);
+            let _ = SetWindowPos(
+                main,
+                Some(HWND_TOP),
+                m.left,
+                m.top,
+                m.right - m.left,
+                m.bottom - m.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            );
+        }
+    } else {
+        let Some(saved) = SAVED.with(|s| s.borrow_mut().take()) else { return };
+        // SAFETY: our own window; the placement was read from it.
+        // SetWindowPlacement before the frame-changed move: the placement
+        // restores the size and the maximized state, the move recomputes
+        // the frame for the style.
+        unsafe {
+            SetWindowLongPtrW(main, GWL_STYLE, saved.style);
+            let _ = SetWindowPlacement(main, &saved.placement);
+            let _ = SetWindowPos(
+                main,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+// ---- View Bitmap.
+
+/// The picture as composed, without the marks drawn over it: the
+/// trait's `marks` gives none.
+struct Bare<'a>(&'a Editor);
+
+impl Scene for Bare<'_> {
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn compose_row(&self, y: u32, x0: u32, out: &mut [u32]) {
+        self.0.compose_row(y, x0, out);
+    }
+}
+
+/// The picture at 100% in a viewport `w` x `h`: centred, and where it is
+/// larger, its middle.
+fn bitmap_view(image_w: i32, image_h: i32, w: i32, h: i32) -> View {
+    let mut v = View::new(image_w, image_h, 0);
+    v.set_viewport(w, h);
+    v.scroll_x = v.max_scroll_x() / 2;
+    v.scroll_y = v.max_scroll_y() / 2;
+    v
+}
+
+struct Bitmap {
+    hwnd: HWND,
+    view: View,
+    background: u32,
+    gdi: GdiPresenter,
+}
+
+thread_local! {
+    static BITMAP: RefCell<Option<Bitmap>> = const { RefCell::new(None) };
+}
+
+/// Whether View Bitmap is showing.
+pub fn showing_bitmap() -> bool {
+    BITMAP.with(|b| b.borrow().is_some())
+}
+
+/// Shows the picture alone over `main`'s monitor in the desktop colour
+/// `background`. It takes the activation only from an active `main`, so
+/// a test driving a window in the background leaves the foreground
+/// alone; keys then reach `main`, which hands them to [`close_bitmap`].
+pub fn view_bitmap(main: HWND, background: u32) {
+    if showing_bitmap() {
+        return;
+    }
+    let Some(m) = monitor_of(main) else { return };
+    let Some((iw, ih)) = ui::with_editor(|ed, _| {
+        let (w, h) = ed.size();
+        (w as i32, h as i32)
+    }) else {
+        return;
+    };
+    let (w, h) = (m.right - m.left, m.bottom - m.top);
+    // SAFETY: the class struct is a local; the name is a static string.
+    // Registering again fails harmlessly.
+    unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(bitmap_proc),
+            hInstance: GetModuleHandleW(None).expect("module handle").into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: BITMAP_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+    // SAFETY: a registered class; owned by the main window, which keeps
+    // it above. Its messages find no state until it is registered below,
+    // and paint nothing before then.
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            BITMAP_CLASS,
+            w!("View Bitmap"),
+            WS_POPUP,
+            m.left,
+            m.top,
+            w,
+            h,
+            Some(main),
+            None,
+            GetModuleHandleW(None).ok().map(Into::into),
+            None,
+        )
+    }) else {
+        return;
+    };
+    let off = windows::core::BOOL(1);
+    // SAFETY: a live window of ours; the value is a local BOOL.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const off).cast(),
+            size_of::<windows::core::BOOL>() as u32,
+        )
+    };
+    let view = bitmap_view(iw, ih, w, h);
+    BITMAP.with(|b| *b.borrow_mut() = Some(Bitmap { hwnd, view, background, gdi: GdiPresenter::new() }));
+    // SAFETY: no arguments.
+    let active = unsafe { GetForegroundWindow() } == main;
+    // SAFETY: our own window; its messages are handled between borrows.
+    let _ = unsafe { ShowWindow(hwnd, if active { SW_SHOW } else { SW_SHOWNOACTIVATE }) };
+}
+
+/// Closes View Bitmap; false when it was not showing.
+pub fn close_bitmap() -> bool {
+    let Some(b) = BITMAP.with(|b| b.borrow_mut().take()) else { return false };
+    // SAFETY: our own window; its WM_DESTROY needs no state, and the
+    // activation goes back to the owner.
+    let _ = unsafe { DestroyWindow(b.hwnd) };
+    true
+}
+
+/// A message for the main window while View Bitmap shows: a key (but a
+/// held key's repeats) or a button closes it. Returns whether it took
+/// the message.
+pub fn bitmap_input(msg: u32, lp: LPARAM) -> bool {
+    if !showing_bitmap() {
+        return false;
+    }
+    let repeat = lp.0 & (1 << 30) != 0;
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN if !repeat => close_bitmap(),
+        WM_KEYDOWN | WM_SYSKEYDOWN => true,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => close_bitmap(),
+        _ => false,
+    }
+}
+
+fn paint_bitmap(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    // SAFETY: `ps` is a local; EndPaint is called on every path.
+    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    BITMAP.with(|b| {
+        let mut b = b.borrow_mut();
+        let Some(b) = b.as_mut().filter(|b| b.hwnd == hwnd) else { return };
+        let r = ps.rcPaint;
+        let (view, background) = (b.view, b.background);
+        let gdi = &mut b.gdi;
+        ui::with_editor(|ed, _| {
+            gdi.draw(hdc, &Bare(ed), &view, Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top), background);
+        });
+    });
+    // SAFETY: pairs the BeginPaint above.
+    let _ = unsafe { EndPaint(hwnd, &ps) };
+}
+
+extern "system" fn bitmap_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => paint_bitmap(hwnd),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if lp.0 & (1 << 30) == 0 {
+                close_bitmap();
+            }
+        }
+        // A press closes it when the button comes up, so the release
+        // does not reach the canvas under it.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+            // SAFETY: our own window.
+            unsafe { SetCapture(hwnd) };
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
+            // SAFETY: no arguments; the WM_CAPTURECHANGED it sends closes
+            // the view, as does the call after it when it was not held.
+            let _ = unsafe { ReleaseCapture() };
+            close_bitmap();
+        }
+        WM_CAPTURECHANGED => {
+            close_bitmap();
+        }
+        WM_ACTIVATE if u32::from(wp.0 as u16) == WA_INACTIVE => {
+            close_bitmap();
+        }
+        // SAFETY: the default handler, with the message as received.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bitmap_sits_in_the_middle_at_100_percent() {
+        let v = bitmap_view(300, 200, 1920, 1080);
+        assert_eq!(v.zoom_pct, 100);
+        assert_eq!(v.origin(), ((1920 - 300) / 2, (1080 - 200) / 2));
+        // Larger than the screen: its middle shows, cut evenly.
+        let v = bitmap_view(4000, 1080, 1920, 1080);
+        assert_eq!(v.origin(), (-(4000 - 1920) / 2, 0));
+        assert_eq!(v.screen_to_image(960, 540), (2000, 540));
+    }
+}

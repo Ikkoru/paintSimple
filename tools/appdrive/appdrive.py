@@ -32,6 +32,16 @@ wParam; for keys the app reads Ctrl and Shift with `GetKeyState`, which
 `compare.py` beside this file runs one scenario in both presenters and
 compares the captures.
 
+The menus: the app's chrome starts below its menu bar (`menu_bar_h`).
+`menu_tree` reads the bar's menus from crates/app/src/commands.rs;
+`click_title`, `hover_title`, `click_item`, `hover_item` and
+`drag_to_item` work them with posted mouse messages, finding each row
+from the menu metrics of crates/app/src/menu.rs (`MENU_*` here; change
+them when those change). `key` with `alt=True` posts an Alt+key as
+Windows does (WM_SYSKEYDOWN, WM_SYSKEYUP), `alt_tap` and `f10` give the
+bar the focus. `popups` lists the open menus' windows and
+`capture_with_menus` captures the window with them over it.
+
 The app runs `--unattended` with a `--data-dir` of its own (a fresh
 temporary folder unless one is given), so the owner's settings and crash
 recovery are not touched and no message box or file dialog shows: each
@@ -44,7 +54,8 @@ dialogs take paths queued with `file`. `command` runs a menu command and
 Dialogs and tool windows are the app's own top-level windows, found by
 class (`windows`, `wait_window`): `open_dialog` runs a command that
 opens a modal dialog without waiting for it to close; `key`, `char`,
-`mnemonic` and `click` drive it; `capture_window` captures it;
+`mnemonic` and `click` drive it (`key` takes the window as `hwnd`);
+`capture_window` captures it;
 `look_active` draws a caption active, which `--noactivate` otherwise
 leaves inactive. `dialogs.py` beside this file captures the frame and
 every dialog in each theme.
@@ -53,6 +64,7 @@ import argparse
 import ctypes
 import ctypes.wintypes as wt
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -77,11 +89,26 @@ u32.GetDC.restype = wt.HDC
 u32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
 u32.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
 u32.MapWindowPoints.argtypes = [wt.HWND, wt.HWND, ctypes.c_void_p, wt.UINT]
+u32.DrawTextW.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.RECT), wt.UINT]
+u32.GetParent.argtypes = [wt.HWND]
+u32.GetParent.restype = wt.HWND
+u32.IsWindowVisible.argtypes = [wt.HWND]
+u32.GetDpiForWindow.argtypes = [wt.HWND]
+u32.IsWindow.argtypes = [wt.HWND]
+u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+u32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+u32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+u32.ScreenToClient.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 gdi.CreateCompatibleDC.argtypes = [wt.HDC]
 gdi.CreateCompatibleDC.restype = wt.HDC
 gdi.CreateCompatibleBitmap.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int]
 gdi.CreateCompatibleBitmap.restype = wt.HBITMAP
 gdi.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+gdi.SelectObject.restype = wt.HGDIOBJ
+gdi.CreateFontW.argtypes = [ctypes.c_int] * 5 + [wt.DWORD] * 8 + [wt.LPCWSTR]
+gdi.CreateFontW.restype = wt.HFONT
 gdi.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
 gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
 gdi.DeleteDC.argtypes = [wt.HDC]
@@ -90,8 +117,6 @@ u32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
 
 u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 u32.SendMessageW.restype = ctypes.c_ssize_t
-u32.IsWindow.argtypes = [wt.HWND]
-u32.IsWindowVisible.argtypes = [wt.HWND]
 u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 
 WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_COPYDATA = 0x0010, 0x0200, 0x020A, 0x004A
@@ -102,12 +127,13 @@ TEST_COMMAND = 0x7053_5443
 class COPYDATASTRUCT(ctypes.Structure):
     _fields_ = [("dwData", ctypes.c_size_t), ("cbData", wt.DWORD), ("lpData", ctypes.c_void_p)]
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
-VK_SHIFT, VK_CONTROL, VK_ESCAPE, VK_PRIOR, VK_NEXT = 0x10, 0x11, 0x1B, 0x21, 0x22
+WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
+VK_SHIFT, VK_CONTROL, VK_MENU, VK_ESCAPE, VK_PRIOR, VK_NEXT = 0x10, 0x11, 0x12, 0x1B, 0x21, 0x22
+VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F10, VK_F11 = 0x25, 0x26, 0x27, 0x28, 0x79, 0x7A
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0201, 0x0202, 0x0204, 0x0205
 MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MK_CONTROL = 0x0001, 0x0002, 0x0004, 0x0008
 PW_RENDERFULLCONTENT = 2
-WM_LBUTTONDBLCLK, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_SYSCHAR = 0x0203, 0x0104, 0x0105, 0x0106
-WM_NCHITTEST, WM_NCACTIVATE, VK_MENU = 0x0084, 0x0086, 0x12
+WM_LBUTTONDBLCLK, WM_SYSCHAR, WM_NCHITTEST, WM_NCACTIVATE = 0x0203, 0x0106, 0x0084, 0x0086
 # The window classes of crates/app/src/panel.rs.
 DIALOG, TOOL, DROP_LIST = "paintSimple.Dialog", "paintSimple.Tool", "paintSimple.DropList"
 
@@ -138,6 +164,107 @@ OPTION_ITEMS = {
     "stroke": [(0, 0, 39, 12), (0, 13, 39, 12), (0, 26, 39, 12), (0, 39, 39, 12), (0, 52, 39, 12)],
     "fill-style": [(0, 0, 39, 21), (0, 21, 39, 21), (0, 42, 39, 21)],
 }
+# crates/app/src/menu.rs, in pixels at 100%: space either side of a title
+# on the bar, a menu's frame, an item's and a separator's height.
+MENU_TITLE_PAD, MENU_FRAME, MENU_ROW_H, MENU_SEPARATOR_H = 6, 3, 17, 9
+MENU_CLASS = "paintSimple.Menu"
+COMMANDS_RS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "app", "src", "commands.rs")
+
+
+def menu_tree():
+    """The menu bar as crates/app/src/commands.rs defines it: a list of
+    (title, entries), each entry a dict with `kind` ("command",
+    "submenu", "separator" or "recent"), `label` (with its `&`),
+    `shortcut`, `command` (the `Command` variant's text) and, for a
+    submenu, `items`. Read from the source, so it never goes stale."""
+    src = open(COMMANDS_RS, encoding="utf-8").read()
+    blocks = dict(re.findall(r"const (\w+): &\[Item\] = &\[(.*?)\n\];", src, re.S))
+    token = re.compile(
+        r'cmd\(\s*"([^"]*)",\s*"([^"]*)",\s*Command::(\w+(?:\(ThemeId::\w+\))?)'
+        r'|Item::Submenu \{ label: "([^"]*)", items: (\w+)'
+        r"|Item::(Separator|RecentFiles)"
+    )
+
+    def entries(name):
+        out = []
+        for m in token.finditer(blocks[name]):
+            if m.group(1) is not None:
+                out.append({"kind": "command", "label": m.group(1), "shortcut": m.group(2), "command": m.group(3)})
+            elif m.group(4) is not None:
+                out.append({"kind": "submenu", "label": m.group(4), "items": entries(m.group(5))})
+            else:
+                out.append({"kind": "separator" if m.group(6) == "Separator" else "recent"})
+        return out
+
+    bar = re.search(r"pub const MENUS: &\[\(&str, &\[Item\]\)\] =\s*&\[(.*?)\];", src, re.S).group(1)
+    return [(t, entries(n)) for t, n in re.findall(r'\("([^"]*)", (\w+)\)', bar)]
+
+
+def mnemonic(label):
+    """The character after a label's `&`, lower-cased, as `commands::mnemonic`."""
+    i = label.find("&")
+    return label[i + 1].lower() if 0 <= i < len(label) - 1 and label[i + 1] != "&" else None
+
+
+def text_width(text, dpi):
+    """`text`'s width in the app's menu and status font at `dpi`, `&`
+    prefixes left out, as the app measures it (`make_font` in ui.rs,
+    DrawTextW with DT_CALCRECT)."""
+    font = gdi.CreateFontW(-((8 * dpi + 36) // 72), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, "Microsoft Sans Serif")
+    dc = gdi.CreateCompatibleDC(None)
+    old = gdi.SelectObject(dc, font)
+    r = wt.RECT()
+    u32.DrawTextW(dc, text, -1, ctypes.byref(r), 0x400 | 0x20)  # DT_CALCRECT | DT_SINGLELINE
+    gdi.SelectObject(dc, old)
+    gdi.DeleteDC(dc)
+    gdi.DeleteObject(font)
+    return r.right - r.left
+
+
+def process_windows(pid):
+    """The process's visible top-level windows, top of the z-order first,
+    as (hwnd, class name)."""
+    found = []
+
+    def cb(h, lp):
+        p = wt.DWORD()
+        u32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value == pid and u32.IsWindowVisible(h):
+            buf = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(h, buf, 64)
+            found.append((h, buf.value))
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found
+
+
+def window_rect(hwnd):
+    r = wt.RECT()
+    u32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def capture_window(hwnd):
+    """A window as DWM composes it (PrintWindow, PW_RENDERFULLCONTENT)."""
+    l, t, r, b = window_rect(hwnd)
+    w, h = r - l, b - t
+    sdc = u32.GetDC(None)
+    mdc = gdi.CreateCompatibleDC(sdc)
+    bmp = gdi.CreateCompatibleBitmap(sdc, w, h)
+    gdi.SelectObject(mdc, bmp)
+    try:
+        if not u32.PrintWindow(hwnd, mdc, PW_RENDERFULLCONTENT):
+            raise RuntimeError("PrintWindow failed")
+        # BITMAPINFOHEADER: 32 bpp, top-down (negative height).
+        hdr = (ctypes.c_uint32 * 10)(40, w, (-h) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi.GetDIBits(mdc, bmp, 0, h, buf, hdr, 0)
+    finally:
+        gdi.DeleteObject(bmp)
+        gdi.DeleteDC(mdc)
+        u32.ReleaseDC(None, sdc)
+    return Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
 
 
 def monitors():
@@ -163,26 +290,6 @@ def client_size(hwnd):
     r = wt.RECT()
     u32.GetClientRect(hwnd, ctypes.byref(r))
     return r.right, r.bottom
-
-
-def print_window(hwnd, w, h):
-    """Window `hwnd`, `w` x `h`, as DWM composes it."""
-    sdc = u32.GetDC(None)
-    mdc = gdi.CreateCompatibleDC(sdc)
-    bmp = gdi.CreateCompatibleBitmap(sdc, w, h)
-    gdi.SelectObject(mdc, bmp)
-    try:
-        if not u32.PrintWindow(hwnd, mdc, PW_RENDERFULLCONTENT):
-            raise RuntimeError("PrintWindow failed")
-        # BITMAPINFOHEADER: 32 bpp, top-down (negative height).
-        hdr = (ctypes.c_uint32 * 10)(40, w, (-h) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)
-        buf = ctypes.create_string_buffer(w * h * 4)
-        gdi.GetDIBits(mdc, bmp, 0, h, buf, hdr, 0)
-    finally:
-        gdi.DeleteObject(bmp)
-        gdi.DeleteDC(mdc)
-        u32.ReleaseDC(None, sdc)
-    return Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
 
 
 class App:
@@ -241,12 +348,21 @@ class App:
         u32.PostMessageW(self.main, down, MK_RBUTTON if right else MK_LBUTTON, lparam(x, y))
         u32.PostMessageW(self.main, up, 0, lparam(x, y))
 
+    def menu_bar_h(self):
+        """The menu bar's height, the line under it included: the tool box
+        and the canvas frame start below it, and the canvas area sits
+        inside the frame's 2-pixel bevel (`Layout::new`)."""
+        area = u32.GetParent(self.view)
+        p = wt.POINT(0, 0)
+        u32.MapWindowPoints(area, self.main, ctypes.byref(p), 1)
+        return p.y - 2 * self.scale
+
     def pick_tool(self, tool):
         """Click a tool button, by name from TOOLS or by index."""
         i = TOOLS.index(tool) if isinstance(tool, str) else tool
         s = self.scale
         x = (TOOL_MARGIN + (i % 2) * TOOL_BUTTON + TOOL_BUTTON // 2) * s
-        y = (TOOL_MARGIN + (i // 2) * TOOL_BUTTON + TOOL_BUTTON // 2) * s
+        y = self.menu_bar_h() + (TOOL_MARGIN + (i // 2) * TOOL_BUTTON + TOOL_BUTTON // 2) * s
         u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
         u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
 
@@ -256,7 +372,7 @@ class App:
         s = self.scale
         ix, iy, w, h = OPTION_ITEMS[chooser][index]
         x = (OPTIONS_INSIDE[0] + ix) * s + w * s // 2
-        y = (OPTIONS_INSIDE[1] + iy) * s + h * s // 2
+        y = self.menu_bar_h() + (OPTIONS_INSIDE[1] + iy) * s + h * s // 2
         u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
         u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
         time.sleep(settle)
@@ -332,16 +448,44 @@ class App:
         u32.PostMessageW(self.view, WM_RBUTTONUP if right else WM_LBUTTONUP, keys, lparam(*self.image_to_view(x, y)))
         time.sleep(settle)
 
-    def key(self, vk, ctrl=False, shift=False, settle=0.3, hwnd=None, alt=False):
+    def key(self, vk, ctrl=False, shift=False, alt=False, settle=0.3, hwnd=None):
         """Press and release virtual key `vk` in the main window (or in
         window `hwnd`, a dialog's), with Ctrl, Shift and Alt down as the
-        app's GetKeyState sees them; with Alt it goes as WM_SYSKEYDOWN.
+        app's GetKeyState sees them. With Alt, the keys are system keys,
+        Alt's own press and release around them, as Windows sends Alt+F.
 
         This thread joins the app's input state (AttachThreadInput), marks
         the modifiers down there (SetKeyboardState), posts the key, waits
         for the app to take it, and puts the state back. The real keyboard,
-        the cursor and the focus are left alone.
+        the cursor and the focus are left alone. The app's message loop
+        turns a posted key into its character (TranslateMessage), as it
+        does a real one.
         """
+        if alt:
+            # lParam bit 29: Alt is down; bits 30 and 31 mark a release.
+            sys_down, sys_up = 1 | (1 << 29), 1 | (1 << 29) | (3 << 30)
+            msgs = [(WM_SYSKEYDOWN, VK_MENU, sys_down), (WM_SYSKEYDOWN, vk, sys_down), (WM_SYSKEYUP, vk, sys_up)]
+            msgs.append((WM_KEYUP, VK_MENU, 1 | (3 << 30)))
+        else:
+            msgs = [(WM_KEYDOWN, vk, 1), (WM_KEYUP, vk, 1 | (3 << 30))]
+        self.post_keys(msgs, ctrl=ctrl, shift=shift, alt=alt, settle=settle, hwnd=hwnd)
+
+    def alt_tap(self, settle=0.3, hwnd=None):
+        """Press and release Alt alone, which gives the menu bar the
+        keyboard focus or takes it away."""
+        down, up = 1 | (1 << 29), 1 | (1 << 29) | (3 << 30)
+        msgs = [(WM_SYSKEYDOWN, VK_MENU, down), (WM_SYSKEYUP, VK_MENU, up)]
+        self.post_keys(msgs, alt=True, settle=settle, hwnd=hwnd)
+
+    def f10(self, settle=0.3, hwnd=None):
+        """F10, which Windows sends as a system key: as Alt alone."""
+        msgs = [(WM_SYSKEYDOWN, VK_F10, 1), (WM_SYSKEYUP, VK_F10, 1 | (3 << 30))]
+        self.post_keys(msgs, settle=settle, hwnd=hwnd)
+
+    def post_keys(self, msgs, ctrl=False, shift=False, alt=False, settle=0.3, hwnd=None):
+        """Post key messages (msg, vk, lParam) to the main window (or to
+        window `hwnd`) with the modifiers down in the app's input state,
+        as `key` describes."""
         tid = u32.GetWindowThreadProcessId(self.main, None)
         me = k32.GetCurrentThreadId()
         if not u32.AttachThreadInput(me, tid, True):
@@ -354,16 +498,128 @@ class App:
             state[VK_SHIFT] = 0x80 if shift else 0
             state[VK_MENU] = 0x80 if alt else 0
             u32.SetKeyboardState(state)
-            target = hwnd or self.main
-            down, up, context = (WM_SYSKEYDOWN, WM_SYSKEYUP, 1 << 29) if alt else (WM_KEYDOWN, WM_KEYUP, 0)
-            u32.PostMessageW(target, down, vk, 1 | context)
-            u32.PostMessageW(target, up, vk, 1 | context | (3 << 30))
+            for msg, vk, lp in msgs:
+                u32.PostMessageW(hwnd or self.main, msg, vk, lp)
             # The app reads the state when it takes the message, so the
             # state stays until then.
             time.sleep(settle)
             u32.SetKeyboardState((ctypes.c_ubyte * 256).from_buffer_copy(saved))
         finally:
             u32.AttachThreadInput(me, tid, False)
+
+    # ---- Menus. Titles sit side by side from the bar's left edge, each
+    # its text's width plus MENU_TITLE_PAD either side; a menu's rows
+    # follow its entries from MENU_FRAME down (`menu::layout`). The
+    # popups are windows of MENU_CLASS, so clicks on items are posted to
+    # them, in their own client coordinates.
+
+    def title_point(self, i):
+        """The middle of title `i` on the menu bar, in main-window client
+        pixels."""
+        dpi = u32.GetDpiForWindow(self.main)
+        pad = MENU_TITLE_PAD * self.scale
+        left = 0
+        for title, _ in menu_tree()[:i]:
+            left += text_width(title, dpi) + 2 * pad
+        return left + (text_width(menu_tree()[i][0], dpi) + 2 * pad) // 2, self.menu_bar_h() // 2
+
+    def popups(self):
+        """The open menus' windows, the bar's menu first."""
+        return [h for h, c in reversed(process_windows(self.proc.pid)) if c == MENU_CLASS]
+
+    def shown_entries(self, entries, popup):
+        """`entries` as `popup` shows them, the recent files expanded into
+        items and a separator. The source does not list them, so their
+        number comes from the popup's height."""
+        s = self.scale
+        row, sep = MENU_ROW_H * s, MENU_SEPARATOR_H * s
+        fixed = sum(sep if e["kind"] == "separator" else row for e in entries if e["kind"] != "recent")
+        _, t, _, b = window_rect(popup)
+        extra = (b - t) - 2 * MENU_FRAME * s - fixed
+        recent = (extra - sep) // row if extra > 0 else 0
+        out = []
+        for e in entries:
+            if e["kind"] != "recent":
+                out.append(e)
+                continue
+            out += [{"kind": "command", "label": f"&{i + 1} ", "command": f"Recent({i})"} for i in range(recent)]
+            if recent:
+                out.append({"kind": "separator"})
+        return out
+
+    def item_rect(self, entries, k, popup):
+        """Entry `k` as (top, bottom) in `popup`'s client pixels: `k`
+        indexes `entries` (the source's list), or names a shown command,
+        "Recent(0)" for the newest recent file."""
+        s = self.scale
+        target = entries[k] if isinstance(k, int) else None
+        y = MENU_FRAME * s
+        for e in self.shown_entries(entries, popup):
+            h = (MENU_SEPARATOR_H if e["kind"] == "separator" else MENU_ROW_H) * s
+            if e is target or (target is None and e.get("command") == k):
+                return y, y + h
+            y += h
+        raise IndexError(k)
+
+    def item_point(self, entries, k, level=-1):
+        """The popup window at `level` (the last open by default) and the
+        middle of its entry `k`, in its client pixels."""
+        popup = self.popups()[level]
+        top, bottom = self.item_rect(entries, k, popup)
+        l, _, r, _ = window_rect(popup)
+        return popup, (r - l) // 2, (top + bottom) // 2
+
+    def click_title(self, i, settle=0.3):
+        """Click title `i` on the menu bar: opens its menu, or closes it if
+        it is open. With a menu open, `hover_title` switches menus: a
+        click after it closes the one it opened, as in Windows."""
+        x, y = self.title_point(i)
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def hover_title(self, i, settle=0.3):
+        """Move the pointer onto title `i`: it is highlighted, and while a
+        menu is open, its menu opens instead."""
+        x, y = self.title_point(i)
+        u32.PostMessageW(self.main, WM_MOUSEMOVE, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def hover_item(self, entries, k, level=-1, settle=0.2):
+        """Move the pointer onto entry `k` of the menu at `level`."""
+        popup, x, y = self.item_point(entries, k, level)
+        u32.PostMessageW(popup, WM_MOUSEMOVE, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def click_item(self, entries, k, level=-1, settle=0.4):
+        """Move onto entry `k` of the menu at `level` and click it."""
+        popup, x, y = self.item_point(entries, k, level)
+        u32.PostMessageW(popup, WM_MOUSEMOVE, 0, lparam(x, y))
+        u32.PostMessageW(popup, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(popup, WM_LBUTTONUP, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def drag_to_item(self, title, entries, k, settle=0.4):
+        """Press on title `title`, move down onto entry `k` of its menu and
+        release there, as one drag."""
+        x, y = self.title_point(title)
+        u32.PostMessageW(self.main, WM_MOUSEMOVE, 0, lparam(x, y))
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        time.sleep(0.2)
+        popup, px, py = self.item_point(entries, k)
+        u32.PostMessageW(popup, WM_MOUSEMOVE, MK_LBUTTON, lparam(px, py))
+        u32.PostMessageW(popup, WM_LBUTTONUP, 0, lparam(px, py))
+        time.sleep(settle)
+
+    def capture_with_menus(self):
+        """The window with its open menus over it, as on screen."""
+        boxes = [(self.main, window_rect(self.main))] + [(h, window_rect(h)) for h in self.popups()]
+        left, top = min(b[1][0] for b in boxes), min(b[1][1] for b in boxes)
+        right, bottom = max(b[1][2] for b in boxes), max(b[1][3] for b in boxes)
+        img = Image.new("RGB", (right - left, bottom - top), (255, 0, 255))
+        for h, (l, t, _, _) in boxes:
+            img.paste(capture_window(h), (l - left, t - top))
+        return img
 
     def swap_colors(self, settle=0.1):
         """Click the current-colours area left of the palette, which swaps
@@ -403,7 +659,7 @@ class App:
         """The window as DWM composes it; with view_only, the view's client area."""
         r = wt.RECT()
         u32.GetWindowRect(self.main, ctypes.byref(r))
-        img = print_window(self.main, r.right - r.left, r.bottom - r.top)
+        img = capture_window(self.main)
         if not view_only:
             return img
         p = wt.POINT(0, 0)
@@ -451,19 +707,7 @@ class App:
     def windows(self, cls):
         """The app's visible top-level windows of class `cls` (DIALOG,
         TOOL or DROP_LIST), topmost first."""
-        found = []
-
-        def cb(h, lp):
-            p = wt.DWORD()
-            u32.GetWindowThreadProcessId(h, ctypes.byref(p))
-            buf = ctypes.create_unicode_buffer(64)
-            u32.GetClassNameW(h, buf, 64)
-            if p.value == self.proc.pid and buf.value == cls and u32.IsWindowVisible(h):
-                found.append(h)
-            return True
-
-        u32.EnumWindows(WNDENUMPROC(cb), 0)
-        return found
+        return [h for h, c in process_windows(self.proc.pid) if c == cls]
 
     def wait_window(self, cls, before=(), timeout=5.0, settle=0.3):
         """The first window of class `cls` not in `before` to appear."""
@@ -543,12 +787,6 @@ class App:
         """What the main window's WM_NCHITTEST answers for screen point
         x, y: HTCAPTION, HTMAXBUTTON and the others."""
         return u32.SendMessageW(self.main, WM_NCHITTEST, 0, lparam(x, y))
-
-    def capture_window(self, hwnd):
-        """Window `hwnd` (a dialog, a tool window) as DWM composes it."""
-        r = wt.RECT()
-        u32.GetWindowRect(hwnd, ctypes.byref(r))
-        return print_window(hwnd, r.right - r.left, r.bottom - r.top)
 
     def title(self):
         buf = ctypes.create_unicode_buffer(512)

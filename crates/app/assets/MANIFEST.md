@@ -11,6 +11,9 @@ py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\crates\app\assets\conver
 | File | jspaint path | Derives from | Used for |
 | --- | --- | --- | --- |
 | `jspaint/tools.png` | `images/classic/tools.png` | MS Paint's tool bar, captured in jspaint commit 3ac6cb57 ("Collect resources", as `mspaint-toolbar.png`) and cleaned up in 4aafcbc8 and aa060bb7 | Tool box icons |
+| `jspaint/dark/tools.png` | `images/dark/tools.png` | The classic tool sprite above in grey (jspaint commits 30fde8ba, 527fe7aa, cdf48f50) | Tool box icons, Classic Dark |
+| `jspaint/occult/tools.png` | `images/occult/tools.png` | The classic tool sprite above with edits: an eyeball magnifier, a cauldron fill bucket, a dagger eye dropper (jspaint commits 715d315f, f77622c3, 478a5250, 1c0b1644) | Tool box icons, Occult |
+| `jspaint/occult/options-transparency.png` | `images/occult/options-transparency.png` | The classic opaque/transparent options below with edits, blue candles among them (jspaint commits 715d315f, 80a537e4) | Options box: selections and Text, Occult |
 | `jspaint/options-magnification.png` | `images/options-magnification.png` | MS Paint's Magnifier options, a pixel copy (source not named in jspaint's history) | Options box: Magnifier |
 | `jspaint/options-airbrush-size.png` | `images/options-airbrush-size.png` | MS Paint's Airbrush options, a pixel copy (source not named) | Options box: Airbrush |
 | `jspaint/options-transparency.png` | `images/classic/options-transparency.png` | MS Paint's opaque/transparent options, a pixel copy (source not named) | Options box: selections and Text |

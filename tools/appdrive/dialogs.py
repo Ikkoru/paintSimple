@@ -23,7 +23,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from appdrive import DIALOG, DROP_LIST, TOOL, App, u32  # noqa: E402
+from appdrive import DIALOG, DROP_LIST, TOOL, App, capture_window, u32  # noqa: E402
 
 THEMES = ["classic-light", "classic-dark", "occult"]
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
@@ -84,7 +84,7 @@ def close_dialog(app, hwnd):
 
 def shoot(app, hwnd, path):
     app.look_active(hwnd)
-    app.capture_window(hwnd).save(path)
+    capture_window(hwnd).save(path)
     print("saved", path)
 
 
@@ -143,7 +143,7 @@ def run(app, out, prefix):
     shoot(app, f, name("fonts"))
     app.click(f, FONT_ARROW[0] * app.scale, FONT_ARROW[1] * app.scale)
     drop = app.wait_window(DROP_LIST)
-    app.capture_window(drop).save(name("fonts-list"))
+    capture_window(drop).save(name("fonts-list"))
     app.key(VK_ESCAPE, hwnd=f)
     app.key(VK_ESCAPE)
 

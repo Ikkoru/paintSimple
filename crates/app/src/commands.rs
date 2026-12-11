@@ -6,8 +6,6 @@
 //! (`src/menus.js`, MIT; see THIRD-PARTY-NOTICES.md), less the items
 //! PLAN.md removes; the Extras menu holds what this program adds.
 
-#![expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
-
 use crate::shared::ThemeId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -290,6 +288,7 @@ pub fn accelerator(vk: u16, m: KeyMods) -> Option<Command> {
 }
 
 /// Every command a menu holds, depth first.
+#[cfg_attr(not(test), expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built"))]
 pub fn all_items() -> Vec<(&'static str, Item)> {
     fn walk(path: &'static str, items: &'static [Item], out: &mut Vec<(&'static str, Item)>) {
         for &it in items {

@@ -74,11 +74,6 @@ impl View {
         pct.clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
-    /// The zoom as a factor.
-    pub fn scale(&self) -> f64 {
-        self.zoom_pct as f64 / 100.0
-    }
-
     /// Screen offset from the image's left (or top) edge of the first
     /// screen pixel whose centre lies at or past image coordinate `i`:
     /// ceil(i * zoom - 1/2).

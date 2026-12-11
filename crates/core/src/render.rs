@@ -185,7 +185,36 @@ pub fn mark_pixels(mark: &Mark, view: &View, mut f: impl FnMut(i32, i32, MarkSty
             for (_, h) in handle_rects(*rect, *kind, view) {
                 for y in h.y..h.bottom() {
                     for x in h.x..h.right() {
-                        f(x, y, MarkStyle::Solid(0xFF00_0080));
+                        f(x, y, MarkStyle::Solid(HANDLE_COLOR));
+                    }
+                }
+            }
+        }
+        Mark::DottedOutline { rect } => {
+            let sr = view.image_rect_on_screen(*rect);
+            if sr.is_empty() {
+                return;
+            }
+            let (t, l) = (s.min(sr.h), s.min(sr.w));
+            let (b, rt) = (s.min(sr.h - t), s.min(sr.w - l));
+            // Bands that do not overlap, so each pixel is given once.
+            let bands = [
+                Rect::new(sr.x, sr.y, sr.w, t),
+                Rect::new(sr.x, sr.bottom() - b, sr.w, b),
+                Rect::new(sr.x, sr.y + t, l, sr.h - t - b),
+                Rect::new(sr.right() - rt, sr.y + t, rt, sr.h - t - b),
+            ];
+            for (i, band) in bands.into_iter().enumerate() {
+                for y in band.y..band.bottom() {
+                    for x in band.x..band.right() {
+                        // Dots of the UI scale's size, a checkerboard
+                        // anchored at the outline's corner, so they also
+                        // alternate round the corners. Each band reads it
+                        // at its own first row or column, so a dot fills
+                        // the band's thickness.
+                        let (cx, cy) = if i < 2 { (x, band.y) } else { (band.x, y) };
+                        let n = (cx - sr.x).div_euclid(s) + (cy - sr.y).div_euclid(s);
+                        f(x, y, MarkStyle::Solid(if n % 2 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF }));
                     }
                 }
             }
@@ -193,8 +222,14 @@ pub fn mark_pixels(mark: &Mark, view: &View, mut f: impl FnMut(i32, i32, MarkSty
     }
 }
 
-/// The side of a handle's square, in screen pixels at a UI scale of 1.
+/// The side of a handle's square, in screen pixels at a UI scale of 1:
+/// jspaint's 3 x 3 handles, as Paint draws them.
 pub const HANDLE_SIZE: i32 = 3;
+
+/// Every handle is a solid square in the Classic scheme's highlight colour,
+/// as jspaint paints them (`--Hilight`). jspaint draws the canvas's top
+/// and left handles hollow because they do not drag; here all eight do.
+const HANDLE_COLOR: u32 = 0xFF00_0080;
 
 /// Where the eight handles around image rectangle `rect` are on screen
 /// (view-client pixels). Drawing and hit tests both use this, so a handle
@@ -282,5 +317,52 @@ mod tests {
         // The screen rectangle is 4..10 x 4..8: its ring is 2 * 6 + 2 * 2.
         assert_eq!(seen.len(), 16);
         assert!(seen.contains_key(&(4, 4)) && seen.contains_key(&(9, 7)) && !seen.contains_key(&(5, 5)));
+    }
+
+    /// The colours of a dotted outline's pixels, each given once.
+    fn dotted(view: &View, rect: Rect) -> std::collections::HashMap<(i32, i32), u32> {
+        let mut seen = std::collections::HashMap::new();
+        mark_pixels(&Mark::DottedOutline { rect }, view, |x, y, style| {
+            let MarkStyle::Solid(c) = style else { panic!("{style:?}") };
+            assert!(seen.insert((x, y), c).is_none(), "({x},{y}) given twice");
+        });
+        seen
+    }
+
+    #[test]
+    fn dotted_outline_alternates_black_and_white() {
+        const B: u32 = 0xFF00_0000;
+        const W: u32 = 0xFFFF_FFFF;
+        let mut view = View::new(10, 10, 2);
+        view.set_viewport(40, 40);
+        // Outside the image too: a canvas growing to the left and up.
+        let seen = dotted(&view, Rect::new(-1, -1, 5, 4));
+        // On screen 1..6 x 1..5: a ring of 2 * 5 + 2 * 2 pixels.
+        assert_eq!(seen.len(), 14);
+        let top: Vec<u32> = (1..6).map(|x| seen[&(x, 1)]).collect();
+        assert_eq!(top, [B, W, B, W, B]);
+        let left: Vec<u32> = (1..5).map(|y| seen[&(1, y)]).collect();
+        assert_eq!(left, [B, W, B, W]);
+        // Neighbours round the ring differ.
+        assert_eq!((seen[&(5, 1)], seen[&(5, 2)]), (B, W));
+        assert_eq!((seen[&(1, 4)], seen[&(2, 4)]), (W, B));
+
+        // At a UI scale of 2: two pixels thick, dots of 2 x 2, whatever
+        // the outline's size.
+        view.ui_scale = 2;
+        let seen = dotted(&view, Rect::new(0, 0, 9, 7));
+        let top: Vec<u32> = (2..11).map(|x| seen[&(x, 3)]).collect();
+        assert_eq!(top, [B, B, W, W, B, B, W, W, B]);
+        // A dot fills the band's thickness: the pixel beside it across the
+        // band is the same colour.
+        for (x, y) in [(2, 2), (4, 2), (2, 7), (2, 5), (9, 5)] {
+            let across = if (4..7).contains(&y) { (x + 1, y) } else { (x, y + 1) };
+            assert_eq!(seen[&(x, y)], seen[&across], "({x},{y})");
+        }
+        assert_eq!((seen[&(2, 4)], seen[&(2, 5)], seen[&(2, 6)]), (W, W, B), "dots run down the left band");
+        // The bottom band is the two rows 7 and 8, the right the columns 9
+        // and 10.
+        assert!(seen.contains_key(&(5, 7)) && seen.contains_key(&(5, 8)) && !seen.contains_key(&(5, 6)));
+        assert!(seen.contains_key(&(9, 5)) && seen.contains_key(&(10, 5)) && !seen.contains_key(&(8, 5)));
     }
 }

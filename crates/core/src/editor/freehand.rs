@@ -310,7 +310,7 @@ mod tests {
         assert!(t.ed.marks().contains(&Mark::Outline { rect, style: MarkStyle::Solid(0xFF00_0000) }));
         assert!(r.dirty.is_some_and(|d| d.intersect(&rect) == rect));
         let _ = t.ed.pointer_leave();
-        assert!(t.ed.marks().is_empty());
+        assert!(!t.ed.marks().contains(&Mark::Outline { rect, style: MarkStyle::Solid(0xFF00_0000) }));
         assert_eq!(t.shown(10, 10), 0xFFFF_FFFF);
     }
 

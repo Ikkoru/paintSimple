@@ -383,3 +383,113 @@ fn escape_cancels_a_stroke() {
     assert!(t.ink().is_empty());
     assert!(!t.ed.history().can_undo());
 }
+
+impl T {
+    /// The image as shown, layers included.
+    fn shown(&self, x: i32, y: i32) -> u32 {
+        let mut v = [0u32];
+        self.ed.compose_row(y as u32, x as u32, &mut v);
+        v[0]
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        self.drag(&[(x, y)]);
+    }
+
+    fn steps(&self) -> usize {
+        self.ed.history().node_count()
+    }
+}
+
+/// js216 "shapes"; jspaint-map 2.2 Rectangle, Ellipse, Line and PLAN's
+/// Paint pens: a shape shows while dragged and is written on release;
+/// the outline stays inside the dragged box; the right button swaps the
+/// outline and fill colours; Shift makes a circle and snaps a line.
+#[test]
+fn shapes_preview_commit_colours_and_shift() {
+    let mut t = T::new(60, 40);
+    t.tool(ToolId::Rectangle);
+    let _ = t.down(2, 2, Button::Left, Mods::default());
+    let _ = t.move_to(10, 8, Mods::default());
+    assert!(t.ink().is_empty(), "the document is untouched while dragging");
+    assert_eq!(t.shown(2, 2), BLACK, "but the rectangle shows");
+    let _ = t.up(10, 8, Button::Left, Mods::default());
+    assert_eq!(t.last_step(), "Rectangle");
+    assert_eq!((t.px(2, 2), t.px(9, 7)), (BLACK, BLACK), "corners of the box");
+    assert_eq!(t.px(10, 8), WHITE, "GDI's box ends before the pointer");
+    assert_eq!(t.px(5, 5), WHITE, "outline only");
+
+    t.colors(RED, BLUE, None);
+    t.options(|o| o.fill_style = FillStyle::OutlineFill);
+    t.drag_with(&[(20, 2), (30, 10)], Button::Right, Mods::default());
+    assert_eq!(t.px(20, 2), BLUE, "the right button outlines in the background colour");
+    assert_eq!(t.px(25, 6), RED, "and fills with the foreground colour");
+
+    t.tool(ToolId::Ellipse);
+    t.options(|o| o.fill_style = FillStyle::Fill);
+    let before = t.ink();
+    t.drag_with(&[(2, 20), (12, 26)], Button::Left, SHIFT);
+    let mut new = Mask::new(t.ed.doc().bounds());
+    for (x, y) in t.ink().diff(&before) {
+        new.set(x, y);
+    }
+    let e = new.extent();
+    assert_eq!((e.x, e.y, e.w, e.h), (2, 20, 6, 6), "a circle on the shorter side");
+
+    t.tool(ToolId::Line);
+    t.drag_with(&[(40, 20), (50, 22)], Button::Left, SHIFT);
+    assert_eq!(t.px(50, 20), RED, "snapped to the horizontal, end pixel included");
+    assert_eq!(t.px(50, 22), WHITE);
+
+    // The other button cancels a shape being dragged.
+    let steps = t.steps();
+    let _ = t.down(40, 30, Button::Left, Mods::default());
+    let _ = t.move_to(55, 35, Mods::default());
+    let _ = t.down(55, 35, Button::Right, Mods::default());
+    assert_eq!(t.shown(48, 32), t.px(48, 32), "no preview left");
+    let _ = t.up(55, 35, Button::Left, Mods::default());
+    assert_eq!(t.steps(), steps);
+}
+
+/// js216 "polygon/curve"; jspaint-map 2.2 Polygon and Curve: the polygon
+/// takes a side per press and closes on a double click; Esc abandons it;
+/// the curve is a line, then up to two bends, and is written after the
+/// second bend or when another tool is chosen.
+#[test]
+fn polygon_and_curve() {
+    let mut t = T::new(60, 60);
+    t.tool(ToolId::Polygon);
+    t.drag(&[(5, 5), (15, 5)]);
+    t.click(15, 15);
+    let steps = t.steps();
+    t.click(5, 15);
+    assert_eq!(t.steps(), steps, "not closed yet");
+    let _ = t.down(5, 15, Button::Left, Mods::default());
+    let _ = t.up(5, 15, Button::Left, Mods::default());
+    assert_eq!(t.last_step(), "Polygon");
+    assert_eq!(t.px(5, 10), BLACK, "the closing side");
+    assert_eq!(t.px(10, 10), WHITE);
+
+    let steps = t.steps();
+    t.drag(&[(30, 30), (40, 30)]);
+    t.click(40, 40);
+    assert_eq!(t.shown(35, 30), BLACK, "the open polygon shows");
+    assert!(t.key(Key::Escape).is_some());
+    assert_eq!(t.shown(35, 30), WHITE, "Esc abandons it");
+    assert_eq!(t.steps(), steps);
+
+    t.tool(ToolId::Curve);
+    t.drag(&[(5, 40), (25, 40)]);
+    assert_eq!(t.steps(), steps, "a curve waits for its bends");
+    t.click(15, 30);
+    t.click(15, 50);
+    assert_eq!(t.last_step(), "Curve");
+    assert_eq!(t.px(5, 40), BLACK);
+    assert_eq!(t.px(15, 40), BLACK, "the S-bend crosses its chord at the middle");
+
+    let steps = t.steps();
+    t.drag(&[(30, 50), (50, 50)]);
+    t.tool(ToolId::Pencil);
+    assert_eq!(t.steps(), steps + 1, "choosing another tool writes the curve");
+    assert_eq!(t.px(40, 50), BLACK);
+}

@@ -6,8 +6,10 @@ picture and the window, by driving paintSimple as appdrive.App does.
 dialogs.py captures how they look; this checks their effects, from the
 view's pixels and the window's rectangles:
 
-- Flip and Rotate's default (flip horizontal) mirrors a stroke; Stretch
-  and Skew at 50% across halves it; Custom Zoom's 400% fills the view.
+- Flip and Rotate's default (flip horizontal) mirrors a stroke, and a
+  typed 360 degrees closes the dialog and changes nothing; Stretch and
+  Skew at 50% across halves it; Custom Zoom's 400% fills the view.
+- The thumbnail shows a selection's outline.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
 - Attributes > Black and white asks for a threshold: the slider's right
@@ -144,6 +146,29 @@ def image_dialogs(run):
         # 16 times the pixels, clipped by the view: at least 8 times, or
         # most of the view.
         run.check("Custom Zoom 400% zooms", m >= min(8 * n, 0.8 * v.size[0] * v.size[1]), f"white pixels {n} -> {m}")
+    finally:
+        app.close()
+
+
+def thumbnail_outline(run):
+    """The thumbnail shows a selection's outline, as jspaint's does."""
+    app = run.app()
+    try:
+        app.pick_tool("select")
+        app.stroke([(10, 10), (60, 40)])
+        app.send("command show-thumbnail")
+        t = app.wait_window(TOOL)
+        img = capture_window(t).convert("RGB")
+        # The thumbnail shows the picture's corner at 100%: one image
+        # pixel to one screen pixel, from the content's origin.
+        ox, oy = TOOL_ORIGIN[0] * app.scale, TOOL_ORIGIN[1] * app.scale
+        edge = [img.getpixel((ox + 10, oy + y)) for y in range(12, 38)]
+        inside = img.getpixel((ox + 35, oy + 25))
+        run.check(
+            "The thumbnail shows the selection's outline",
+            any(p != WHITE for p in edge) and inside == WHITE,
+            f"edge {sorted(set(edge))}, inside {inside}",
+        )
     finally:
         app.close()
 
@@ -327,7 +352,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

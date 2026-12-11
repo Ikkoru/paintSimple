@@ -14,7 +14,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use paint_core::editor::Font;
+use paint_core::editor::{Font, Mark};
 use paint_core::render::{Scene, render_region};
 use paint_core::{Editor, History, NodeId, Rect, Response, ToolId, View};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -431,17 +431,32 @@ pub fn show_history(main: HWND) {
 
 // ---- The thumbnail.
 
-/// The editor as a scene without its marks (selection outlines,
-/// handles): the thumbnail shows the picture only.
-struct Plain<'a>(&'a Editor);
+/// The editor as the thumbnail shows it: the picture with the selection's
+/// and the text box's outlines, as jspaint's thumbnail draws them, but no
+/// handles or other marks.
+struct Thumb<'a> {
+    ed: &'a Editor,
+    outlines: Vec<Mark>,
+}
 
-impl Scene for Plain<'_> {
+impl<'a> Thumb<'a> {
+    fn new(ed: &'a Editor) -> Self {
+        let outlines = ed.marks().iter().filter(|m| matches!(m, Mark::Outline { .. })).cloned().collect();
+        Self { ed, outlines }
+    }
+}
+
+impl Scene for Thumb<'_> {
     fn size(&self) -> (u32, u32) {
-        Scene::size(self.0)
+        Scene::size(self.ed)
     }
 
     fn compose_row(&self, y: u32, x0: u32, out: &mut [u32]) {
-        Scene::compose_row(self.0, y, x0, out);
+        Scene::compose_row(self.ed, y, x0, out);
+    }
+
+    fn marks(&self) -> &[Mark] {
+        &self.outlines
     }
 }
 
@@ -483,7 +498,7 @@ impl Logic for ThumbnailLogic {
         let buf = &mut self.buf;
         let drawn = crate::ui::with_editor(|ed, view| {
             let tv = thumbnail_view(view, w, h);
-            render_region(&Plain(ed), &tv, Rect::new(0, 0, w, h), bg, buf, w as usize);
+            render_region(&Thumb::new(ed), &tv, Rect::new(0, 0, w, h), bg, buf, w as usize);
         });
         if drawn.is_some() {
             p.put(r.left, r.top, w, h, &self.buf, w as usize);

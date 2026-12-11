@@ -4,7 +4,9 @@ Opens the app unfocused (`--noactivate`) at a chosen place, posts mouse
 messages to its windows, captures it with PrintWindow and closes it. The
 capture uses PW_RENDERFULLCONTENT, which reads DWM's copy of the window,
 so it is right even while other windows cover the app; a screen grab is
-not.
+not. The window opens on the monitor asked for, in a corner the real
+cursor is not over (`window_corner` says why), and `App` refuses to
+start while the displays are off (`require_displays_on`).
 
     py -3 tools/appdrive/appdrive.py --exe target/release/paintSimple.exe \
         --color 16 --stroke "20,20 26,23 32,26" --out stroke.png
@@ -67,6 +69,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -282,6 +285,114 @@ def monitors():
     return out
 
 
+class _GUID(ctypes.Structure):
+    _fields_ = [("d1", wt.DWORD), ("d2", wt.WORD), ("d3", wt.WORD), ("d4", ctypes.c_ubyte * 8)]
+
+
+class _PowerSetting(ctypes.Structure):
+    """POWERBROADCAST_SETTING with a DWORD of data."""
+
+    _fields_ = [("guid", _GUID), ("length", wt.DWORD), ("data", wt.DWORD)]
+
+
+_WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+
+class _WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wt.UINT), ("proc", _WNDPROC), ("cls_extra", ctypes.c_int), ("wnd_extra", ctypes.c_int),
+                ("instance", wt.HINSTANCE), ("icon", wt.HICON), ("cursor", wt.HANDLE), ("background", wt.HBRUSH),
+                ("menu", wt.LPCWSTR), ("name", wt.LPCWSTR)]
+
+
+u32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.DefWindowProcW.restype = ctypes.c_ssize_t
+u32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+u32.CreateWindowExW.restype = wt.HWND
+u32.RegisterPowerSettingNotification.argtypes = [wt.HANDLE, ctypes.POINTER(_GUID), wt.DWORD]
+u32.RegisterPowerSettingNotification.restype = wt.HANDLE
+u32.UnregisterPowerSettingNotification.argtypes = [wt.HANDLE]
+u32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+u32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+u32.DestroyWindow.argtypes = [wt.HWND]
+k32.SetThreadExecutionState.argtypes = [wt.DWORD]
+
+_CONSOLE_DISPLAY_STATE = _GUID(0x6FE69556, 0x704A, 0x47A0, (ctypes.c_ubyte * 8)(0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47))
+_display = []
+
+
+@_WNDPROC
+def _display_proc(h, m, w, lp):
+    WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE = 0x0218, 0x8013
+    if m == WM_POWERBROADCAST and w == PBT_POWERSETTINGCHANGE:
+        _display.append(ctypes.cast(lp, ctypes.POINTER(_PowerSetting)).contents.data)
+        return 1
+    return u32.DefWindowProcW(h, m, w, lp)
+
+
+def display_state():
+    """The console display's power state: 0 off, 1 on, 2 dimmed, None
+    when Windows sent none within 2 s. Registering for
+    GUID_CONSOLE_DISPLAY_STATE makes Windows send the current state to
+    the window registered, a message-only one here."""
+    name = "appdrive.DisplayState"
+    u32.RegisterClassW(ctypes.byref(_WNDCLASSW(proc=_display_proc, name=name)))
+    hwnd = u32.CreateWindowExW(0, name, None, 0, 0, 0, 0, 0, wt.HWND(-3), None, None, None)
+    _display.clear()
+    reg = u32.RegisterPowerSettingNotification(hwnd, ctypes.byref(_CONSOLE_DISPLAY_STATE), 0)
+    msg = wt.MSG()
+    end = time.perf_counter() + 2
+    while not _display and time.perf_counter() < end:
+        while u32.PeekMessageW(ctypes.byref(msg), hwnd, 0, 0, 1):
+            u32.DispatchMessageW(ctypes.byref(msg))
+        time.sleep(0.005)
+    u32.UnregisterPowerSettingNotification(reg)
+    u32.DestroyWindow(hwnd)
+    return _display[0] if _display else None
+
+
+def require_displays_on():
+    """Fail unless the displays are on, and keep them on until this
+    process ends.
+
+    With the displays off DWM composes late: a window that has just
+    appeared captures black with PrintWindow for hundreds of
+    milliseconds, so checks on menus and dialogs fail at random. Holding
+    them on (ES_DISPLAY_REQUIRED) does not wake them; any input does."""
+    if display_state() == 0:
+        raise RuntimeError("the displays are off: a window that has just appeared captures black. "
+                           "Wake them (any mouse or key input) and run again.")
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000002
+    k32.SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)
+
+
+def cursor_pos():
+    """The real cursor's screen point."""
+    p = wt.POINT()
+    u32.GetCursorPos(ctypes.byref(p))
+    return p.x, p.y
+
+
+def window_corner(monitor, w, h, margin, cursor):
+    """Where a `w` x `h` test window goes on `monitor` (left, top, right,
+    bottom): `margin` in from its top-left corner, or from another corner
+    when the real cursor would be over the window there.
+
+    A window that appears under the real cursor gets a mouse move at the
+    cursor from Windows. A menu that opens there takes it as the pointer
+    moving onto the item under the cursor, which overrides the posted
+    moves of a test: menus.py's highlight checks fail on whichever items
+    lie under the cursor. With no corner clear, the first is used."""
+    l, t, r, b = monitor
+    corners = [(l + margin, t + margin), (r - margin - w, t + margin), (l + margin, b - margin - h), (r - margin - w, b - margin - h)]
+    cx, cy = cursor
+    for x, y in corners:
+        if not (x <= cx < x + w and y <= cy < y + h):
+            return x, y
+    print(f"appdrive: the cursor at {cursor} is over every place for the window", file=sys.stderr)
+    return corners[0]
+
+
 def lparam(x, y):
     return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
 
@@ -294,11 +405,13 @@ def client_size(hwnd):
 
 class App:
     def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8, data_dir=None):
-        l, t, _, _, dpi = monitors()[monitor]
+        require_displays_on()
+        l, t, r, b, dpi = monitors()[monitor]
         # The app's UI scale: max(1, round(dpi / 96)).
         self.scale = max(1, (dpi + 48) // 96)
         s = self.scale
-        pos = f"{l + 60 * s},{t + 60 * s},{size[0] * s},{size[1] * s}"
+        x, y = window_corner((l, t, r, b), size[0] * s, size[1] * s, 60 * s, cursor_pos())
+        pos = f"{x},{y},{size[0] * s},{size[1] * s}"
         self.own_data_dir = data_dir is None
         self.data_dir = tempfile.mkdtemp(prefix="paintSimple-appdrive-") if data_dir is None else data_dir
         # CreateProcess does not resolve a relative path with forward slashes.

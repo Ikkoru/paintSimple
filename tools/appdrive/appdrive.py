@@ -32,6 +32,16 @@ wParam; for keys the app reads Ctrl and Shift with `GetKeyState`, which
 `compare.py` beside this file runs one scenario in both presenters and
 compares the captures.
 
+The menus: the app's chrome starts below its menu bar (`menu_bar_h`).
+`menu_tree` reads the bar's menus from crates/app/src/commands.rs;
+`click_title`, `hover_title`, `click_item`, `hover_item` and
+`drag_to_item` work them with posted mouse messages, finding each row
+from the menu metrics of crates/app/src/menu.rs (`MENU_*` here; change
+them when those change). `key` with `alt=True` posts an Alt+key as
+Windows does (WM_SYSKEYDOWN, WM_SYSKEYUP), `alt_tap` and `f10` give the
+bar the focus. `popups` lists the open menus' windows and
+`capture_with_menus` captures the window with them over it.
+
 The app runs `--unattended` with a `--data-dir` of its own (a fresh
 temporary folder unless one is given), so the owner's settings and crash
 recovery are not touched and no message box or file dialog shows: each
@@ -521,13 +531,15 @@ class App:
         return out
 
     def item_rect(self, entries, k, popup):
-        """Entry `k` of `entries` (the source's list) as (top, bottom) in
-        `popup`'s client pixels."""
+        """Entry `k` as (top, bottom) in `popup`'s client pixels: `k`
+        indexes `entries` (the source's list), or names a shown command,
+        "Recent(0)" for the newest recent file."""
         s = self.scale
+        target = entries[k] if isinstance(k, int) else None
         y = MENU_FRAME * s
         for e in self.shown_entries(entries, popup):
             h = (MENU_SEPARATOR_H if e["kind"] == "separator" else MENU_ROW_H) * s
-            if e is entries[k]:
+            if e is target or (target is None and e.get("command") == k):
                 return y, y + h
             y += h
         raise IndexError(k)

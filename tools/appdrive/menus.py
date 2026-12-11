@@ -29,6 +29,12 @@ For each monitor:
   status bar describes the highlighted item.
 - `scrollbars`: at 400% the scroll bars appear; their arrows, track and
   thumb scroll the view.
+- `recent`: with two recent files in the settings, File lists them (the
+  newest first, its long path shortened) and opens the one chosen by
+  mouse and by its number.
+
+Each window runs with a data folder of its own (`--data-dir`), deleted
+after it closes, so the owner's settings and recent files are untouched.
 
 Exit status 1 when a check fails, with each failure printed. `--only`
 limits the item runs to the commands named, to prove a check fails after
@@ -37,10 +43,12 @@ breaking what it guards.
 import argparse
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 
-from PIL import ImageChops
+from PIL import Image, ImageChops
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appdrive  # noqa: E402
@@ -57,6 +65,7 @@ TOOLBOX_W, COLORBOX_H, STATUS_H, SCROLL = 56, 48, 20, 16
 # default); resting this long opens one.
 REST = 1.0
 BITMAP_CLASS = "paintSimple.ViewBitmap"
+PARTS = ["looks", "mouse", "keyboard", "navigation", "scrollbars", "recent"]
 
 
 def theme_colours():
@@ -676,6 +685,56 @@ def run_scrollbars(app, run):
     run.expect(run.bars_shown() == (False, False), "Ctrl+PgUp (100%): no scroll bars")
 
 
+def seed_recent(data_dir):
+    """Two pictures in `data_dir` and a settings file naming them as the
+    recent files, newest first: the newest deep enough in folders that
+    the File menu shortens its path. Returns their paths."""
+    newest = os.path.join(data_dir, "Pictures", "Holiday 2026", "menus-recent-newest.png")
+    older = os.path.join(data_dir, "menus-recent-older.png")
+    for path, colour in ((newest, (255, 0, 0)), (older, (0, 0, 255))):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Image.new("RGB", (40, 30), colour).save(path)
+    with open(os.path.join(data_dir, "settings.ini"), "w", encoding="utf-8") as f:
+        f.write(f"recent={newest}\nrecent={older}\n")
+    return newest, older
+
+
+def run_recent(app, run, paths):
+    """The File menu lists the recent files the settings name and opens
+    the one chosen: by mouse the older, by keyboard (its number) the
+    newest."""
+    file_menu = [i for i, (t, _) in enumerate(run.tree) if t == "&File"][0]
+    entries = run.tree[file_menu][1]
+    app.click_title(file_menu)
+    pops = app.popups()
+    shown = app.shown_entries(entries, pops[-1]) if pops else []
+    recent = [e for e in shown if e.get("command", "").startswith("Recent(")]
+    run.expect(len(recent) == len(paths), f"File lists {len(paths)} recent files, found {len(recent)}")
+    if len(recent) != len(paths):
+        run.save(app.capture_with_menus(), "recent-file")
+        app.alt_tap()
+        return
+    app.hover_item(entries, "Recent(0)")
+    run.expect(run.status_text() > 0, "the status bar describes a recent file")
+    run.save(app.capture_with_menus(), "recent-file")
+
+    def opened(path, before):
+        """Whether the app tried to open `path`: the title names it, or a
+        message box about it showed (no decoder for it yet)."""
+        name = os.path.basename(path)
+        return name in app.title() or any(name in m[0] for m in app.messages()[before:])
+
+    before = len(app.messages())
+    app.click_item(entries, "Recent(1)", settle=1.0)
+    run.expect(not app.popups(), "mouse Recent(1): the menus closed")
+    run.expect(opened(paths[1], before), f"mouse Recent(1): opens {paths[1]}")
+    before = len(app.messages())
+    app.key(ord("F"), alt=True, settle=0.2)
+    app.key(ord("1"), settle=1.0)
+    run.expect(not app.popups(), "keyboard Recent(0): the menus closed")
+    run.expect(opened(paths[0], before), f"keyboard Recent(0): opens {paths[0]}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--exe", required=True)
@@ -683,20 +742,22 @@ def main():
     ap.add_argument("--monitor", type=int, action="append", help="monitor index; repeat for several (default 0)")
     ap.add_argument("--presenter", default="gdi")
     ap.add_argument("--only", nargs="*", help="item runs only for these commands (as in ORDER)")
-    ap.add_argument("--skip", nargs="*", default=[], choices=["looks", "mouse", "keyboard", "navigation", "scrollbars"])
+    ap.add_argument("--skip", nargs="*", default=[], choices=PARTS)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     colours = theme_colours()
     failed = []
     for mon in a.monitor or [0]:
         l, t, r, b, _ = appdrive.monitors()[mon]
-        parts = [p for p in ["looks", "mouse", "keyboard", "navigation", "scrollbars"] if p not in a.skip]
+        parts = [p for p in PARTS if p not in a.skip]
         if a.only:
             parts = [p for p in parts if p in ("mouse", "keyboard")]
         for part in parts:
             themes = THEMES if part == "looks" else THEMES[:1]
             for theme, const, letter in themes:
-                app = appdrive.App(a.exe, presenter=a.presenter, monitor=mon)
+                data_dir = tempfile.mkdtemp(prefix="paintSimple-menus-")
+                paths = seed_recent(data_dir) if part == "recent" else None
+                app = appdrive.App(a.exe, presenter=a.presenter, monitor=mon, data_dir=data_dir)
                 run = Run(app, a.out, f"m{mon}-{part}")
                 run.monitor_rect = (l, t, r, b)
                 run.all_colours = colours
@@ -711,11 +772,14 @@ def main():
                         run_navigation(app, run)
                     elif part == "scrollbars":
                         run_scrollbars(app, run)
+                    elif part == "recent":
+                        run_recent(app, run, paths)
                     else:
                         run_items(app, run, part, a.only)
                 finally:
                     if app.proc.poll() is None:
                         app.close()
+                    shutil.rmtree(data_dir, ignore_errors=True)
                 failed += run.failed
     for f in failed:
         print("FAILED:", f)

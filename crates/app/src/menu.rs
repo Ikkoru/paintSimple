@@ -136,9 +136,44 @@ impl Entry {
     }
 }
 
+/// The longest recent file's path the File menu shows whole, in
+/// characters: MFC's default for the recent-file list, which Paint 98
+/// used.
+const RECENT_LEN: usize = 30;
+
+/// How the File menu shows the recent file at `path`, as Windows 98's MFC
+/// programs did: the whole path when it is at most `RECENT_LEN`
+/// characters; else the root, "..." and as many of the innermost folders
+/// as fit with the file name; else the file name alone, however long.
+pub fn recent_label(path: &str) -> String {
+    let len = |s: &str| s.chars().count();
+    if len(path) <= RECENT_LEN {
+        return path.to_string();
+    }
+    let parts: Vec<&str> = path.split('\\').collect();
+    let name = parts[parts.len() - 1];
+    // The root: a drive ("C:"), or a share ("\\server\share").
+    let root = if path.starts_with("\\\\") { 4 } else { 1 };
+    if parts.len() > root + 1 {
+        let folders = &parts[root..parts.len() - 1];
+        for keep in (0..folders.len()).rev() {
+            let mut s = parts[..root].join("\\") + "\\...\\";
+            for f in &folders[folders.len() - keep..] {
+                s = s + f + "\\";
+            }
+            s += name;
+            if len(&s) <= RECENT_LEN {
+                return s;
+            }
+        }
+    }
+    name.to_string()
+}
+
 /// The entries `items` shows as it opens: each command's state from
-/// `state`, and the recent files (newest first) as "&1 name" items with a
-/// separator after them, or nothing when there are none.
+/// `state`, and the recent files (newest first, `recent_label`) as
+/// "&1 name" items with a separator after them, or nothing when there are
+/// none.
 pub fn entries(items: &[Item], recent: &[String], state: &dyn Fn(Command) -> commands::State) -> Vec<Entry> {
     let mut out = Vec::new();
     for &it in items {
@@ -169,9 +204,9 @@ pub fn entries(items: &[Item], recent: &[String], state: &dyn Fn(Command) -> com
             }),
             Item::Separator => out.push(Entry::separator()),
             Item::RecentFiles => {
-                for (i, name) in recent.iter().enumerate() {
+                for (i, path) in recent.iter().enumerate() {
                     // A `&` in a name is shown, not taken as a mnemonic.
-                    let name = name.replace('&', "&&");
+                    let name = recent_label(path).replace('&', "&&");
                     let label = match i + 1 {
                         n @ 1..=9 => format!("&{n} {name}"),
                         10 => format!("1&0 {name}"),
@@ -182,7 +217,7 @@ pub fn entries(items: &[Item], recent: &[String], state: &dyn Fn(Command) -> com
                         label,
                         shortcut: "",
                         description: commands::RECENT_DESCRIPTION,
-                        enabled: true,
+                        enabled: state(Command::Recent(i)).enabled,
                         mark: Mark::None,
                     });
                 }
@@ -1603,6 +1638,23 @@ mod tests {
         assert_eq!(two[k + 2].kind, Kind::Separator);
         assert_eq!(two[k + 3].kind, Kind::Command(Command::Exit));
         assert_eq!(commands::mnemonic(&two[k].label), Some('1'));
+    }
+
+    #[test]
+    fn long_recent_paths_lose_their_outer_folders() {
+        assert_eq!(recent_label(r"C:\Pictures\cat.png"), r"C:\Pictures\cat.png");
+        let at_limit = r"C:\abcdefghijklmnopqrstu\x.png";
+        assert_eq!(at_limit.len(), RECENT_LEN);
+        assert_eq!(recent_label(at_limit), at_limit);
+        // As many inner folders as fit: two here, one, none.
+        assert_eq!(recent_label(r"C:\Users\someone\Pics\Holiday\cat.png"), r"C:\...\Pics\Holiday\cat.png");
+        assert_eq!(recent_label(r"C:\Users\someone\Pictures\Holiday 2026\cat.png"), r"C:\...\Holiday 2026\cat.png");
+        assert_eq!(recent_label(r"C:\Users\someone\Pictures\a very long folder name\cat.png"), r"C:\...\cat.png");
+        assert_eq!(
+            recent_label(r"C:\Users\a picture with a very long name.png"),
+            "a picture with a very long name.png"
+        );
+        assert_eq!(recent_label(r"\\srv\pub\Users\someone\Pictures\cat.png"), r"\\srv\pub\...\Pictures\cat.png");
     }
 
     #[test]

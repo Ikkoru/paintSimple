@@ -12,6 +12,7 @@ pub mod fill;
 pub mod history;
 pub mod mask;
 pub mod paint;
+pub mod quantize;
 pub mod raster;
 pub mod render;
 pub mod view;

@@ -8,7 +8,8 @@ with, cannot see either: duplicating the screen makes DWM compose every
 window. PresentMon cannot see GDI drawing at all, so only the flip
 presenter is measured.
 
-For each monitor and each variant (Present(0), Present(1)) it starts
+For each monitor and each variant (Present(0), Present(1), Present(0)
+with tearing allowed) it starts
 PresentMon on paintSimple.exe, opens the app on that monitor through
 appdrive with a timing log, draws strokes at about one move per frame,
 leaves the app idle for a second, closes it, and reports per run: the
@@ -25,10 +26,13 @@ report.
 
     py -3 tools/appdrive/present_mode.py [--monitors 0 2] [--exe PATH]
         [--presentmon PATH] [--out DIR]
+    py -3 tools/appdrive/present_mode.py --from DIR [--monitors 0 2]
 
 --presentmon defaults to the newest
 C:\Portable Programs\PresentMon\PresentMon-*.exe; --out to a new folder
 under %TEMP%, which keeps the CSVs, the timing logs and report.txt.
+--from reads those files again and prints the summary, without
+PresentMon or administrator rights.
 """
 import argparse
 import collections
@@ -47,7 +51,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appdrive  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VARIANTS = [("present0", "flip, Present(0)", []), ("present1", "flip, Present(1)", ["--interval", "1"])]
+VARIANTS = [("present0", "flip, Present(0)", []), ("present1", "flip, Present(1)", ["--interval", "1"]),
+            ("tearing", "flip, tearing allowed", ["--tearing"])]
 SESSION = "paintSimple_present_mode"
 # PresentMon's --timed; a run (session start, app open, drawing, idle,
 # close) fits inside it.
@@ -119,18 +124,27 @@ def record(pm_exe, exe, monitor, tag, vargs, out, track_display=True):
     except subprocess.TimeoutExpired:
         pm.kill()
         pm_out = pm.communicate()[0] + "\n(PresentMon did not stop; killed)"
+    rows, log = read_run(csv_path, log_path)
+    return rows, pm_out, log
+
+
+def read_run(csv_path, log_path):
+    """A run's PresentMon rows and timing log text. Column names are
+    lower-cased: PresentMon's spelling differs between its metric sets
+    (`msUntilDisplayed` with --v1_metrics), and a key that misses reads
+    as a run with no displayed frames."""
     rows = []
     # PresentMon names the file it writes after --output_file, adding the
     # process name and id when it splits by process.
     for path in glob.glob(glob.escape(csv_path[:-4]) + "*.csv"):
-        with open(path, newline="", encoding="utf-8", errors="replace") as f:
-            rows += list(csv.DictReader(f))
+        with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+            rows += [{k.lower(): v for k, v in r.items()} for r in csv.DictReader(f)]
     try:
         with open(log_path, encoding="utf-8") as f:
             log = f.read()
     except FileNotFoundError:
         log = ""
-    return rows, pm_out, log
+    return rows, log
 
 
 def percentile(values, p):
@@ -139,19 +153,22 @@ def percentile(values, p):
 
 def summary(rows, log):
     lines = []
-    modes = collections.Counter(r.get("PresentMode", "?") for r in rows)
+    modes = collections.Counter(r.get("presentmode", "?") for r in rows)
     lines.append(f"  frames: {len(rows)}; present modes: "
                  + (", ".join(f"{m} {n}" for m, n in modes.most_common()) or "none"))
-    shown = [float(r["MsUntilDisplayed"]) for r in rows
-             if r.get("Dropped", "0") in ("0", "") and r.get("MsUntilDisplayed", "NA") not in ("", "NA")]
+
+    def displayed(r):
+        return r.get("dropped", "0") in ("0", "") and r.get("msuntildisplayed", "NA") not in ("", "NA")
+
+    shown = [float(r["msuntildisplayed"]) for r in rows if displayed(r)]
     if shown:
         shown.sort()
         lines.append(f"  MsUntilDisplayed over {len(shown)} displayed frames: median {statistics.median(shown):.2f},"
                      f" p95 {percentile(shown, 95):.2f}, min {shown[0]:.2f}, max {shown[-1]:.2f}")
     by_mode = collections.defaultdict(list)
     for r in rows:
-        if r.get("MsUntilDisplayed", "NA") not in ("", "NA") and r.get("Dropped", "0") in ("0", ""):
-            by_mode[r.get("PresentMode", "?")].append(float(r["MsUntilDisplayed"]))
+        if displayed(r):
+            by_mode[r.get("presentmode", "?")].append(float(r["msuntildisplayed"]))
     if len(by_mode) > 1:
         for m, v in by_mode.items():
             lines.append(f"    {m}: {len(v)} frames, median {statistics.median(v):.2f}")
@@ -166,8 +183,20 @@ def main():
     ap.add_argument("--exe", default=os.path.join(ROOT, "target", "release", "paintSimple.exe"))
     ap.add_argument("--presentmon")
     ap.add_argument("--out")
+    ap.add_argument("--from", dest="source", metavar="DIR",
+                    help="summarise the files a finished run left in DIR; measures nothing")
     ap.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.source:
+        for monitor in a.monitors:
+            for tag, name, _ in VARIANTS:
+                for suffix, note in (("", ""), ("_nodisplay", " (no display tracking)")):
+                    stem = os.path.join(a.source, f"m{monitor}_{tag}{suffix}")
+                    rows, log = read_run(stem + ".csv", stem + ".timing.log")
+                    if rows or log:
+                        print(f"monitor {monitor}, {name}{note}:")
+                        print("\n".join(summary(rows, log)))
+        return
     out = a.out or tempfile.mkdtemp(prefix="paintSimple-presentmon-")
     os.makedirs(out, exist_ok=True)
     report = os.path.join(out, "report.txt")

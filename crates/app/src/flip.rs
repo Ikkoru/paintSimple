@@ -296,7 +296,10 @@ impl Presenter {
         };
         if shared.present_mode.swap(mode as u32, Ordering::Relaxed) != mode as u32 {
             // In the timing log, the mode changes show whether a measurement
-            // ran composed or on an overlay plane.
+            // ran composed or on an overlay plane. DXGI's first reports said
+            // NONE where PresentMon saw the same frames composed or on an
+            // overlay plane, so a run's first mark proves nothing
+            // (research/measurements.md, "paintSimple present mode").
             timing::mark(mark);
         }
     }

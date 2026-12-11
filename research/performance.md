@@ -252,7 +252,7 @@ Under 100 ms from `CreateProcess` to a usable window looks realistic on this PC:
 
 - **One external harness for every program**: our app, Windows 11 Paint, classic mspaint.exe, jspaint in Edge or Chrome, and jspaint's Electron build. Screen pixels and injected input are the only things common to all of them.
 - **PresentMon cannot see plain GDI apps [S]**: it skips the present-history events of redirected GDI windows ([PresentMonTraceConsumer.cpp](https://github.com/GameTechDev/PresentMon/blob/main/PresentData/PresentMonTraceConsumer.cpp)), so classic Paint gets no rows of its own. Use PresentMon only for our own app: its present mode (`Composed: Flip` against `Hardware Composed: Independent Flip`) and `MsBetweenPresents`, `MsUntilDisplayed` and `MsAllInputToPhotonLatency` ([README](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)).
-- **A known PresentMon bug on this exact Windows build**: issue #748 (opened 2026-11-28) reports PresentMon 2.4.1 and 2.6.0 writing no CSV on build 26300 when display tracking is on. The reporter ran in a VM with GPU passthrough, so check it on this PC before relying on it ([issue #748](https://github.com/GameTechDev/PresentMon/issues/748)).
+- **A known PresentMon bug on this exact Windows build**: issue #748 (opened 2026-11-28) reports PresentMon 2.4.1 and 2.6.0 writing no CSV on build 26300 when display tracking is on. The reporter ran in a VM with GPU passthrough ([issue #748](https://github.com/GameTechDev/PresentMon/issues/748)); on this PC, PresentMon 2.6.1 wrote its CSVs with display tracking on ([measurements.md](measurements.md), "paintSimple present mode").
 - **Never read pixels with GDI**: lofibucket's `BitBlt` readback stalled the GPU and quantised the results (section 3.1). Use Desktop Duplication.
 - **Statistics**: N of at least 30 for startup and at least 200 injected events for latency, injected at random phases relative to vblank so that averages resolve differences finer than one refresh; report median, 95th percentile and maximum.
 
@@ -288,20 +288,22 @@ Fill (10000x10000 white, maze and noise images), stretch to 50% and 200%, rotate
 - **Windows 11 Paint**: installed; launch it through its app ID.
 - **Classic mspaint.exe**: a Windows 10 build of `mspaint.exe` with its `en-US\mspaint.exe.mui` (and `SystemResources\mspaint.exe.mun`) reportedly runs on Windows 11 once the new Paint's `mspaint.exe` app execution alias is switched off ([WinHelpOnline](https://www.winhelponline.com/blog/get-windows-10-classic-paint-in-windows-11/), known only from a search summary). **[R]** Take the files from Microsoft's own Windows 10 22H2 ISO (mount it and extract them from `install.wim`) rather than from third-party repackages such as Winaero's, which are binaries from an untrusted source; whether the owner's Windows licence covers this is the owner's call. Running classic Paint in a Windows 10 VM instead would distort every latency number.
 - **jspaint**: jspaint.app in Edge or Chrome (a browser canvas goes through Chromium's compositor; report page load separately from app startup), and the unsigned Electron build from its GitHub releases ([repository](https://github.com/1j01/jspaint)).
-- Tools the plan needs that are not confirmed present: PresentMon, WPA (Windows ADK), RAMMap. Each is a download for the owner to approve.
+- Tools: PresentMon 2.6.1 is in `C:\Portable Programs\PresentMon` and RAMMap is installed; WPA (Windows ADK) would be a download for the owner to approve.
 
 ## 9. Open questions and gaps
 
-The prototype settled four questions; the figures are in [measurements.md](measurements.md).
+The prototype and the measurements after it settled these questions; the figures are in [measurements.md](measurements.md).
 
 - **Device creation.** `D3D11CreateDevice` on a worker started with the process returned 164-212 ms after process creation in every logged run, and the swap chain took 2.7-4.7 ms more. The first GDI paint comes at about 35 ms, so the device is never ready for it: the GDI first frame is needed.
-- **Independent flip for a child-window swap chain.** Yes, on the 100% landscape monitor and on the rotated 200% portrait one, as DXGI's `GetFrameStatisticsMedia` reports it (an overlay plane was also reported). Desktop Duplication forces composition while it runs.
+- **Leaving composition, for a child-window swap chain.** On the 100% landscape monitor PresentMon shows the swap chain on a hardware overlay plane from its third frame; on the rotated 200% HDR portrait monitor DWM composes every frame. DXGI's `GetFrameStatisticsMedia` reports independent flip for the first presents on both, so its first report is not evidence. Desktop Duplication forces composition while it runs.
+- **Latency on the overlay plane.** While drawing continuously, a frame reaches the screen one refresh after its `Present` (16.5 ms at the median and at p95, `Present(0)` and `Present(1)` alike), since the frame-latency wait ends at the vblank that shows the previous frame; composed on the portrait monitor, 24.1 and 26.8 ms at the median.
 - **Composed latency, flip-model against GDI.** Not equal: composed, the flip-model presenter with `Present(1)` shows a click 4.8-6.7 ms sooner at the median and 7.2-8.1 ms sooner at p95, on the two monitors.
 - **`Present(0)` against `Present(1)`, composed.** `Present(0)` is 1.3-2.7 ms faster at the median and 3.8-4.1 ms at p95, and costs nothing while idle, since frames are drawn only on change.
 
 Still open:
 
-- The latency of the swap chain in independent flip, which Desktop Duplication cannot see; PresentMon could, if it works on build 26300 (issue #748).
+- Whether allowing tearing on the overlay plane takes that refresh off the drawing latency; `present_mode.py` measures a tearing variant.
+- Whether the rotation or HDR makes DWM compose the portrait monitor.
 - The classic Paint behaviours listed in test (5) of section 8.2.
 
 Not found on the web (the shared web-search budget ran out before these could be pursued further): measured `WM_MOUSEMOVE` losses at 1, 4 and 8 kHz; mouse-to-`WM_MOUSEMOVE` latency; any measured GDI `BitBlt`/`StretchDIBits` throughput; the present model inside Direct2D's `HwndRenderTarget`; how DWM in Windows 11 handles per-monitor refresh rates; the UI stack of Windows 11 Paint; timings of classic Paint's fill, zoom and startup; a current `D3D11CreateDevice` cost; a launch-to-first-paint figure for a Win32 hello-world. Measured on this PC instead: the `D3D11CreateDevice` cost (above), a Win32 window's launch to first paint ([languages.md](languages.md)), DWM composing every monitor on one clock ([measurements.md](measurements.md)), and Windows 11 Paint's canvas as WinUI content in a `Microsoft.UI.Content.DesktopChildSiteBridge` child window, which ignores posted mouse messages, so other programs are measured with real input ([psh latency](../tools/harness/README.md#latency)).

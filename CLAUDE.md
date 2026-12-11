@@ -28,7 +28,7 @@ cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warning
 
 Build traps on this PC: `.cargo/config.toml` pins `VCToolsVersion = "14.44.35207"` (otherwise cargo links with v145) and the static CRT, and the manifest goes in through `crates/app/app.rc`. `py -3 research/probes/pe_info.py target/release/paintSimple.exe` shows the linker version and imports: expect 14.44 and no `VCRUNTIME140.dll`.
 
-To prove a new test fails, `py -3 tools/break_check.py <file> <old> <new> -- <cargo test arguments>` breaks the line it guards, runs it and restores the file byte for byte.
+To prove a new test fails, `py -3 tools/break_check.py <file> <old> <new> -- <cargo test arguments>` breaks the line it guards, runs it and restores the file byte for byte. After a change to a `Cargo.toml` or `Cargo.lock`, `py -3 tools/notices_check.py` fails when [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) misses a crate linked in.
 
 ## Running it in tests
 

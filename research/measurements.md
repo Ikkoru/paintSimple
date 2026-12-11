@@ -70,9 +70,28 @@ Zoom 1, posted clicks (`psh latency`, which skips the input stack: real clicks t
 
 No misses in any session.
 
-**How the flip frames reached the screen.** On DISPLAY2 every flip session's timing log shows the swap chain in independent flip from its first frame until the harness began duplicating, about 1.7 s after launch, then composed for the rest of the session: Desktop Duplication forces composition. The DISPLAY1 sessions' logs show independent flip and no switch afterwards, yet a 60-click check on DISPLAY1 right after them switched to composed at 1.7 s, as DISPLAY2 does; so whether the DISPLAY1 flip sessions ran composed is not settled. Without duplication the child-window swap chain runs as independent flip (or on an overlay plane, which DXGI also reported in some runs), whose latency this method cannot see; it skips DWM's composition pass, so it is expected to be lower, not measured.
+**How the flip frames reached the screen.** These sessions ran composed: Desktop Duplication makes DWM compose every window, and on DISPLAY1 DWM composes the swap chain even without it (next section). The sessions' timing logs marked independent flip from the first frame, on DISPLAY2 switching to composed at about 1.7 s after launch, when the harness began duplicating; that first mark is DXGI's start-up report, which PresentMon contradicts (next section), so it is not evidence.
 
 **What it shows.** The flip-model swap chain with `Present(0)` shows a click sooner than GDI on both monitors: by 8.1 ms (DISPLAY2) and 7.5 ms (DISPLAY1) at the median, by 11.9 and 11.3 ms at p95. `Present(0)` against `Present(1)` takes 1.3 and 2.7 ms off the median, 3.8 and 4.1 ms off p95; allowing tearing on top changes less than 0.6 ms. paintSimple's GDI figures sit within 1.7 ms of the bare GDI reference window (above it on DISPLAY2, below on DISPLAY1), so the gap between the presenters comes from how DWM presents GDI drawing, not from paintSimple's own drawing. With `Present(0)` the program used no CPU time while idle (3 s, measured).
+
+## paintSimple present mode (PresentMon)
+
+`py -3 tools/appdrive/present_mode.py` (its docstring has the method), build `fafed56`, PresentMon 2.6.1 with `--v1_metrics` and display tracking on, appdrive's window on each monitor, flip presenter. Each run draws strokes for 6 s with one posted pointer move per 1/60 s, then idles 1 s; 373 presents per run. Present to the frame reaching the screen (`msUntilDisplayed`) over the displayed frames, ms:
+
+| Variant | Monitor | Present mode (PresentMon) | median | p95 | min | max |
+|---|---|---|---|---|---|---|
+| `Present(0)` | DISPLAY2 | overlay plane after 2 composed frames | 16.51 | 16.58 | 2.74 | 35.61 |
+| `Present(1)` | DISPLAY2 | overlay plane after 2 composed frames | 16.50 | 16.62 | 0.78 | 28.67 |
+| `Present(0)` | DISPLAY1 | composed, every frame | 24.14 | 31.16 | 14.90 | 33.39 |
+| `Present(1)` | DISPLAY1 | composed, every frame | 26.75 | 27.62 | 18.15 | 33.46 |
+
+PresentMon names the overlay plane `Hardware Composed: Independent Flip` and composition `Composed: Flip`; it saw no frame in plain independent flip. On this build (26300) it wrote its CSVs with display tracking on, unlike the report in PresentMon's issue #748 ([performance.md](performance.md), section 8.1).
+
+**Why one refresh on the overlay.** The render thread waits on the swap chain's frame-latency object, then reads the picture, draws and presents. While input keeps arriving at the refresh rate, the previous frame is still queued when the next input comes, so the wait ends at the vblank that shows it, the next frame is presented just after that vblank, and it reaches the screen at the following one. `Present(0)` and `Present(1)` give the same figure there. An input during continuous drawing therefore waits for the next vblank (0 to 1 refresh) and then takes this refresh; an isolated click finds the queue empty and is presented at once, as in the click-to-photon sessions.
+
+**DISPLAY1 is composed.** It is rotated 270° and has HDR on; which of the two makes DWM compose the swap chain is not settled.
+
+**DXGI's own report.** The app's timing log marks the mode `GetFrameStatisticsMedia` reports. In every run here it reported independent flip for the first presents, then the overlay plane (DISPLAY2, at 0.87 s) or composition (DISPLAY1, at 0.96 and 1.13 s), while PresentMon saw the frames on the overlay plane or composed from the start: the first mark of a run is not evidence.
 
 ## Against Windows 11 Paint and jspaint
 

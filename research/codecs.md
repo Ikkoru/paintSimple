@@ -4,13 +4,14 @@ Evidence behind PLAN.md's Read formats and Save formats rows. The code is `crate
 
 ## 1. WIC on this PC
 
-`cargo test -p paintsimple list_decoders -- --ignored --nocapture` lists the installed decoders with their extensions. On Windows 11 build 26300 with the Store's image extensions installed: Bitmap, GIF, Icon, CUR, JPEG, PNG, TIFF, DNG, JPEG XR, DirectDraw Surface, HEIF (its extensions include `.avif`), WebP, Camera RAW, "HEIC Image", JPEG XL. Enumerating them (COM, the factory, a registry walk) took about 10 ms; `open_types` does it once, the first time Open, Paste From or Add To Explorer needs the list.
+`cargo test -p paintsimple list_decoders -- --ignored --nocapture` lists the installed decoders with their extensions. On Windows 11 build 26300 with the Store's JPEG XL, WebP, AV1 and Raw extensions, and neither its HEIF nor its HEVC one: Bitmap, GIF, Icon, CUR, JPEG, PNG, TIFF, DNG, JPEG XR, DirectDraw Surface, HEIF (Windows' own, whose extensions include `.avif`), WebP, Camera RAW, "HEIC Image" (a third-party decoder, below), JPEG XL. Enumerating them (COM, the factory, a registry walk) took about 10 ms; `open_types` does it once, the first time Open, Paste From or Add To Explorer needs the list.
 
 What did not work:
 
-- **AVIF**: `CreateDecoderFromStream` fails with `E_OUTOFMEMORY` on AVIF files written by ImageMagick 7.1.2, through WPF's decoder too, so the HEIF extension's AVIF decoder fails here rather than being absent. The message names the format; it mentions the Store only when WIC reports `WINCODEC_ERR_COMPONENTNOTFOUND`.
+- **AVIF**: without the HEIF extension, an AVIF written by ffmpeg (libaom) gets `WINCODEC_ERR_COMPONENTNOTFOUND`, and AVIFs written by ImageMagick 7.1.2 got `E_OUTOFMEMORY` from `CreateDecoderFromStream`, through WPF's decoder too. Both end in the message offering the Store's page for the missing extension.
 - **DDS**: uncompressed DDS is refused ("header corrupted"); DXT1 opens.
-- **HEIC**: no real HEIC file could be made here (ImageMagick wrote a PNG under that name), so HEIC opening is untested.
+
+**Third-party codecs.** WIC gives paintSimple every 64-bit decoder registered on the machine, signed or not, for the files no own reader takes first, and `open_types` lists their extensions in the Open dialog and for Open With. paintSimple takes the decoder `CreateDecoderFromStream` chooses; if that one fails, the open fails. This PC has one: "HEIC Image Decoder" (`C:\Program Files\WicHeic\wic_heic.dll`, unsigned, by prsyahmi on GitHub), whose `.heic` joins the Open dialog's HEIF line. `py -3 tools/make_heic.py <picture> <out.heic>` makes a real HEIC (ImageMagick here writes a PNG under that name, and ffmpeg has no HEIF muxer). A 320x240 one opened in paintSimple through that decoder, with neither Microsoft extension installed: right size, mean difference from the source picture under 1.3 levels per channel (the encoding is lossy). WPF's `BitmapDecoder.CodecInfo` named that decoder for the file. COM had unloaded its DLL from paintSimple by the time the open finished.
 
 ## 2. Cross-check against other decoders
 

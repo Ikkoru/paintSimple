@@ -63,7 +63,7 @@ use crate::cursor;
 use crate::flip::Target;
 use crate::gdi::GdiPresenter;
 use crate::scrollbar::{self, Axis, ScrollBars};
-use crate::shared::{CLASSIC_LIGHT, PresentMode, Shared, Theme, ThemeId};
+use crate::shared::{CLASSIC_LIGHT, Shared, Theme, ThemeId};
 use crate::timing;
 use crate::{clipboard, dialogs, files, integration, jobs, menu, screen};
 
@@ -362,21 +362,10 @@ impl App {
         } else if self.over_view {
             ed.status().to_string()
         } else {
-            match self.flip {
-                Flip::Off => "GDI".to_string(),
-                Flip::Pending => "GDI (GPU starting)".to_string(),
-                Flip::Failed(hr) => format!("GDI (GPU failed: 0x{:08X})", hr as u32),
-                Flip::Active => {
-                    let how = match self.shared.present_mode() {
-                        PresentMode::Unknown => "",
-                        PresentMode::Composed => ", composed",
-                        PresentMode::Overlay => ", overlay",
-                        PresentMode::Direct => ", independent flip",
-                        PresentMode::Failed => ", composition failed",
-                    };
-                    format!("GPU flip{how}")
-                }
-            }
+            // Paint 98's idle text sends the reader to the Help menu,
+            // which this program does not have. The presenter and its
+            // present mode go to `--timing-log`.
+            String::new()
         };
         let position = match self.cursor {
             Some((x, y)) if !ed.resizing_canvas() => format!("{x},{y}"),

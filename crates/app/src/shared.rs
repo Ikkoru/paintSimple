@@ -100,16 +100,6 @@ impl Shared {
     pub fn set_theme(&self, id: ThemeId) {
         self.theme.store(id as u8, Ordering::Relaxed);
     }
-
-    pub fn present_mode(&self) -> PresentMode {
-        match self.present_mode.load(Ordering::Relaxed) {
-            1 => PresentMode::Composed,
-            2 => PresentMode::Overlay,
-            3 => PresentMode::Direct,
-            4 => PresentMode::Failed,
-            _ => PresentMode::Unknown,
-        }
-    }
 }
 
 /// The three themes kept from jspaint (research/jspaint-map.md section 5).

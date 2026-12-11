@@ -20,6 +20,7 @@ pub mod layer;
 mod canvas;
 mod fill;
 mod freehand;
+mod ops;
 mod select;
 mod shapes;
 mod text;
@@ -27,6 +28,7 @@ mod text;
 use std::time::Duration;
 
 pub use layer::{DASH, Handle, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
+pub use ops::{Attributes, DEFAULT_PALETTE, FlipRotate, Pixels, StretchSkew};
 pub use text::{Font, TextImage, TextRenderer, TextRun};
 
 use crate::brush::{MAX_PENCIL_SIZE, MAX_SIZE, Shape};
@@ -389,6 +391,8 @@ pub struct Editor {
     pub(crate) select: select::State,
     pub(crate) text: text::State,
     pub(crate) canvas: canvas::State,
+    /// The colour box's swatches.
+    pub(crate) palette: Vec<u32>,
 }
 
 impl Editor {
@@ -420,6 +424,7 @@ impl Editor {
             select: select::State::default(),
             text: text::State::new(text),
             canvas: canvas::State::default(),
+            palette: DEFAULT_PALETTE.to_vec(),
         };
         ed.marks = ed.collect_marks();
         ed

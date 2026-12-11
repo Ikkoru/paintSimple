@@ -1,7 +1,7 @@
 //! State the UI thread and the render thread share, and the theme.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use paint_core::{Editor, View};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -65,7 +65,9 @@ pub struct Shared {
     pub flip_active: AtomicBool,
     pub quit: AtomicBool,
     pub present_mode: AtomicU32,
-    pub theme: Theme,
+    /// The chosen [`ThemeId`]; the render thread reads the workspace
+    /// colour from it.
+    theme: AtomicU8,
 }
 
 impl Shared {
@@ -77,12 +79,26 @@ impl Shared {
             flip_active: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             present_mode: AtomicU32::new(PresentMode::Unknown as u32),
-            theme: CLASSIC_LIGHT,
+            theme: AtomicU8::new(ThemeId::ClassicLight as u8),
         }
     }
 
     pub fn flip_active(&self) -> bool {
         self.flip_active.load(Ordering::Acquire)
+    }
+
+    pub fn theme_id(&self) -> ThemeId {
+        ThemeId::ALL.get(usize::from(self.theme.load(Ordering::Relaxed))).copied().unwrap_or(ThemeId::ClassicLight)
+    }
+
+    pub fn theme(&self) -> &'static Theme {
+        self.theme_id().theme()
+    }
+
+    /// Switches the theme; the caller repaints the windows and wakes the
+    /// render thread.
+    pub fn set_theme(&self, id: ThemeId) {
+        self.theme.store(id as u8, Ordering::Relaxed);
     }
 
     pub fn present_mode(&self) -> PresentMode {
@@ -96,21 +112,102 @@ impl Shared {
     }
 }
 
+/// The three themes kept from jspaint (research/jspaint-map.md section 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ThemeId {
+    ClassicLight = 0,
+    ClassicDark = 1,
+    Occult = 2,
+}
+
+#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
+impl ThemeId {
+    pub const ALL: [ThemeId; 3] = [ThemeId::ClassicLight, ThemeId::ClassicDark, ThemeId::Occult];
+
+    pub fn theme(self) -> &'static Theme {
+        match self {
+            ThemeId::ClassicLight => &CLASSIC_LIGHT,
+            ThemeId::ClassicDark => &CLASSIC_DARK,
+            ThemeId::Occult => &OCCULT,
+        }
+    }
+
+    /// The name settings store it under.
+    pub fn key(self) -> &'static str {
+        match self {
+            ThemeId::ClassicLight => "classic-light",
+            ThemeId::ClassicDark => "classic-dark",
+            ThemeId::Occult => "occult",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ThemeId> {
+        Self::ALL.into_iter().find(|t| t.key() == key)
+    }
+}
+
+/// Which tool-icon art a theme draws (jspaint's `images/classic`,
+/// `images/dark` and `images/occult`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icons {
+    Classic,
+    /// The classic icons in grey.
+    Dark,
+    /// Classic art with an eyeball magnifier and a cauldron fill bucket.
+    Occult,
+}
+
 /// Colours named after the Windows system colours that jspaint's schemes
 /// use, as `0xAARRGGBB`.
 #[derive(Clone, Copy, Debug)]
+#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub struct Theme {
+    /// ButtonFace.
     pub face: u32,
+    /// ButtonHilight.
     pub hilight: u32,
+    /// ButtonLight.
     pub light: u32,
+    /// ButtonShadow.
     pub shadow: u32,
+    /// ButtonDkShadow.
     pub dk_shadow: u32,
+    /// ButtonText.
     pub text: u32,
+    /// GrayText: disabled items.
+    pub gray_text: u32,
+    /// AppWorkspace: around the picture.
     pub workspace: u32,
-    /// Hilight and HilightText: a chosen item's background (the options
-    /// box) and what is drawn over it.
+    /// Window and WindowText: edit boxes and list boxes.
+    pub window: u32,
+    pub window_text: u32,
+    /// Hilight and HilightText: a chosen item's background (a menu item,
+    /// the options box) and what is drawn over it.
     pub selection: u32,
     pub selection_text: u32,
+    /// Menu and MenuText.
+    pub menu: u32,
+    pub menu_text: u32,
+    /// ActiveTitle to GradientActiveTitle, left to right, and TitleText.
+    pub active_title: u32,
+    pub active_title_gradient: u32,
+    pub title_text: u32,
+    /// InactiveTitle, GradientInactiveTitle and InactiveTitleText.
+    pub inactive_title: u32,
+    pub inactive_title_gradient: u32,
+    pub inactive_title_text: u32,
+    /// InfoWindow and InfoText: tooltips.
+    pub info: u32,
+    pub info_text: u32,
+    /// Scrollbar: a scroll bar's track.
+    pub scrollbar: u32,
+    /// ActiveBorder and InactiveBorder: the window frame.
+    pub active_border: u32,
+    pub inactive_border: u32,
+    /// HotTrackingColor.
+    pub hot_tracking: u32,
+    pub icons: Icons,
 }
 
 pub const CLASSIC_LIGHT: Theme = Theme {
@@ -120,18 +217,92 @@ pub const CLASSIC_LIGHT: Theme = Theme {
     shadow: 0xFF80_8080,
     dk_shadow: 0xFF00_0000,
     text: 0xFF00_0000,
+    gray_text: 0xFF80_8080,
     workspace: 0xFF80_8080,
+    window: 0xFFFF_FFFF,
+    window_text: 0xFF00_0000,
     selection: 0xFF00_0080,
     selection_text: 0xFFFF_FFFF,
+    menu: 0xFFC0_C0C0,
+    menu_text: 0xFF00_0000,
+    active_title: 0xFF00_0080,
+    active_title_gradient: 0xFF10_84D0,
+    title_text: 0xFFFF_FFFF,
+    inactive_title: 0xFF80_8080,
+    inactive_title_gradient: 0xFFB5_B5B5,
+    inactive_title_text: 0xFFC0_C0C0,
+    info: 0xFFFF_FFE1,
+    info_text: 0xFF00_0000,
+    scrollbar: 0xFFC0_C0C0,
+    active_border: 0xFFC0_C0C0,
+    inactive_border: 0xFFC0_C0C0,
+    hot_tracking: 0xFF00_00FF,
+    icons: Icons::Classic,
 };
 
-/// jspaint's default palette (`color-data.js`), two rows of 14.
-pub const PALETTE: [u32; 28] = [
-    0xFF000000, 0xFF808080, 0xFF800000, 0xFF808000, 0xFF008000, 0xFF008080, 0xFF000080, 0xFF800080, 0xFF808040,
-    0xFF004040, 0xFF0080FF, 0xFF004080, 0xFF4000FF, 0xFF804000, //
-    0xFFFFFFFF, 0xFFC0C0C0, 0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF, 0xFFFFFF80,
-    0xFF00FF80, 0xFF80FFFF, 0xFF8080FF, 0xFFFF0080, 0xFFFF8040,
-];
+/// "Vista-esque Midnight Green" by tpenguinltg (CC BY-SA 3.0), as jspaint
+/// ships it, except GrayText: the scheme's equals ButtonFace, which hides
+/// disabled text, so it is a grey between ButtonFace and ButtonHilight.
+pub const CLASSIC_DARK: Theme = Theme {
+    face: 0xFF20_2020,
+    hilight: 0xFF80_8080,
+    light: 0xFF20_2020,
+    shadow: 0xFF15_1515,
+    dk_shadow: 0xFF00_0000,
+    text: 0xFFFF_FFFF,
+    gray_text: 0xFF60_6060,
+    workspace: 0xFF15_1515,
+    window: 0xFF00_0000,
+    window_text: 0xFFFF_FFFF,
+    selection: 0xFF20_802C,
+    selection_text: 0xFFFF_FFFF,
+    menu: 0xFF20_2020,
+    menu_text: 0xFFFF_FFFF,
+    active_title: 0xFF12_5B1E,
+    active_title_gradient: 0xFF64_A83C,
+    title_text: 0xFFFF_FFFF,
+    inactive_title: 0xFF12_5B1E,
+    inactive_title_gradient: 0xFF12_5B1E,
+    inactive_title_text: 0xFFC0_C0C0,
+    info: 0xFF00_1E00,
+    info_text: 0xFFFF_FFFF,
+    scrollbar: 0xFF80_8080,
+    active_border: 0xFF20_2020,
+    inactive_border: 0xFF20_2020,
+    hot_tracking: 0xFF40_B440,
+    icons: Icons::Dark,
+};
+
+/// "Red Wine", as jspaint ships it for its Occult theme.
+pub const OCCULT: Theme = Theme {
+    face: 0xFF66_0C08,
+    hilight: 0xFFC0_4038,
+    light: 0xFF66_0C08,
+    shadow: 0xFF43_0905,
+    dk_shadow: 0xFF40_2020,
+    text: 0xFFFF_FFFF,
+    gray_text: 0xFFC0_4040,
+    workspace: 0xFF43_0905,
+    window: 0xFF40_0000,
+    window_text: 0xFFFF_FFFF,
+    selection: 0xFFC0_0000,
+    selection_text: 0xFFFF_FFFF,
+    menu: 0xFF66_0C08,
+    menu_text: 0xFFFF_FFFF,
+    active_title: 0xFF40_000C,
+    active_title_gradient: 0xFFD9_0B00,
+    title_text: 0xFFFF_FFFF,
+    inactive_title: 0xFF00_0000,
+    inactive_title_gradient: 0xFF86_0402,
+    inactive_title_text: 0xFFEF_2C21,
+    info: 0xFF40_0000,
+    info_text: 0xFFFF_D9AD,
+    scrollbar: 0xFFC0_4038,
+    active_border: 0xFF66_0C08,
+    inactive_border: 0xFF66_0C08,
+    hot_tracking: 0xFFFF_0000,
+    icons: Icons::Occult,
+};
 
 /// `0xAARRGGBB` to GDI's `COLORREF` (`0x00BBGGRR`).
 pub fn colorref(c: u32) -> windows::Win32::Foundation::COLORREF {

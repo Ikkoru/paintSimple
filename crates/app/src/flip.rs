@@ -153,7 +153,6 @@ struct Presenter {
     flags: u32,
     tearing: bool,
     interval: u32,
-    workspace: u32,
 }
 
 impl Presenter {
@@ -213,7 +212,6 @@ impl Presenter {
                 flags,
                 tearing,
                 interval: opts.interval,
-                workspace: shared.theme.workspace,
             };
             p.bind_target()?;
             Ok(p)
@@ -267,7 +265,7 @@ impl Presenter {
                 self.resize(size.0, size.1)?;
             }
             let rtv = self.rtv.as_ref().expect("bound since the last resize");
-            self.canvas.draw(&self.ctx, rtv, &view, self.workspace)?;
+            self.canvas.draw(&self.ctx, rtv, &view, shared.theme().workspace)?;
 
             let hr = if self.tearing {
                 self.swap.Present(0, DXGI_PRESENT_ALLOW_TEARING)

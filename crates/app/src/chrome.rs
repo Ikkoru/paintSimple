@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::art::{self, Sprite};
-use crate::shared::{PALETTE, Theme, colorref};
+use crate::shared::{Theme, colorref};
 
 /// Tool buttons; the Zoom To Window button follows them.
 pub const TOOLS: usize = 16;
@@ -43,6 +43,8 @@ const OPTIONS_H: i32 = 66;
 const OPTIONS_GAP: i32 = 3;
 const OPTIONS_INDENT: i32 = 4;
 const SWATCH: i32 = 16;
+/// The colour box's swatches, two rows of 14.
+pub const SWATCHES: usize = paint_core::editor::DEFAULT_PALETTE.len();
 
 fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right, bottom }
@@ -296,7 +298,7 @@ impl Layout {
             if contains(&self.current_colors(), x, y) {
                 return Hit::Colors;
             }
-            for i in 0..PALETTE.len() {
+            for i in 0..SWATCHES {
                 if contains(&self.swatch(i), x, y) {
                     return Hit::Swatch(i);
                 }
@@ -321,6 +323,8 @@ pub struct State {
     pub zoom: String,
     pub primary: u32,
     pub secondary: u32,
+    /// The colour box's swatches.
+    pub palette: Vec<u32>,
 }
 
 /// The Zoom To Window button's glyph, drawn here in the tool icons' style
@@ -570,7 +574,7 @@ impl Painter<'_, '_> {
         let pri = rc(cc.left + 5 * s, cc.top + 5 * s, cc.left + 20 * s, cc.top + 20 * s);
         self.raised(pri);
         self.fill(inset(pri, 2 * s), st.primary);
-        for (i, &c) in PALETTE.iter().enumerate() {
+        for (i, &c) in st.palette.iter().take(SWATCHES).enumerate() {
             let r = l.swatch(i);
             self.sunken(r);
             self.fill(inset(r, 2 * s), c);

@@ -8,7 +8,10 @@
 //!
 //! Mouse and keyboard input goes to the editor (`paint_core::Editor`),
 //! which holds every tool's behaviour; [`apply`] carries out the
-//! `Response` each event returns.
+//! `Response` each event returns. Menu items and shortcuts end in
+//! [`run_command`]; the modules behind the menus (`files`, `clipboard`,
+//! `dialogs`, `integration`) reach the app through the `pub(crate)`
+//! functions here.
 //!
 //! State lives in a thread-local `App`. A handler borrows it only for
 //! work that sends no window messages: calls that do (`SetWindowPos`,
@@ -20,8 +23,8 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use paint_core::editor::{Colors, Cursor, MARK_MARGIN};
-use paint_core::{Button, Key, Mods, Pointer, Rect, Response, ToolId, View};
+use paint_core::editor::{Colors, Cursor, FlipRotate, MARK_MARGIN};
+use paint_core::{Button, Editor, Key, Mods, Pointer, Rect, Response, ToolId, Turn, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -33,8 +36,8 @@ use windows::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_MINUS,
-    VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
@@ -54,11 +57,13 @@ use windows::core::{PCWSTR, w};
 
 use crate::args::{Args, Presenter};
 use crate::chrome::{self, Backbuffer, Chooser, Hit, Layout};
+use crate::commands::{self, Command, KeyMods};
 use crate::cursor;
 use crate::flip::Target;
 use crate::gdi::GdiPresenter;
-use crate::shared::{PALETTE, PresentMode, Shared};
+use crate::shared::{PresentMode, Shared, ThemeId};
 use crate::timing;
+use crate::{clipboard, dialogs, files, integration};
 
 /// From the render thread: the swap chain has presented its first frame.
 pub const WM_APP_FLIP_READY: u32 = WM_APP + 1;
@@ -130,6 +135,32 @@ struct App {
     scroll_acc: (i32, i32),
     gdi_frames: u32,
     syncing_scrollbars: bool,
+    /// View > Tool Box, Color Box, Status Bar and Text Toolbar.
+    parts: Parts,
+}
+
+/// Which parts of the window View shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Parts {
+    pub tool_box: bool,
+    pub color_box: bool,
+    pub status_bar: bool,
+    pub text_toolbar: bool,
+    pub thumbnail: bool,
+    pub fullscreen: bool,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self {
+            tool_box: true,
+            color_box: true,
+            status_bar: true,
+            text_toolbar: false,
+            thumbnail: false,
+            fullscreen: false,
+        }
+    }
 }
 
 thread_local! {
@@ -339,6 +370,7 @@ impl App {
             zoom,
             primary: c.primary,
             secondary: c.secondary,
+            palette: ed.palette().to_vec(),
         }
     }
 
@@ -608,7 +640,7 @@ fn paint_main(hwnd: HWND) {
         let _ = unsafe { GetClientRect(hwnd, &mut c) };
         let state = a.chrome_state();
         a.chrome_buf.reserve(c.right, c.bottom);
-        chrome::paint(&mut a.chrome_buf, &a.layout, &a.shared.theme, a.font, a.font_h, &state, ps.rcPaint);
+        chrome::paint(&mut a.chrome_buf, &a.layout, a.shared.theme(), a.font, a.font_h, &state, ps.rcPaint);
         a.chrome_buf.blit(hdc, ps.rcPaint);
         a.shown_status = state;
     });
@@ -625,7 +657,7 @@ fn paint_view(hwnd: HWND) {
             return None;
         }
         let ed = a.shared.editor.lock().unwrap();
-        a.gdi.draw(hdc, &*ed, &a.view, to_rect(ps.rcPaint), a.shared.theme.workspace);
+        a.gdi.draw(hdc, &*ed, &a.view, to_rect(ps.rcPaint), a.shared.theme().workspace);
         a.gdi_frames += 1;
         (a.gdi_frames == 1).then_some((
             a.args.timing_log.is_some(),
@@ -710,11 +742,12 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
         Hit::Swatch(i) => {
             let mut ed = a.shared.editor.lock().unwrap();
             let c = ed.colors();
+            let p = ed.palette().get(i).copied()?;
             // jspaint: Ctrl+click sets the ternary colour.
             let c = match (ctrl, right) {
-                (true, _) => Colors { ternary: Some(PALETTE[i]), ..c },
-                (false, false) => Colors { primary: PALETTE[i], ..c },
-                (false, true) => Colors { secondary: PALETTE[i], ..c },
+                (true, _) => Colors { ternary: Some(p), ..c },
+                (false, false) => Colors { primary: p, ..c },
+                (false, true) => Colors { secondary: p, ..c },
             };
             Some(Then::Apply(ed.set_colors(c)))
         }
@@ -725,10 +758,7 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
         }
         Hit::Tool(i) => Some(Then::Apply(a.shared.editor.lock().unwrap().select_tool(ToolId::ALL[i]))),
         Hit::Fit => {
-            a.view.zoom_pct = a.view.fit_zoom();
-            a.view.scroll_x = 0;
-            a.view.scroll_y = 0;
-            a.view.clamp_scroll();
+            fit(&mut a.view);
             Some(Then::Zoomed)
         }
         Hit::Nothing => None,
@@ -780,58 +810,49 @@ fn on_chrome_leave() {
 }
 
 /// A key for the editor or one of jspaint's shortcuts (research/jspaint-map.md
-/// section 2.3); returns whether it was used.
-fn on_key(wp: WPARAM) -> bool {
+/// section 2.3); returns whether it was used. `alt` is set for
+/// WM_SYSKEYDOWN.
+fn on_key(wp: WPARAM, alt: bool) -> bool {
     let vk = VIRTUAL_KEY(wp.0 as u16);
-    let mods = Mods { shift: key_down(VK_SHIFT), ctrl: key_down(VK_CONTROL), alt: false };
-    if mods.ctrl && (vk == VK_NEXT || vk == VK_PRIOR) {
-        // Ctrl+PgDn and Ctrl+PgUp: 400% and 100%, about the view's
-        // top-left corner as jspaint's set_magnification.
-        let pct = if vk == VK_NEXT { 400 } else { 100 };
-        with_app(|a| a.view.zoom_at(pct, 0, 0));
-        zoomed();
-        return true;
-    }
-    if mods.ctrl && vk.0 == u16::from(b'G') {
-        // View > Zoom > Show Grid, as in MS Paint.
-        with_app(|a| {
-            a.view.grid = !a.view.grid;
-            a.view_changed();
-        });
-        return true;
-    }
-    let r = with_app(|a| {
-        let mut ed = a.shared.editor.lock().unwrap();
-        if mods.ctrl && vk.0 == u16::from(b'Z') {
-            return Some(if mods.shift { ed.redo() } else { ed.undo() });
-        }
-        if (mods.ctrl && vk.0 == u16::from(b'Y')) || (vk == VK_F4 && !mods.ctrl) {
-            return Some(ed.redo());
-        }
-        if mods.ctrl && vk.0 == u16::from(b'A') && !ed.has_text_box() {
-            return Some(ed.select_all());
-        }
-        let key = match vk {
-            VK_ESCAPE => Key::Escape,
-            VK_RETURN => Key::Enter,
-            VK_DELETE => Key::Delete,
-            VK_BACK => Key::Backspace,
-            VK_LEFT => Key::Left,
-            VK_RIGHT => Key::Right,
-            VK_UP => Key::Up,
-            VK_DOWN => Key::Down,
-            VK_HOME => Key::Home,
-            VK_END => Key::End,
-            VK_ADD | VK_OEM_PLUS => Key::Plus,
-            VK_SUBTRACT | VK_OEM_MINUS => Key::Minus,
-            _ => return None,
-        };
-        ed.key(&mut a.view, key, mods)
-    })
-    .flatten();
-    match r {
-        Some(r) => {
+    let m = KeyMods { shift: key_down(VK_SHIFT), ctrl: key_down(VK_CONTROL), alt };
+    // The floating selection and the text box take their keys first;
+    // Shift+Del and Shift+Ins are Cut and Paste.
+    let shortcut_first = m.ctrl || m.alt || (m.shift && (vk == VK_DELETE || vk == VK_INSERT));
+    if !shortcut_first {
+        let r = with_app(|a| {
+            let mut ed = a.shared.editor.lock().unwrap();
+            let key = match vk {
+                VK_ESCAPE => Key::Escape,
+                VK_RETURN => Key::Enter,
+                VK_DELETE => Key::Delete,
+                VK_BACK => Key::Backspace,
+                VK_LEFT => Key::Left,
+                VK_RIGHT => Key::Right,
+                VK_UP => Key::Up,
+                VK_DOWN => Key::Down,
+                VK_HOME => Key::Home,
+                VK_END => Key::End,
+                VK_ADD | VK_OEM_PLUS => Key::Plus,
+                VK_SUBTRACT | VK_OEM_MINUS => Key::Minus,
+                _ => return None,
+            };
+            let mods = Mods { shift: m.shift, ctrl: false, alt: false };
+            ed.key(&mut a.view, key, mods)
+        })
+        .flatten();
+        if let Some(r) = r {
             apply(r);
+            return true;
+        }
+    }
+    // Ctrl+A in a text box belongs to the text box, which has no text
+    // selection: nothing happens.
+    if m.ctrl && vk.0 == u16::from(b'A') && with_editor(|ed, _| ed.has_text_box()) == Some(true) {
+        return true;
+    }
+    match commands::accelerator(vk.0, m) {
+        Some(c) => {
+            run_command(c);
             true
         }
         None => false,
@@ -863,6 +884,229 @@ fn on_char(unit: u16) {
     }
 }
 
+/// View > Zoom > Zoom To Window.
+fn fit(v: &mut View) {
+    v.zoom_pct = v.fit_zoom();
+    v.scroll_x = 0;
+    v.scroll_y = 0;
+    v.clamp_scroll();
+}
+
+// ---- The app's internal API, for the modules behind the menus.
+
+/// The main window, owner of dialogs and message boxes.
+pub(crate) fn main_window() -> HWND {
+    with_app(|a| a.main).unwrap_or_default()
+}
+
+/// Runs `f` on the editor and the view. It must send no window messages
+/// (no dialogs, no `SetWindowPos`): see the module comment.
+pub(crate) fn with_editor<R>(f: impl FnOnce(&mut Editor, &mut View) -> R) -> Option<R> {
+    with_app(|a| {
+        let mut ed = a.shared.editor.lock().unwrap();
+        f(&mut ed, &mut a.view)
+    })
+}
+
+/// Runs an editor call and carries out its response.
+pub(crate) fn editor_do(f: impl FnOnce(&mut Editor, &mut View) -> Response) {
+    if let Some(r) = with_editor(f) {
+        apply(r);
+    }
+}
+
+/// Zooms to `pct` about the view's top-left corner, as jspaint's
+/// `set_magnification` does.
+pub(crate) fn set_zoom(pct: u32) {
+    with_app(|a| a.view.zoom_at(pct, 0, 0));
+    zoomed();
+}
+
+/// The document was replaced (File > New, Open): 100%, unscrolled, and
+/// the title names it.
+#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
+pub(crate) fn document_replaced() {
+    with_app(|a| {
+        let ed = a.shared.editor.lock().unwrap();
+        a.view.image_w = ed.doc().width() as i32;
+        a.view.image_h = ed.doc().height() as i32;
+        a.view.zoom_pct = 100;
+        a.view.scroll_x = 0;
+        a.view.scroll_y = 0;
+        a.view.clamp_scroll();
+    });
+    zoomed();
+    apply(Response { redraw_all: true, chrome: true, ..Default::default() });
+    update_title();
+}
+
+/// Sets the main window's title from `files::title`.
+#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
+pub(crate) fn update_title() {
+    let main = main_window();
+    let title = windows::core::HSTRING::from(files::title());
+    // SAFETY: our own window; the string lives until the call returns.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(main, &title) };
+}
+
+/// What View shows.
+pub(crate) fn parts() -> Parts {
+    with_app(|a| a.parts).unwrap_or_default()
+}
+
+/// Shows or hides parts of the window and lays it out again.
+pub(crate) fn set_parts(p: Parts) {
+    with_app(|a| a.parts = p);
+    layout();
+}
+
+/// Extras > Themes: repaints the chrome and the canvas in the new theme.
+pub(crate) fn set_theme(id: ThemeId) {
+    let Some((main, view)) = with_app(|a| {
+        a.shared.set_theme(id);
+        a.shared.wake.set();
+        (a.main, a.view_hwnd)
+    }) else {
+        return;
+    };
+    invalidate(main, None);
+    invalidate(view, None);
+    apply(Response { redraw_all: true, chrome: true, ..Default::default() });
+}
+
+/// Whether a menu item is greyed or checked.
+#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
+pub(crate) fn command_state(c: Command) -> commands::State {
+    let on = |enabled: bool| commands::State { enabled, checked: false };
+    let check = |checked: bool| commands::State { enabled: true, checked };
+    let Some((has_sel, can_undo, can_redo, opaque, zoom, grid, parts, theme)) = with_app(|a| {
+        let ed = a.shared.editor.lock().unwrap();
+        (
+            ed.has_selection(),
+            ed.history().can_undo(),
+            ed.history().can_redo(),
+            ed.options().draw_opaque,
+            a.view.zoom_pct,
+            a.view.grid,
+            a.parts,
+            a.shared.theme_id(),
+        )
+    }) else {
+        return commands::State::default();
+    };
+    match c {
+        Command::Undo => on(can_undo),
+        Command::Repeat => on(can_redo),
+        Command::Cut | Command::Copy | Command::ClearSelection | Command::CopyTo => on(has_sel),
+        Command::Paste => on(clipboard::can_paste()),
+        Command::ToolBox => check(parts.tool_box),
+        Command::ColorBox => check(parts.color_box),
+        Command::StatusBar => check(parts.status_bar),
+        Command::TextToolbar => check(parts.text_toolbar),
+        Command::ShowThumbnail => check(parts.thumbnail),
+        Command::Fullscreen => check(parts.fullscreen),
+        // Paint shows the grid from 400%; the item is greyed below it.
+        Command::ShowGrid => commands::State { enabled: zoom >= paint_core::view::GRID_MIN_ZOOM, checked: grid },
+        Command::DrawOpaque => check(opaque),
+        Command::Theme(t) => check(t == theme),
+        Command::UninstallIntegration => on(integration::is_installed()),
+        _ => on(true),
+    }
+}
+
+/// Runs a menu command, from the menu bar, a shortcut or a button.
+pub(crate) fn run_command(c: Command) {
+    let owner = main_window();
+    match c {
+        Command::New => files::new_document(),
+        Command::Open => files::open(),
+        Command::Save => {
+            files::save();
+        }
+        Command::SaveAs => {
+            files::save_as();
+        }
+        Command::Recent(i) => files::open_recent(i),
+        Command::Exit => {
+            files::exit();
+        }
+        Command::Undo => editor_do(|ed, _| ed.undo()),
+        Command::Repeat => editor_do(|ed, _| ed.redo()),
+        Command::History => dialogs::history(owner),
+        Command::Cut => clipboard::cut(),
+        Command::Copy => clipboard::copy(),
+        Command::Paste => clipboard::paste(),
+        Command::ClearSelection => editor_do(|ed, _| ed.clear_selection()),
+        Command::SelectAll => editor_do(|ed, _| ed.select_all()),
+        Command::CopyTo => files::copy_to(),
+        Command::PasteFrom => files::paste_from(),
+        Command::ToolBox => set_parts(Parts { tool_box: !parts().tool_box, ..parts() }),
+        Command::ColorBox => set_parts(Parts { color_box: !parts().color_box, ..parts() }),
+        Command::StatusBar => set_parts(Parts { status_bar: !parts().status_bar, ..parts() }),
+        Command::TextToolbar => set_parts(Parts { text_toolbar: !parts().text_toolbar, ..parts() }),
+        Command::ShowThumbnail => set_parts(Parts { thumbnail: !parts().thumbnail, ..parts() }),
+        Command::Fullscreen => set_parts(Parts { fullscreen: !parts().fullscreen, ..parts() }),
+        Command::ZoomNormal => set_zoom(100),
+        Command::ZoomLarge => set_zoom(400),
+        Command::ZoomToWindow => {
+            with_app(|a| fit(&mut a.view));
+            zoomed();
+        }
+        Command::ZoomCustom => {
+            let current = with_app(|a| a.view.zoom_pct).unwrap_or(100);
+            if let Some(p) = dialogs::custom_zoom(owner, current) {
+                set_zoom(p);
+            }
+        }
+        Command::ShowGrid => {
+            with_app(|a| {
+                a.view.grid = !a.view.grid;
+                a.view_changed();
+            });
+        }
+        Command::ViewBitmap => {}
+        Command::FlipRotate => {
+            if let Some(op) = dialogs::flip_rotate(owner) {
+                editor_do(|ed, _| ed.flip_rotate(op));
+            }
+        }
+        Command::StretchSkew => {
+            if let Some(s) = dialogs::stretch_skew(owner) {
+                editor_do(|ed, _| ed.stretch_skew(s));
+            }
+        }
+        Command::InvertColors => editor_do(|ed, _| ed.invert_colors()),
+        Command::Attributes => {
+            let Some(current) = with_editor(|ed, _| ed.attributes()) else { return };
+            if let Some(a) = dialogs::attributes(owner, current) {
+                editor_do(|ed, _| ed.set_attributes(a));
+            }
+        }
+        Command::ClearImage => editor_do(|ed, _| ed.clear_image()),
+        Command::DrawOpaque => editor_do(|ed, _| {
+            let o = ed.options();
+            ed.set_options(paint_core::editor::Options { draw_opaque: !o.draw_opaque, ..o })
+        }),
+        Command::EditColors => {
+            let Some(initial) = with_editor(|ed, _| ed.colors().primary) else { return };
+            if let Some(c) = dialogs::edit_colors(owner, initial) {
+                editor_do(|ed, _| {
+                    let colors = ed.colors();
+                    ed.set_colors(Colors { primary: c, ..colors })
+                });
+            }
+        }
+        Command::GetColors => files::get_colors(),
+        Command::SaveColors => files::save_colors(),
+        Command::Theme(t) => set_theme(t),
+        Command::InstallIntegration => integration::install(owner),
+        Command::UninstallIntegration => integration::uninstall(owner),
+        Command::About => dialogs::about(owner),
+        Command::RotateLeft => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Ccw90))),
+        Command::RotateRight => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Cw90))),
+    }
+}
+
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_SIZE => layout(),
@@ -881,7 +1125,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_MOUSELEAVE => on_chrome_leave(),
         WM_KEYDOWN => {
-            if !on_key(wp) {
+            if !on_key(wp, false) {
                 // SAFETY: the default handler, with the message as received.
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             }
@@ -890,9 +1134,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         // Alt+Backspace undoes, as in Windows edit controls and jspaint;
         // its WM_SYSCHAR is swallowed, or the default handler beeps.
         WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_BACK => {
-            if let Some(r) = with_app(|a| a.shared.editor.lock().unwrap().undo()) {
-                apply(r);
-            }
+            on_key(wp, true);
         }
         WM_SYSCHAR if wp.0 == 0x08 => {}
         WM_MOUSEWHEEL => on_wheel(wp, lp, false),
@@ -1162,6 +1404,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         scroll_acc: (0, 0),
         gdi_frames: 0,
         syncing_scrollbars: false,
+        parts: Parts::default(),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(|a| {

@@ -122,6 +122,12 @@ pub fn decode(b: &[u8]) -> Result<Pixels, String> {
     }
 
     let stride = (w * bpp as usize).div_ceil(32) * 4;
+    // Some clipboard writers repeat the three masks after a V4 or V5
+    // header, which already holds them; with no file header to say where
+    // the rows start, a length of exactly those 12 bytes more tells.
+    if compression == BI_BITFIELDS && hs > 40 && b.len() == at + 12 + stride * h {
+        at += 12;
+    }
     let rows = b.get(at..at + stride * h).ok_or_else(damaged)?;
     let mut pixels = vec![0u32; w * h];
     // 32-bit pixels whose fourth byte may be alpha.
@@ -277,6 +283,17 @@ mod tests {
         b.extend_from_slice(&0xF800u16.to_le_bytes());
         b.extend_from_slice(&0x07FFu16.to_le_bytes());
         assert_eq!(decode(&b).unwrap().pixels, vec![0xFFFF_0000, 0xFF00_FFFF]);
+    }
+
+    /// BI_BITFIELDS after a V5 header that holds the masks, repeated after
+    /// it as some writers do.
+    #[test]
+    fn masks_repeated_after_a_v5_header() {
+        let image = Pixels { width: 2, height: 1, pixels: vec![0xFF11_2233, 0x8044_5566] };
+        let mut b = encode_v5(&image);
+        let masks: Vec<u8> = b[40..52].to_vec();
+        b.splice(V5_HEADER..V5_HEADER, masks);
+        assert_eq!(decode(&b).unwrap(), image);
     }
 
     #[test]

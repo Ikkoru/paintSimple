@@ -66,7 +66,7 @@ const APP: &str = "paintSimple";
 
 /// The Save As types, in the order the dialog lists them; the first
 /// extension is the one added to a name typed without one.
-const SAVE_TYPES: [(SaveFormat, &str, &str, &str); 10] = [
+const SAVE_TYPES: [(SaveFormat, &str, &str, &str); 11] = [
     (SaveFormat::Png, "PNG", "PNG (*.png)", "*.png"),
     (SaveFormat::Bmp1, "Monochrome Bitmap", "Monochrome Bitmap (*.bmp;*.dib)", "*.bmp;*.dib"),
     (SaveFormat::Bmp4, "16 Color Bitmap", "16 Color Bitmap (*.bmp;*.dib)", "*.bmp;*.dib"),
@@ -77,6 +77,7 @@ const SAVE_TYPES: [(SaveFormat, &str, &str, &str); 10] = [
     (SaveFormat::Gif, "GIF", "GIF (*.gif)", "*.gif"),
     (SaveFormat::Tiff, "TIFF", "TIFF (*.tif;*.tiff)", "*.tif;*.tiff"),
     (SaveFormat::Ico, "Icon", "Icon (*.ico)", "*.ico"),
+    (SaveFormat::Cur, "Cursor", "Cursor (*.cur)", "*.cur"),
 ];
 
 const PALETTE_TYPES: [(palette::Format, &str, &str); 2] =
@@ -1107,7 +1108,7 @@ mod tests {
             assert!(t.2.starts_with(t.1), "{} names {}", t.2, t.1);
             assert!(t.2.ends_with(&format!("({})", t.3)), "{} lists {}", t.2, t.3);
         }
-        assert_eq!(save_index(SaveFormat::Ico), SAVE_TYPES.len());
+        assert_eq!(save_index(SaveFormat::Cur), SAVE_TYPES.len());
     }
 
     #[test]

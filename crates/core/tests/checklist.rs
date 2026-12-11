@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use paint_core::brush::{AIRBRUSH_TICK, Brush, Eraser, Shape};
 use paint_core::editor::{
-    Colors, FillStyle, Font, Handle, HandleKind, Mark, MarkStyle, Options, TextImage, TextRenderer, TextRun,
+    Attributes, ColorSlot, Colors, FillStyle, FlipRotate, Font, Handle, HandleKind, Mark, MarkStyle, Options,
+    StretchSkew, Swatch, TextImage, TextRenderer, TextRun,
 };
 use paint_core::render::handle_rects;
-use paint_core::{Button, Document, Editor, Key, Mask, Mods, Pointer, Rect, Response, ToolId, View};
+use paint_core::{Button, Document, Editor, Key, Mask, Mods, Pointer, Rect, Response, ToolId, Turn, View};
 
 const WHITE: u32 = 0xFFFF_FFFF;
 const BLACK: u32 = 0xFF00_0000;
@@ -120,7 +121,7 @@ impl T {
     }
 
     fn colors(&mut self, primary: u32, secondary: u32, ternary: Option<u32>) {
-        let _ = self.ed.set_colors(Colors { primary, secondary, ternary });
+        let _ = self.ed.set_colors(Colors::solid(primary, secondary, ternary));
     }
 
     fn options(&mut self, f: impl FnOnce(&mut Options)) {
@@ -166,7 +167,7 @@ const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false };
 fn startup_state() {
     let t = T::new(10, 10);
     assert_eq!(t.ed.tool(), ToolId::Pencil);
-    assert_eq!(t.ed.colors(), Colors { primary: BLACK, secondary: WHITE, ternary: None });
+    assert_eq!(t.ed.colors(), Colors::solid(BLACK, WHITE, None));
     let o = t.ed.options();
     assert_eq!((o.brush_shape, o.brush_size), (Shape::Circle, 4));
     assert_eq!((o.eraser_size, o.airbrush_size, o.pencil_size, o.stroke), (8, 9, 1, 1));
@@ -316,14 +317,14 @@ fn fill_and_pick_color() {
     t.tool(ToolId::Brush);
     t.tool(ToolId::PickColor);
     t.drag(&[(0, 0)]);
-    assert_eq!(t.ed.colors().primary, RED);
+    assert_eq!(t.ed.colors().primary, Swatch::Color(RED));
     assert_eq!(t.ed.tool(), ToolId::Brush, "back to the tool before");
     t.tool(ToolId::PickColor);
     t.drag_with(&[(0, 10)], Button::Right, Mods::default());
-    assert_eq!(t.ed.colors().secondary, GREEN);
+    assert_eq!(t.ed.colors().secondary, Swatch::Color(GREEN));
     t.tool(ToolId::PickColor);
     t.drag_with(&[(19, 19)], Button::Left, CTRL);
-    assert_eq!(t.ed.colors().ternary, Some(WHITE));
+    assert_eq!(t.ed.colors().ternary, Some(Swatch::Color(WHITE)));
     // Off the image: a press there does not start Pick Color, but a drag
     // that leaves the image picks white.
     t.colors(RED, GREEN, None);
@@ -334,7 +335,7 @@ fn fill_and_pick_color() {
     let _ = t.move_to(40, 40, Mods::default());
     assert_eq!(t.ed.picked_color(), Some(WHITE));
     let _ = t.up(40, 40, Button::Left, Mods::default());
-    assert_eq!(t.ed.colors().primary, WHITE);
+    assert_eq!(t.ed.colors().primary, Swatch::Color(WHITE));
     assert_eq!(t.ed.history().node_count(), steps, "picking makes no step");
 }
 
@@ -699,4 +700,610 @@ fn free_form_selection() {
     t.tool(ToolId::Pencil);
     assert!(!t.ed.has_selection(), "another tool puts it down");
     assert_eq!(t.px(18, 18), RED);
+}
+
+// ---- The Image, Edit and Colors menus and File > New, Open and Save.
+
+impl T {
+    /// An editor on `doc`, as `new` sets one up.
+    fn on(doc: Document) -> Self {
+        let mut t = T::new(doc.width(), doc.height());
+        t.ed = Editor::new(doc, Box::new(CellText));
+        t
+    }
+
+    /// The picture and its size, to compare across undo and redo.
+    fn state(&self) -> (u32, u32, Vec<u32>) {
+        (self.ed.doc().width(), self.ed.doc().height(), self.pixels())
+    }
+
+    /// The floating selection's rectangle.
+    fn floating(&self) -> Option<Rect> {
+        self.ed.selection_layer().map(|l| l.rect())
+    }
+
+    fn soft(&self) -> bool {
+        let h = self.ed.history();
+        h.is_soft(h.current())
+    }
+}
+
+/// A distinct opaque colour for each pixel, none of them white or one of
+/// the named colours: `0xFF80YYXX`.
+fn numbered(w: u32, h: u32) -> Document {
+    let mut d = Document::new(w, h, 0);
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            d.put(x, y, 0xFF80_0000 | (y as u32) << 8 | x as u32);
+        }
+    }
+    d
+}
+
+/// `numbered`'s colour at `(x, y)`.
+fn nb(x: i32, y: i32) -> u32 {
+    0xFF80_0000 | (y as u32) << 8 | x as u32
+}
+
+/// jspaint-map 2.1 Image > Flip/Rotate on the whole picture: flips and
+/// exact quarter turns, each one step with jspaint's name that undo and
+/// redo take back and forth to the same bytes and size; a whole turn does
+/// nothing; another angle grows the picture to the turned corners, the
+/// rest in the background colour.
+#[test]
+fn flip_and_rotate_the_picture() {
+    let mut t = T::on(numbered(5, 3));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+
+    let _ = t.ed.flip_rotate(FlipRotate::FlipHorizontal);
+    assert_eq!(t.last_step(), "Flip horizontal");
+    assert_eq!((t.px(0, 1), t.px(4, 1)), (nb(4, 1), nb(0, 1)));
+    let flipped = t.state();
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.state(), flipped);
+    let _ = t.ed.undo();
+
+    let _ = t.ed.flip_rotate(FlipRotate::FlipVertical);
+    assert_eq!(t.last_step(), "Flip vertical");
+    assert_eq!((t.px(2, 0), t.px(2, 2)), (nb(2, 2), nb(2, 0)));
+    let _ = t.ed.undo();
+
+    let r = t.ed.flip_rotate(FlipRotate::Rotate(Turn::Cw90));
+    assert!(r.view_changed && r.redraw_all, "the size changed");
+    assert_eq!(t.last_step(), "Rotate by angle 90 Degrees");
+    assert_eq!(t.size(), (3, 5));
+    assert_eq!((t.px(2, 0), t.px(0, 4)), (nb(0, 0), nb(4, 2)), "the top-left corner goes to the top right");
+    let turned = t.state();
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.state(), turned);
+    let _ = t.ed.flip_rotate(FlipRotate::Rotate(Turn::Ccw90));
+    assert_eq!(t.last_step(), "Rotate by angle -90 Degrees");
+    assert_eq!(t.state(), start);
+
+    // The dialog's angles: a whole number of quarter turns is exact.
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(180.0));
+    assert_eq!(t.last_step(), "Rotate by angle 180 Degrees");
+    assert_eq!((t.px(0, 0), t.px(4, 2)), (nb(4, 2), nb(0, 0)));
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(-270.0));
+    assert_eq!(t.size(), (3, 5));
+    assert_eq!(t.px(2, 0), nb(4, 2), "-270 is a clockwise quarter turn");
+    let steps = t.steps();
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(720.0));
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(f64::NAN));
+    assert_eq!(t.steps(), steps, "a whole turn, or no number, makes no step");
+
+    // Any other angle: 4 x 2 turned 45 degrees spans 4.24 x 4.24.
+    let mut t = T::on(numbered(4, 2));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+    assert_eq!(t.ed.flip_rotate_size(FlipRotate::RotateDegrees(45.0)), Some((4, 4)));
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(45.0));
+    assert_eq!(t.last_step(), "Rotate by angle 45 Degrees");
+    assert_eq!(t.size(), (4, 4));
+    assert_eq!((t.px(0, 0), t.px(3, 0), t.px(0, 3)), (GREEN, GREEN, GREEN), "the corners in the background colour");
+    assert_eq!((t.px(2, 1), t.px(1, 2)), (nb(1, 0), nb(1, 1)));
+    let turned = t.state();
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.state(), turned);
+
+    // In a transparent document the corners are transparent.
+    let mut t = T::on(numbered(4, 2));
+    let _ = t.ed.set_transparent(true);
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(45.0));
+    assert_eq!(t.px(0, 0), 0);
+}
+
+/// jspaint-map 2.1: with a selection, Flip/Rotate turns the selection
+/// alone, about its centre, as a soft step "... (Selection)" that keeps it
+/// floating; undo passes over it with the selection, redo brings both
+/// back. Corners a rotation adds take the background colour, or stay out
+/// of the selection in a transparent document.
+#[test]
+fn flip_and_rotate_the_selection() {
+    let mut t = T::on(numbered(30, 20));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+    t.tool(ToolId::Select);
+    t.drag(&[(10, 10), (13, 11)]);
+    assert_eq!(t.floating(), Some(Rect::new(10, 10, 4, 2)));
+    let lifted = t.state();
+
+    let _ = t.ed.flip_rotate(FlipRotate::Rotate(Turn::Cw90));
+    assert_eq!(t.last_step(), "Rotate by angle 90 Degrees (Selection)");
+    assert!(t.soft());
+    assert_eq!(t.state(), lifted, "the picture under it is not touched");
+    // jspaint's replace_source_canvas: ~~(x + w/2 - new_w/2).
+    assert_eq!(t.floating(), Some(Rect::new(11, 9, 2, 4)));
+    assert_eq!((t.shown(12, 9), t.shown(11, 12)), (nb(10, 10), nb(13, 11)));
+
+    let _ = t.ed.flip_rotate(FlipRotate::FlipHorizontal);
+    assert_eq!(t.last_step(), "Flip horizontal (Selection)");
+    assert_eq!(t.shown(11, 9), nb(10, 10));
+
+    let _ = t.ed.undo();
+    assert!(!t.ed.has_selection(), "undo passes over the soft steps to before Select");
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.floating(), Some(Rect::new(11, 9, 2, 4)));
+    assert_eq!(t.shown(11, 9), nb(10, 10), "redo brings the flipped selection back");
+
+    let _ = t.key(Key::Enter);
+    assert_eq!(t.last_step(), "Deselect");
+    assert_eq!((t.px(10, 10), t.px(11, 9), t.px(12, 12)), (GREEN, nb(10, 10), nb(13, 11)));
+
+    // 45 degrees: the selection grows, its new corners in the background
+    // colour, which drawn opaque cover the picture.
+    t.drag(&[(5, 5), (8, 6)]);
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(45.0));
+    assert_eq!(t.floating(), Some(Rect::new(5, 4, 4, 4)));
+    let f = t.floating().unwrap();
+    assert_eq!(t.shown(f.x, f.y), GREEN);
+
+    // In a transparent document they are not part of it.
+    let mut t = T::on(numbered(30, 20));
+    let _ = t.ed.set_transparent(true);
+    t.tool(ToolId::Select);
+    t.drag(&[(10, 10), (13, 11)]);
+    let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(45.0));
+    let f = t.floating().unwrap();
+    assert_eq!(t.shown(f.x, f.y), t.px(f.x, f.y), "the picture shows through the corner");
+    assert_eq!(t.ed.copy_selection().unwrap().pixels[0], 0, "and Copy gives it transparent");
+}
+
+/// jspaint-map 2.1 Image > Stretch/Skew: percentages stretch by nearest
+/// neighbour; skews slant the picture, which grows to the slanted corners,
+/// the rest in the background colour; jspaint's names "Stretch", "Skew"
+/// and "Stretch and Skew"; undo and redo to the same bytes and size; a
+/// selection stretches about its centre.
+#[test]
+fn stretch_and_skew() {
+    let mut t = T::on(numbered(4, 3));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+    let s = |stretch_x, stretch_y, skew_x, skew_y| StretchSkew { stretch_x, stretch_y, skew_x, skew_y };
+
+    assert_eq!(t.ed.stretch_skew_size(s(200, 100, 0, 0)), Some((8, 3)));
+    let _ = t.ed.stretch_skew(s(200, 100, 0, 0));
+    assert_eq!(t.last_step(), "Stretch");
+    assert_eq!(t.size(), (8, 3));
+    assert_eq!((0..8).map(|x| t.px(x, 1)).collect::<Vec<_>>(), (0..8).map(|x| nb(x / 2, 1)).collect::<Vec<_>>());
+    let stretched = t.state();
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.state(), stretched);
+    let _ = t.ed.undo();
+
+    // 50% of 3 rows is 1.5, which a canvas truncates to 1. Each pixel's
+    // centre maps back onto a corner between source pixels and takes the
+    // pixel before it in each direction, as jspaint's do.
+    let _ = t.ed.stretch_skew(s(50, 50, 0, 0));
+    assert_eq!(t.size(), (2, 1));
+    assert_eq!((t.px(0, 0), t.px(1, 0)), (nb(0, 0), nb(2, 0)));
+    let _ = t.ed.undo();
+
+    let _ = t.ed.stretch_skew(s(100, 100, 45, 0));
+    assert_eq!(t.last_step(), "Skew");
+    assert_eq!(t.size(), (7, 3), "4 + 3 tan 45 wide");
+    // Row y slants right by its centre's height, y + 1/2, which puts each
+    // centre on an edge between source pixels: it takes the one before.
+    assert_eq!((t.px(0, 0), t.px(1, 0), t.px(5, 0), t.px(2, 2)), (GREEN, nb(0, 0), GREEN, GREEN));
+    assert_eq!(t.px(3, 2), nb(0, 2));
+    let _ = t.ed.undo();
+    let _ = t.ed.stretch_skew(s(200, 100, 0, -20));
+    assert_eq!(t.last_step(), "Stretch and Skew");
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+
+    let steps = t.steps();
+    let _ = t.ed.stretch_skew(StretchSkew::default());
+    assert_eq!(t.ed.stretch_skew_size(s(100, 100, 90, 0)), None, "a right-angle skew has no size");
+    let _ = t.ed.stretch_skew(s(100, 100, 90, 0));
+    assert_eq!(t.steps(), steps, "neither makes a step");
+
+    // The selection stretches about its centre and floats on.
+    let mut t = T::on(numbered(30, 20));
+    t.tool(ToolId::Select);
+    t.drag(&[(10, 10), (13, 11)]);
+    let _ = t.ed.stretch_skew(s(200, 300, 0, 0));
+    assert_eq!(t.last_step(), "Stretch (Selection)");
+    assert!(t.soft());
+    assert_eq!(t.floating(), Some(Rect::new(8, 8, 8, 6)));
+    assert_eq!((t.shown(8, 8), t.shown(15, 13)), (nb(10, 10), nb(13, 11)));
+}
+
+/// jspaint-map 2.1 Image > Invert Colors: red, green and blue inverted,
+/// alpha kept, transparent pixels left as they are; on a selection, the
+/// selection alone as a soft step.
+#[test]
+fn invert_colors() {
+    let mut doc = numbered(6, 4);
+    doc.put(0, 0, 0x8012_3456);
+    doc.put(1, 0, 0);
+    let mut t = T::on(doc);
+    let start = t.state();
+    let _ = t.ed.invert_colors();
+    assert_eq!(t.last_step(), "Invert Colors");
+    assert_eq!((t.px(0, 0), t.px(1, 0), t.px(2, 0)), (0x80ED_CBA9, 0, nb(2, 0) ^ 0x00FF_FFFF));
+    let inverted = t.state();
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.state(), inverted);
+    let _ = t.ed.undo();
+
+    t.tool(ToolId::Select);
+    t.drag(&[(2, 1), (3, 2)]);
+    let lifted = t.state();
+    let _ = t.ed.invert_colors();
+    assert_eq!(t.last_step(), "Invert Colors (Selection)");
+    assert!(t.soft());
+    assert_eq!(t.state(), lifted);
+    assert_eq!((t.shown(2, 1), t.shown(4, 1)), (nb(2, 1) ^ 0x00FF_FFFF, nb(4, 1)));
+}
+
+/// jspaint-map 2.1 Image > Clear Image: a floating selection is put down
+/// first ("Deselect"), then the whole picture takes the background colour,
+/// or transparency in a transparent document, as "Clear Image".
+#[test]
+fn clear_image() {
+    let mut t = T::on(numbered(10, 8));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+    t.tool(ToolId::Select);
+    t.drag(&[(1, 1), (3, 3)]);
+    t.drag(&[(2, 2), (6, 4)]);
+    let _ = t.ed.clear_image();
+    assert_eq!(t.last_step(), "Clear Image");
+    assert!(!t.ed.has_selection());
+    assert!(t.pixels().iter().all(|&p| p == GREEN));
+    let _ = t.ed.undo();
+    assert_eq!(t.history_names(), ["New", "Select", "Move Selection", "Deselect"]);
+    assert_eq!(t.px(5, 3), nb(1, 1), "the selection was put down where it floated");
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+
+    let _ = t.ed.set_transparent(true);
+    let _ = t.ed.clear_image();
+    assert!(t.pixels().iter().all(|&p| p == 0));
+}
+
+impl T {
+    /// The names of the steps from the root to the current one.
+    fn history_names(&self) -> Vec<String> {
+        let h = self.ed.history();
+        let mut out = Vec::new();
+        let mut at = Some(h.current());
+        while let Some(id) = at {
+            out.push(h.name(id).to_string());
+            at = h.parent(id);
+        }
+        out.reverse();
+        out
+    }
+}
+
+/// jspaint-map 2.1 Image > Attributes: a new size crops or extends the
+/// picture at the right and bottom in the background colour ("Resize
+/// Canvas"), undone to the same bytes; Transparent and Opaque; turning
+/// Opaque with translucent pixels draws them over the background colour
+/// ("Make Opaque").
+#[test]
+fn attributes_size_and_transparency() {
+    let mut t = T::on(numbered(6, 4));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+    let a = t.ed.attributes();
+    assert_eq!((a.width, a.height, a.monochrome, a.transparent), (6, 4, false, false));
+
+    let r = t.ed.set_attributes(Attributes { width: 8, height: 3, ..a });
+    assert!(r.view_changed);
+    assert_eq!(t.last_step(), "Resize Canvas");
+    assert_eq!(t.size(), (8, 3));
+    assert_eq!((t.px(5, 2), t.px(6, 0), t.px(7, 2)), (nb(5, 2), GREEN, GREEN));
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let steps = t.steps();
+    let _ = t.ed.set_attributes(a);
+    assert_eq!(t.steps(), steps, "the same attributes change nothing");
+
+    let _ = t.ed.set_attributes(Attributes { transparent: true, width: 7, ..a });
+    assert!(t.ed.is_transparent() && t.ed.attributes().transparent);
+    assert_eq!(t.px(6, 0), 0, "a transparent document grows transparent");
+    let _ = t.ed.set_attributes(Attributes { transparent: false, width: 7, ..a });
+    assert_eq!(t.last_step(), "Make Opaque");
+    assert_eq!(t.px(6, 0), GREEN, "transparent pixels take the background colour");
+    assert_eq!(t.px(0, 0), nb(0, 0));
+}
+
+/// jspaint-map 2.1 Image > Attributes, Black and white: the palette turns
+/// to dithers of black and white (of the picture's two colours when it
+/// has exactly two), the colours to the palette's first of each row; a
+/// picture of more colours goes through the threshold dialog, whose
+/// "Make Monochrome" step a moving slider updates in place and Cancel
+/// undoes. Invert Colors swaps the two colours.
+#[test]
+fn black_and_white_mode() {
+    let mut t = T::on(numbered(6, 4));
+    t.colors(RED, BLUE, Some(GREEN));
+    let start = t.state();
+    let a = t.ed.attributes();
+    let r = t.ed.set_attributes(Attributes { monochrome: true, ..a });
+    assert!(r.chrome);
+    assert!(t.ed.is_monochrome() && t.ed.attributes().monochrome);
+    assert_eq!(t.ed.colors(), Colors::solid(BLACK, WHITE, None));
+    assert_eq!(t.ed.palette().len(), 28);
+    assert!(matches!(t.ed.palette()[1], Swatch::Pattern(_)), "the dithers");
+    assert!(t.ed.needs_monochrome_conversion());
+    assert_eq!(t.state(), start, "the picture waits for the dialog");
+
+    let _ = t.ed.make_monochrome(0.5);
+    assert_eq!(t.last_step(), "Make Monochrome");
+    assert!(t.pixels().iter().all(|&p| p == BLACK || p == WHITE));
+    let steps = t.steps();
+    let _ = t.ed.make_monochrome(0.0);
+    assert_eq!(t.steps(), steps, "the slider updates the same step");
+    assert!(t.pixels().iter().all(|&p| p == WHITE), "every mean is above 0");
+    let _ = t.ed.end_make_monochrome(false);
+    assert_eq!(t.state(), start, "Cancel undoes it");
+
+    let _ = t.ed.make_monochrome(0.5);
+    let _ = t.ed.end_make_monochrome(true);
+    let two = t.state();
+    assert!(!t.ed.needs_monochrome_conversion());
+    let _ = t.ed.invert_colors();
+    let swapped: Vec<u32> = two.2.iter().map(|&p| if p == BLACK { WHITE } else { BLACK }).collect();
+    assert_eq!(t.pixels(), swapped, "black and white swap");
+
+    // Leaving the mode brings the colour palette back.
+    let _ = t.ed.set_attributes(Attributes { monochrome: false, ..t.ed.attributes() });
+    assert_eq!(t.ed.palette_colors(), paint_core::editor::DEFAULT_PALETTE.to_vec());
+    let _ = t.ed.invert_colors();
+    assert_eq!(t.pixels(), two.2, "inverting is plain again");
+}
+
+/// jspaint-map 2.4 Edit > Copy and Cut: Copy gives the selection as shown;
+/// Cut gives the same and removes the selection as the step "Cut", its
+/// hole left; undo puts the picture back.
+#[test]
+fn copy_and_cut() {
+    let mut t = T::on(numbered(12, 8));
+    t.colors(BLACK, GREEN, None);
+    let start = t.state();
+    assert_eq!(t.ed.copy_selection(), None);
+    t.tool(ToolId::Select);
+    t.drag(&[(2, 1), (4, 2)]);
+    let copy = t.ed.copy_selection().unwrap();
+    assert_eq!((copy.width, copy.height), (3, 2));
+    assert_eq!(copy.pixels, vec![nb(2, 1), nb(3, 1), nb(4, 1), nb(2, 2), nb(3, 2), nb(4, 2)]);
+    let (cut, _) = t.ed.cut();
+    assert_eq!(cut, Some(copy));
+    assert_eq!(t.last_step(), "Cut");
+    assert!(!t.ed.has_selection());
+    assert_eq!(t.px(3, 1), GREEN, "the hole stays");
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+
+    // Drawn transparent, the background colour copies as transparent.
+    let mut t = T::new(6, 6);
+    t.colors(BLACK, WHITE, None);
+    t.options(|o| o.draw_opaque = false);
+    t.tool(ToolId::Select);
+    t.drag(&[(0, 0), (1, 1)]);
+    assert_eq!(t.ed.copy_selection().unwrap().pixels, vec![0; 4]);
+}
+
+/// jspaint-map 2.6 the colour box: a left click chooses the primary
+/// colour and the swatch Edit Colors changes, a right click the
+/// secondary, Ctrl the ternary; Edit Colors' OK changes that swatch and
+/// colour; Get Colors replaces the palette.
+#[test]
+fn palette_and_edit_colors() {
+    let mut t = T::new(10, 10);
+    let pal = paint_core::editor::DEFAULT_PALETTE;
+    let r = t.ed.pick_swatch(16, Button::Left, false);
+    assert!(r.chrome);
+    assert_eq!(t.ed.colors().primary, Swatch::Color(pal[16]));
+    assert_eq!(t.ed.edited_swatch(), 16);
+    let _ = t.ed.pick_swatch(3, Button::Right, false);
+    assert_eq!(t.ed.colors().secondary, Swatch::Color(pal[3]));
+    assert_eq!(t.ed.edited_swatch(), 16, "a right click does not choose the swatch to edit");
+    let _ = t.ed.pick_swatch(5, Button::Left, true);
+    assert_eq!(t.ed.colors().ternary, Some(Swatch::Color(pal[5])));
+    assert_eq!(t.ed.colors().primary, Swatch::Color(pal[16]));
+    assert_eq!(t.ed.edited_swatch(), 5, "Ctrl with the left button chooses it, as in jspaint");
+
+    let _ = t.ed.edit_color(t.ed.edited_swatch(), ColorSlot::Primary, 0xFF12_3456);
+    assert_eq!(t.ed.palette()[5], Swatch::Color(0xFF12_3456));
+    assert_eq!(t.ed.colors().primary, Swatch::Color(0xFF12_3456));
+    t.click(3, 3);
+    assert_eq!(t.px(3, 3), 0xFF12_3456, "the pencil draws with it");
+
+    let r = t.ed.set_palette(vec![RED, GREEN, BLUE]);
+    assert!(r.chrome);
+    assert_eq!(t.ed.palette_colors(), vec![RED, GREEN, BLUE]);
+    assert_eq!(t.ed.edited_swatch(), 0);
+    let steps = t.steps();
+    let _ = t.ed.pick_swatch(3, Button::Left, false);
+    assert_eq!(t.steps(), steps);
+    assert_eq!(t.ed.edited_swatch(), 0, "past the palette, nothing");
+}
+
+/// jspaint's Edit Colors in black-and-white mode: changing a base colour
+/// (the first swatch of a row) makes the dithers again from it, recolours
+/// a picture of the two old colours ("Recolor"), and resets the colours.
+#[test]
+fn black_and_white_base_colours() {
+    let mut t = T::new(6, 6);
+    t.click(1, 1);
+    let start = t.state();
+    let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+    assert!(!t.ed.needs_monochrome_conversion(), "black and white already");
+    let _ = t.ed.edit_color(14, ColorSlot::Primary, 0xFFFF_FF80);
+    assert_eq!(t.last_step(), "Recolor");
+    assert_eq!((t.px(1, 1), t.px(2, 2)), (BLACK, 0xFFFF_FF80));
+    assert_eq!(t.ed.palette()[14], Swatch::Color(0xFFFF_FF80));
+    assert_eq!(t.ed.colors(), Colors::solid(BLACK, 0xFFFF_FF80, None));
+    assert!(matches!(t.ed.palette()[20], Swatch::Pattern(p) if p.at(0, 0) == 0xFFFF_FF80 || p.at(0, 0) == BLACK));
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+}
+
+/// File > New and Open, Save: the new picture replaces the old with a
+/// fresh history whose start is the saved state; whatever was pending goes
+/// unwritten; any step away from the saved state, not one back to it,
+/// marks the picture modified.
+#[test]
+fn new_open_and_the_saved_state() {
+    let mut t = T::new(20, 10);
+    assert!(!t.ed.is_modified());
+    t.click(2, 2);
+    assert!(t.ed.is_modified());
+    let _ = t.ed.undo();
+    assert!(!t.ed.is_modified(), "back at the saved state");
+    t.click(3, 3);
+    t.ed.mark_saved();
+    assert!(!t.ed.is_modified());
+    t.click(4, 4);
+    let _ = t.ed.undo();
+    assert!(!t.ed.is_modified());
+    let _ = t.ed.undo();
+    assert!(t.ed.is_modified(), "before the save");
+    let _ = t.ed.redo();
+
+    t.tool(ToolId::Text);
+    t.drag(&[(5, 1), (15, 8)]);
+    let _ = t.ed.text_input("a");
+    assert!(t.ed.is_modified(), "typed text no step holds yet");
+
+    t.colors(RED, GREEN, Some(BLUE));
+    let r = t.ed.replace_document(numbered(7, 5), true);
+    assert!(r.view_changed && r.redraw_all && r.chrome);
+    assert_eq!(t.state(), (7, 5, numbered(7, 5).pixels().to_vec()), "the text box went unwritten");
+    assert!(!t.ed.history().can_undo() && !t.ed.history().can_redo());
+    assert_eq!(t.last_step(), "New");
+    assert!(!t.ed.is_modified());
+    assert!(t.ed.is_transparent());
+    assert_eq!(t.ed.colors(), Colors::solid(BLACK, WHITE, None));
+    assert!(!t.box_open(), "the text box is gone");
+
+    t.tool(ToolId::Select);
+    t.drag(&[(1, 1), (3, 3)]);
+    let _ = t.ed.replace_document(numbered(4, 4), false);
+    assert!(!t.ed.has_selection(), "the selection went unwritten");
+    assert_eq!(t.pixels(), numbered(4, 4).pixels());
+}
+
+/// jspaint's own Flip/Rotate and Stretch/Skew, read back from its canvas
+/// in Chromium by tools/jspaint-oracle (block 3) on numbered pictures
+/// with a green background colour: the same size, and the same pixel
+/// wherever jspaint's is a source pixel or the background. Chromium
+/// antialiases the edges of a turned or skewed image, which the data marks
+/// `**`; this editor keeps them hard, so there it gives a source pixel or
+/// the background, never a blend.
+///
+/// Chromium draws the canvas on the GPU, which samples a texture at
+/// coordinates rounded to a fraction of a texel and, beside an antialiased
+/// edge, away from the pixel's centre: where a turned pixel's centre lies
+/// within that rounding of an edge between source pixels, or the pixel
+/// borders the image's edge, jspaint can show the neighbouring source
+/// pixel. Such a neighbour is let through, a few in a thousand at most;
+/// any other difference fails.
+#[test]
+fn transforms_match_jspaint() {
+    let token = |p: u32| {
+        if p == GREEN || p == 0 {
+            "--".to_string()
+        } else {
+            assert_eq!(p & 0xFFFF_0000, 0xFF80_0000, "a source pixel: {p:08X}");
+            let d = |v: u32| char::from_digit(v, 36).unwrap();
+            format!("{}{}", d(p & 0xFF), d(p >> 8 & 0xFF))
+        }
+    };
+    let (mut compared, mut edges, mut wrong, mut near) = (0, 0, Vec::new(), Vec::new());
+    let source = |t: &str| {
+        let d = |c: char| c.to_digit(36).map(|v| v as i32);
+        let mut c = t.chars();
+        d(c.next().unwrap()).zip(d(c.next().unwrap()))
+    };
+    for line in include_str!("jspaint_transforms.txt").lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        let (w, h): (u32, u32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+        let mut t = T::on(numbered(w, h));
+        t.colors(BLACK, GREEN, None);
+        let n = |i: usize| f[i].parse::<i32>().unwrap();
+        let rest = match f[0] {
+            "flip_horizontal" => {
+                let _ = t.ed.flip_rotate(FlipRotate::FlipHorizontal);
+                3
+            }
+            "flip_vertical" => {
+                let _ = t.ed.flip_rotate(FlipRotate::FlipVertical);
+                3
+            }
+            "rotate" | "rotate_transparent" => {
+                let _ = t.ed.set_transparent(f[0] == "rotate_transparent");
+                let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(f64::from(n(3))));
+                4
+            }
+            "stretch" => {
+                let s = StretchSkew { stretch_x: n(3) as u32, stretch_y: n(4) as u32, skew_x: n(5), skew_y: n(6) };
+                let _ = t.ed.stretch_skew(s);
+                7
+            }
+            other => panic!("unknown case {other}"),
+        };
+        let case = f[..rest].join(" ");
+        let (size, want) = (f[rest], f[rest + 1]);
+        assert_eq!(format!("{}x{}", t.size().0, t.size().1), size, "{case}");
+        let ours = t.pixels();
+        assert_eq!(want.len(), 2 * ours.len(), "{case}");
+        for (i, (&p, want)) in ours.iter().zip(want.as_bytes().chunks(2)).enumerate() {
+            let (got, want) = (token(p), std::str::from_utf8(want).unwrap());
+            if want == "**" {
+                edges += 1;
+            } else {
+                compared += 1;
+                if got != want {
+                    let line =
+                        format!("{case} ({}, {}): {got}, jspaint {want}", i as u32 % t.size().0, i as u32 / t.size().0);
+                    match source(&got).zip(source(want)) {
+                        Some(((gx, gy), (wx, wy))) if (gx - wx).abs() <= 1 && (gy - wy).abs() <= 1 => near.push(line),
+                        _ => wrong.push(line),
+                    }
+                }
+            }
+        }
+    }
+    let report = format!("{}\nneighbours:\n{}", wrong.join("\n"), near.join("\n"));
+    assert!(wrong.is_empty(), "{} of {compared} pixels differ:\n{report}", wrong.len());
+    assert!(near.len() * 200 <= compared, "{} of {compared} pixels show a neighbour:\n{report}", near.len());
+    assert!(compared > 4 * edges, "{compared} pixels compared, {edges} antialiased edge pixels skipped");
 }

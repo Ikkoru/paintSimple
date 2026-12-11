@@ -18,6 +18,7 @@
 pub mod layer;
 
 mod canvas;
+mod colors;
 mod fill;
 mod freehand;
 mod ops;
@@ -25,16 +26,19 @@ mod saved;
 mod select;
 mod shapes;
 mod text;
+mod transform;
 
 use std::time::Duration;
 
+pub use colors::{DEFAULT_PALETTE, monochrome_palette};
 pub use layer::{DASH, Handle, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
-pub use ops::{Attributes, DEFAULT_PALETTE, FlipRotate, Pixels, StretchSkew};
+pub use ops::{Attributes, FlipRotate, Pixels, StretchSkew};
 pub use text::{Font, TextImage, TextRenderer, TextRun};
 
 use crate::brush::{MAX_PENCIL_SIZE, MAX_SIZE, Shape};
-use crate::paint::{Swatch, erase_color};
-use crate::{Document, History, Rect, View};
+pub use crate::paint::{Pattern, Swatch};
+use crate::paint::{erase_color, erase_swatch};
+use crate::{Document, History, NodeId, Rect, View};
 
 /// The sixteen tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -171,12 +175,52 @@ impl Pointer {
 
 /// The colour box's choices. The ternary colour, set with Ctrl+click on a
 /// swatch, is what Ctrl+drawing uses; until one is set, Ctrl draws with the
-/// usual colour.
+/// usual colour. Each is a colour or, in black-and-white mode, a dithered
+/// pattern, which the tools paint as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
-    pub primary: u32,
-    pub secondary: u32,
-    pub ternary: Option<u32>,
+    pub primary: Swatch,
+    pub secondary: Swatch,
+    pub ternary: Option<Swatch>,
+}
+
+impl Colors {
+    /// Plain colours, no pattern.
+    pub fn solid(primary: u32, secondary: u32, ternary: Option<u32>) -> Self {
+        Self {
+            primary: Swatch::Color(primary),
+            secondary: Swatch::Color(secondary),
+            ternary: ternary.map(Swatch::Color),
+        }
+    }
+
+    /// The colour in `slot`; an unset ternary colour is the primary's, as
+    /// Ctrl draws with it until one is set.
+    pub fn get(&self, slot: ColorSlot) -> Swatch {
+        match slot {
+            ColorSlot::Primary => self.primary,
+            ColorSlot::Secondary => self.secondary,
+            ColorSlot::Ternary => self.ternary.unwrap_or(self.primary),
+        }
+    }
+
+    /// `self` with `slot` set to `s`.
+    pub fn with(self, slot: ColorSlot, s: Swatch) -> Self {
+        match slot {
+            ColorSlot::Primary => Self { primary: s, ..self },
+            ColorSlot::Secondary => Self { secondary: s, ..self },
+            ColorSlot::Ternary => Self { ternary: Some(s), ..self },
+        }
+    }
+}
+
+/// Which of [`Colors`] a click or a dialog sets: the left button's, the
+/// right button's, or Ctrl's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ColorSlot {
+    Primary,
+    Secondary,
+    Ternary,
 }
 
 /// The shape tools' fill styles, as the options area lists them.
@@ -392,8 +436,11 @@ pub struct Editor {
     pub(crate) select: select::State,
     pub(crate) text: text::State,
     pub(crate) canvas: canvas::State,
-    /// The colour box's swatches.
-    pub(crate) palette: Vec<u32>,
+    /// The colour box's swatches and black-and-white mode.
+    pub(crate) colorbox: colors::State,
+    /// The step File > Save last wrote, or the one the document was
+    /// opened or created at; `None` once that step has left the history.
+    pub(crate) saved: Option<NodeId>,
 }
 
 impl Editor {
@@ -410,7 +457,7 @@ impl Editor {
             tool: ToolId::Pencil,
             return_to: ToolId::Pencil,
             options: Options::default(),
-            colors: Colors { primary: 0xFF00_0000, secondary: 0xFFFF_FFFF, ternary: None },
+            colors: Colors::solid(0xFF00_0000, 0xFFFF_FFFF, None),
             transparent: false,
             press: None,
             hover: None,
@@ -425,8 +472,10 @@ impl Editor {
             select: select::State::default(),
             text: text::State::new(text),
             canvas: canvas::State::default(),
-            palette: DEFAULT_PALETTE.to_vec(),
+            colorbox: colors::State::default(),
+            saved: None,
         };
+        ed.saved = Some(ed.history.root());
         ed.marks = ed.collect_marks();
         ed
     }
@@ -606,7 +655,7 @@ impl Editor {
     /// The colour a stroke, fill or line draws with: the primary colour
     /// with the left button, the secondary with the right, the ternary
     /// with Ctrl once one is set.
-    pub(crate) fn draw_color(&self, button: Button, mods: Mods) -> u32 {
+    pub(crate) fn draw_swatch(&self, button: Button, mods: Mods) -> Swatch {
         match (mods.ctrl, self.colors.ternary, button) {
             (true, Some(t), _) => t,
             (_, _, Button::Left) => self.colors.primary,
@@ -614,13 +663,15 @@ impl Editor {
         }
     }
 
-    pub(crate) fn draw_swatch(&self, button: Button, mods: Mods) -> Swatch {
-        Swatch::Color(self.draw_color(button, mods))
+    /// What the eraser writes.
+    pub(crate) fn erase_swatch(&self) -> Swatch {
+        erase_swatch(self.colors.secondary, self.transparent)
     }
 
-    /// What the eraser writes.
+    /// What the eraser writes where one colour is needed: a canvas grown
+    /// by a resize, whose undo step keeps only a colour.
     pub(crate) fn erase_color(&self) -> u32 {
-        erase_color(self.colors.secondary, self.transparent)
+        erase_color(self.colors.secondary.color(), self.transparent)
     }
 
     // ---- Changing the pixels, for the tool modules.

@@ -769,7 +769,8 @@ fn current_settings() -> Option<(PathBuf, Settings)> {
     {
         s.window = Some(p);
     }
-    if let Some((palette, font)) = ui::with_editor(|ed, _| (Settings::palette_to_keep(ed.palette()), ed.font().clone()))
+    if let Some((palette, font)) =
+        ui::with_editor(|ed, _| (Settings::palette_to_keep(&ed.palette_colors()), ed.font().clone()))
     {
         s.palette = palette;
         s.font = font;
@@ -912,7 +913,7 @@ pub fn save_colors() {
         Some(e) => palette::Format::for_extension(&e.to_string_lossy()),
         None => PALETTE_TYPES[index.clamp(1, PALETTE_TYPES.len()) - 1].0,
     };
-    let Some(colors) = ui::with_editor(|ed, _| ed.palette().to_vec()) else { return };
+    let Some(colors) = ui::with_editor(|ed, _| ed.palette_colors()) else { return };
     jobs::spawn(
         Com::No,
         move || {

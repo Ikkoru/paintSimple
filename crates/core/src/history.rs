@@ -1194,7 +1194,10 @@ mod tests {
         fn op(&self, op: ImageOp) -> Img {
             let (w, h) = (self.w, self.h);
             match op {
-                ImageOp::Invert => Img::from_fn(w, h, |x, y| self.at(x, y) ^ 0x00FF_FFFF),
+                ImageOp::Invert => Img::from_fn(w, h, |x, y| match self.at(x, y) {
+                    p if p >> 24 == 0 => p,
+                    p => p ^ 0x00FF_FFFF,
+                }),
                 ImageOp::FlipHorizontal => Img::from_fn(w, h, |x, y| self.at(w - 1 - x, y)),
                 ImageOp::FlipVertical => Img::from_fn(w, h, |x, y| self.at(x, h - 1 - y)),
                 ImageOp::Rotate(Turn::Cw90) => Img::from_fn(h, w, |x, y| self.at(y, h - 1 - x)),

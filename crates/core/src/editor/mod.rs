@@ -193,6 +193,13 @@ pub const MAGNIFIER_ZOOMS: [u32; 4] = [100, 200, 600, 800];
 /// uses.
 pub const STROKE_WIDTHS: [u32; 5] = [1, 2, 3, 4, 5];
 
+/// The most pixels a canvas handle or a selection's stretch or `+` may
+/// ask for; past it the canvas outline stays at its last size within it
+/// and the selection keeps its size. jspaint has no limit of its own and
+/// stops at the browser's canvas size; here a drag at a low zoom could
+/// otherwise ask for gigabytes, and a failed allocation aborts.
+pub const MAX_PIXELS: i64 = 1 << 26;
+
 /// What the options area sets, and the sizes `+` and `-` change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {

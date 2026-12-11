@@ -19,8 +19,8 @@
 use std::sync::Arc;
 
 use super::{
-    Button, Cursor, Editor, Handle, HandleKind, Key, Layer, Mark, MarkStyle, Mods, Pointer, Press, Response, ToolId,
-    View, union,
+    Button, Cursor, Editor, Handle, HandleKind, Key, Layer, MAX_PIXELS, Mark, MarkStyle, Mods, Pointer, Press,
+    Response, ToolId, View, union,
 };
 use crate::render::handle_rects;
 use crate::{ImageOp, NodeId, Rect};
@@ -34,12 +34,6 @@ const CLEAR: &str = "Clear Selection";
 const CROP: &str = "Crop";
 const SELECT_ALL: &str = "Select All";
 const PASTE: &str = "Paste";
-
-/// The most pixels a stretch or `+` may give a selection; larger ones are
-/// refused. jspaint has no limit of its own and stops at the browser's
-/// canvas size; here a stretch dragged out at a low zoom could otherwise
-/// ask for gigabytes.
-const MAX_PIXELS: i64 = 1 << 26;
 
 #[derive(Debug, Default)]
 pub(crate) struct State {

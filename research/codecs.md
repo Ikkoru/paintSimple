@@ -4,7 +4,7 @@ Evidence behind PLAN.md's Read formats and Save formats rows. The code is `crate
 
 ## 1. WIC on this PC
 
-`cargo test -p paintsimple list_decoders -- --ignored --nocapture` lists the installed decoders with their extensions. On Windows 11 build 26300 with the Store's image extensions installed: Bitmap, GIF, Icon, CUR, JPEG, PNG, TIFF, DNG, JPEG XR, DirectDraw Surface, HEIF (its extensions include `.avif`), WebP, Camera RAW, "HEIC Image", JPEG XL. Enumerating them (COM, the factory, a registry walk) took about 10 ms; `open_types` does it once, at the first Open.
+`cargo test -p paintsimple list_decoders -- --ignored --nocapture` lists the installed decoders with their extensions. On Windows 11 build 26300 with the Store's image extensions installed: Bitmap, GIF, Icon, CUR, JPEG, PNG, TIFF, DNG, JPEG XR, DirectDraw Surface, HEIF (its extensions include `.avif`), WebP, Camera RAW, "HEIC Image", JPEG XL. Enumerating them (COM, the factory, a registry walk) took about 10 ms; `open_types` does it once, the first time Open, Paste From or Add To Explorer needs the list.
 
 What did not work:
 
@@ -37,7 +37,7 @@ LTO removes a codec nothing calls, so a size means something only from a build i
 | without `jxl-oxide`, `exr` and the SVG reader | 926,720 |
 | `jxl-oxide` kept, its crates and `exr`'s at `opt-level = "s"` / `"z"` | 2,541,056 / 2,439,168 |
 
-So `jxl-oxide` was about 1.49 MB, `exr` about 0.51 MB, the SVG reader (Direct2D, no crate) about 27 kB, and the own readers, the WIC layer and the quantiser together about 0.20 MB. `jxl-oxide` was dropped: the Store's JPEG XL codec reads the format, and the smallest build with it (`opt-level = "z"`) was still 970,752 bytes larger than the build without it. `exr` stays: OpenEXR has no WIC codec at all. Both crates are built without their `rayon` feature, so no thread pool exists until a file is decoded.
+So `jxl-oxide` was about 1.49 MB, `exr` about 0.51 MB, the SVG reader (Direct2D, plus `miniz_oxide` for SVGZ, which `exr` also uses) about 27 kB, and the own readers, the WIC layer and the quantiser together about 0.20 MB. `jxl-oxide` was dropped: the Store's JPEG XL codec reads the format, and the smallest build with it (`opt-level = "z"`) was still 970,752 bytes larger than the build without it. `exr` stays: OpenEXR has no WIC codec at all. `exr` is built without its default `rayon` feature, so it starts no thread pool: an EXR decodes on the worker that opens it.
 
 Start-up was measured with `psh startup` (GDI presenter, 15 runs after 2 warm-ups, three rounds alternating the builds): the 2,956,288-byte build against the codec-free one gave launch-to-first-frame medians of 54.5, 57.4 and 59.9 ms against 56.5, 56.1 and 59.2 ms. The extra size costs nothing measurable.
 

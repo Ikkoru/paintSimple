@@ -18,8 +18,9 @@
 //!   same size is stored as tile deltas.
 //!
 //! The tree behaves as jspaint's (`functions.js`: `undoable`, `undo`,
-//! `redo`, `go_to_history_node`). Committing after an undo adds a sibling
-//! branch and keeps the old one. `go_to` reaches any node through the
+//! `redo`, `go_to_history_node`); the tests' `JsNav` is jspaint's history
+//! navigation ported from `functions.js` (MIT; see THIRD-PARTY-NOTICES.md).
+//! Committing after an undo adds a sibling branch and keeps the old one. `go_to` reaches any node through the
 //! common ancestor. Undo and redo skip soft nodes, but undo stops at the
 //! root and redo at the end of the redo chain. Redo follows the chain that
 //! jspaint keeps in `redos`: after each move it is rebuilt from the new

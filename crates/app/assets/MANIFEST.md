@@ -37,4 +37,4 @@ py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\crates\app\assets\conver
 | `jspaint/transforms/skew-x.png` | `images/transforms/skew-x.png` | as above | Stretch and Skew dialog |
 | `jspaint/transforms/skew-y.png` | `images/transforms/skew-y.png` | as above | Stretch and Skew dialog |
 
-Not from jspaint: the Zoom To Window button's glyph is this project's own pixel art, defined in [src/chrome.rs](../src/chrome.rs) (`FIT_GLYPH`). The arrow and I-beam pointers are the system's.
+Not from jspaint: the Zoom To Window button's glyph is this project's own pixel art, defined in [src/chrome.rs](../src/chrome.rs) (`FIT_GLYPH`). The arrow and I-beam pointers are the system's. Other pixel art defined in code: the radio button, its dot, the check mark and the slider thumb in src/draw.rs (98.css, MIT: THIRD-PARTY-NOTICES.md); the caption-button glyphs in src/draw.rs, the menu marks in src/menu.rs and the arrows in src/scrollbar.rs, src/panel.rs and src/draw.rs, drawn after Windows 98's; `SMOOTH_ART` in src/toolwin.rs, whose origin is not recorded.

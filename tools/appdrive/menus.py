@@ -15,7 +15,7 @@ For each monitor:
   in the source by `appdrive.menu_tree`, chosen with posted clicks on
   the bar and the popup windows, then with Alt, F10, mnemonics, arrows
   and Enter. After each the menus must be closed. Where the effect shows,
-  it is checked (`CHECKS`): the parts of the window View hides, the zoom
+  it is checked (`make_checks`): the parts of the window View hides, the zoom
   (by the scroll bars it brings), fullscreen, View Bitmap, undo, the
   selection, the image commands, check marks and the theme. A command
   whose effect is another module's (a dialog, a file, the clipboard)
@@ -59,7 +59,7 @@ THEMES = [("classic-light", "CLASSIC_LIGHT", "c"), ("classic-dark", "CLASSIC_DAR
 # Commands that would change the machine outside the test window: they
 # are highlighted, never chosen.
 HIGHLIGHT_ONLY = {"Cut", "Copy", "InstallIntegration", "UninstallIntegration"}
-# crates/app/src/chrome.rs, at 100%.
+# crates/app/src/chrome.rs (SCROLL: scrollbar.rs's SIZE), at 100%.
 TOOLBOX_W, COLORBOX_H, STATUS_H, SCROLL = 56, 48, 20, 16
 # The submenu delay is the system's (SPI_GETMENUSHOWDELAY, 400 ms by
 # default); resting this long opens one.

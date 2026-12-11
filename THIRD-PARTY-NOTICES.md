@@ -33,7 +33,7 @@ SOFTWARE.
 
 ## 98.css
 
-The radio button, its dot and the check mark in `crates/app/src/draw.rs` are 98.css's pixel art, from https://github.com/jdan/98.css (as vendored in jspaint's `lib/98.css/`). Its licence:
+The radio button, its dot, the check mark and the slider thumb in `crates/app/src/draw.rs` are 98.css's pixel art, from https://github.com/jdan/98.css (as vendored in jspaint's `lib/98.css/`). Its licence:
 
 ```
 MIT License

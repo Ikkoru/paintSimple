@@ -6,7 +6,7 @@
 //!
 //! As in jspaint, hue is in degrees (0 to 360) and saturation and
 //! luminosity in percent, kept as fractions and shown rounded down;
-//! Windows itself counted 0 to 240.
+//! Windows itself counted hue 0 to 239 and the others 0 to 240.
 //!
 //! Layout: the left side's places were measured from jspaint's snapshot
 //! of the dialog (`cypress/snapshots/.../edit colors dialog.snap.png`),

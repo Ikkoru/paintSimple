@@ -9,8 +9,9 @@
 //! nearest-neighbour, each pixel an `s` x `s` block, so it stays crisp.
 //! Text goes through GDI at the window's real DPI.
 //!
-//! The radio button, its dot and the check mark are 98.css's pixel art
-//! (MIT, Jordan Scales; see THIRD-PARTY-NOTICES.md). The caption-button
+//! The radio button, its dot, the check mark and the slider thumb are
+//! 98.css's pixel art (MIT, Jordan Scales; see THIRD-PARTY-NOTICES.md).
+//! The caption-button
 //! glyphs and bevel orders were measured from a Windows 98 screenshot
 //! (jspaint's `images/mspaint-win98-reference.png`).
 

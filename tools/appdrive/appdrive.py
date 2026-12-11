@@ -5,8 +5,10 @@ messages to its windows, captures it with PrintWindow and closes it. The
 capture uses PW_RENDERFULLCONTENT, which reads DWM's copy of the window,
 so it is right even while other windows cover the app; a screen grab is
 not. The window opens on the monitor asked for, in a corner the real
-cursor is not over (`window_corner` says why), and `App` refuses to
-start while the displays are off (`require_displays_on`).
+cursor is not over (`window_corner` says why). `App` wakes the
+displays when Windows has turned them off, with a mouse move of zero
+pixels through SendInput, the one real input appdrive sends, and fails
+when the monitor asked for is not connected (`wake_displays`).
 
     py -3 tools/appdrive/appdrive.py --exe target/release/paintSimple.exe \
         --color 16 --stroke "20,20 26,23 32,26" --out stroke.png
@@ -351,19 +353,74 @@ def display_state():
     return _display[0] if _display else None
 
 
-def require_displays_on():
-    """Fail unless the displays are on, and keep them on until this
-    process ends.
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("data", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD),
+                ("extra", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("mi", _MOUSEINPUT)]
+
+
+u32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+
+
+def wake_displays():
+    """Wake the displays if Windows has turned them off or dimmed them,
+    keep them on until this process ends, and wait for the monitors to
+    settle.
 
     With the displays off DWM composes late: a window that has just
     appeared captures black with PrintWindow for hundreds of
     milliseconds, so checks on menus and dialogs fail at random. Holding
-    them on (ES_DISPLAY_REQUIRED) does not wake them; any input does."""
-    if display_state() == 0:
-        raise RuntimeError("the displays are off: a window that has just appeared captures black. "
-                           "Wake them (any mouse or key input) and run again.")
+    them on (ES_DISPLAY_REQUIRED) does not wake them; input does, and a
+    mouse move of zero pixels is input that leaves the pointer where it
+    is. A DisplayPort monitor that sleeps leaves the desktop and comes
+    back seconds after the wake, moving windows as it does, so the
+    monitor list must stop changing before a window is placed. A
+    monitor switched off at its own button is not woken: Windows keeps
+    composing for one that stays connected, and `App` reports one that
+    left (DisplayPort ones do)."""
+    state = display_state()
+    if state in (0, 2):
+        assert ctypes.sizeof(_INPUT) == 40, "INPUT's x64 layout"
+        move = _INPUT(type=0, mi=_MOUSEINPUT(flags=0x0001))  # INPUT_MOUSE, MOUSEEVENTF_MOVE
+        if u32.SendInput(1, ctypes.byref(move), ctypes.sizeof(_INPUT)) != 1:
+            raise RuntimeError(f"SendInput failed ({ctypes.get_last_error()}), so the displays stay off: "
+                               "wake them with any mouse or key input and run again")
+        end = time.perf_counter() + 10
+        while display_state() != 1:
+            if time.perf_counter() > end:
+                raise RuntimeError("the displays did not wake within 10 s: wake them and run again")
+            time.sleep(0.2)
+        steady_monitors(2.0)
+        print("appdrive: woke the displays", file=sys.stderr)
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000002
     k32.SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)
+
+
+def steady_monitors(quiet, timeout=15.0):
+    """`monitors()` once it has not changed for `quiet` seconds, or after
+    `timeout` with the latest list."""
+    last, since = monitors(), time.perf_counter()
+    end = since + timeout
+    while time.perf_counter() - since < quiet and time.perf_counter() < end:
+        time.sleep(0.1)
+        now = monitors()
+        if now != last:
+            last, since = now, time.perf_counter()
+    return last
+
+
+def monitor_at(index):
+    """Monitor `index` of `monitors()`, failing with the list when there
+    are fewer, as there are while a DisplayPort monitor is off."""
+    found = monitors()
+    if index >= len(found):
+        shown = "; ".join(f"{i}: {r - l}x{b - t} at {l},{t}, {dpi} dpi" for i, (l, t, r, b, dpi) in enumerate(found))
+        raise RuntimeError(f"monitor {index} is not connected; there are {len(found)}: {shown}. "
+                           "A DisplayPort monitor that is switched off or asleep leaves the desktop.")
+    return found[index]
 
 
 def cursor_pos():
@@ -405,8 +462,9 @@ def client_size(hwnd):
 
 class App:
     def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8, data_dir=None):
-        require_displays_on()
-        l, t, r, b, dpi = monitors()[monitor]
+        wake_displays()
+        l, t, r, b, dpi = monitor_at(monitor)
+        self.monitors = monitors()
         # The app's UI scale: max(1, round(dpi / 96)).
         self.scale = max(1, (dpi + 48) // 96)
         s = self.scale
@@ -912,6 +970,9 @@ class App:
         return buf.value
 
     def close(self):
+        if monitors() != self.monitors:
+            print("appdrive: the monitors changed while the app was open, so its window may have moved "
+                  "or changed scale: results of this run may be wrong", file=sys.stderr)
         u32.PostMessageW(self.main, WM_CLOSE, 0, 0)
         try:
             self.proc.wait(5)

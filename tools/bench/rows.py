@@ -119,7 +119,7 @@ def main():
         sys.exit(__doc__)
     pictures, data, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
     builds = [a.split("=", 1) for a in sys.argv[4:]]
-    appdrive.require_displays_on()
+    appdrive.wake_displays()
     with open(os.path.join(data, "rows.log"), "a", encoding="utf-8") as log:
         for r in range(rounds):
             print(f"--- round {r + 1}", flush=True)

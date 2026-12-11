@@ -12,7 +12,10 @@
 use std::time::Duration;
 
 use paint_core::brush::{AIRBRUSH_TICK, Brush, Eraser, Shape};
-use paint_core::editor::{Colors, FillStyle, Font, Mark, MarkStyle, Options, TextImage, TextRenderer, TextRun};
+use paint_core::editor::{
+    Colors, FillStyle, Font, Handle, HandleKind, Mark, MarkStyle, Options, TextImage, TextRenderer, TextRun,
+};
+use paint_core::render::handle_rects;
 use paint_core::{Button, Document, Editor, Key, Mask, Mods, Pointer, Rect, Response, ToolId, View};
 
 const WHITE: u32 = 0xFFFF_FFFF;
@@ -519,4 +522,110 @@ fn polygon_and_curve() {
     t.tool(ToolId::Pencil);
     assert_eq!(t.steps(), steps + 1, "choosing another tool writes the curve");
     assert_eq!(t.px(40, 50), BLACK);
+}
+
+impl T {
+    /// Whether a selection's or text box's handles show.
+    fn box_open(&self) -> bool {
+        self.ed.marks().iter().any(|m| matches!(m, Mark::Handles { kind: HandleKind::Selection, .. }))
+    }
+
+    /// The centre of a canvas handle's square on screen.
+    fn canvas_handle(&self, which: Handle) -> (i32, i32) {
+        let (_, r) = handle_rects(self.ed.doc().bounds(), HandleKind::Canvas, &self.view)
+            .into_iter()
+            .find(|&(h, _)| h == which)
+            .expect("all eight");
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.ed.doc().width(), self.ed.doc().height())
+    }
+}
+
+/// js216 "text"; jspaint-map 2.2 Text: a click opens no box, a drag
+/// does; typed text shows over the image without touching the document;
+/// Enter starts a line and Backspace takes a character back; a press
+/// outside puts the box down in jspaint's two steps, which undo and redo
+/// take as one.
+#[test]
+fn text_box_typing_and_putting_down() {
+    let mut t = T::new(120, 60);
+    t.tool(ToolId::Text);
+    t.click(10, 10);
+    assert!(!t.box_open(), "a click opens no box");
+    t.drag(&[(10, 10), (100, 40)]);
+    assert!(t.box_open());
+
+    let _ = t.ed.text_input("ab");
+    let _ = t.key(Key::Enter);
+    let _ = t.ed.text_input("cd");
+    let _ = t.key(Key::Backspace);
+    // Cells start at the box's corner: the first glyph covers 11..14 x
+    // 11..20, the second line starts a cell lower.
+    assert_eq!((t.shown(13, 16), t.shown(19, 16)), (BLACK, BLACK), "a and b");
+    assert_eq!(t.shown(13, 16 + CELL_H), BLACK, "c on the second line");
+    assert_eq!(t.shown(19, 16 + CELL_H), WHITE, "Backspace took d back");
+    assert!(t.ink().is_empty(), "the document is untouched while the box is open");
+
+    t.click(110, 55);
+    assert!(!t.box_open());
+    assert_eq!(t.last_step(), "Finish Text");
+    let written = t.pixels();
+    assert_eq!((t.px(13, 16), t.px(19, 16), t.px(13, 16 + CELL_H)), (BLACK, BLACK, BLACK));
+    assert!(t.ink().extent().w <= 2 * CELL_W, "nothing outside the glyphs");
+
+    let _ = t.ed.undo();
+    assert!(t.ink().is_empty(), "undo takes the text away");
+    assert!(!t.ed.history().can_undo(), "and the soft step with it");
+    let _ = t.ed.redo();
+    assert_eq!(t.pixels(), written, "redo brings it back written");
+    assert!(!t.box_open());
+}
+
+/// js216 "canvas resize"; PLAN's eight handles: dragging one shows the
+/// new size as an outline and in the status bar and changes nothing
+/// until the release; growing fills with the background colour; the
+/// left and top handles move the content; Esc cancels; each resize is
+/// one undo step.
+#[test]
+fn canvas_handles_resize() {
+    let mut t = T::new(40, 30);
+    t.colors(RED, GREEN, None);
+    t.click(5, 5);
+    let dot = t.pixels();
+
+    let (x, y) = t.canvas_handle(Handle::BottomRight);
+    let _ = t.down(x, y, Button::Left, Mods::default());
+    let _ = t.move_to(x + 20, y + 10, Mods::default());
+    assert_eq!(t.size(), (40, 30), "nothing changes while dragging");
+    assert_eq!(t.ed.status_size(), Some((60, 40)));
+    assert!(t.ed.marks().iter().any(|m| matches!(m, Mark::DottedOutline { .. })));
+    let _ = t.up(x + 20, y + 10, Button::Left, Mods::default());
+    assert_eq!(t.size(), (60, 40));
+    assert_eq!(t.last_step(), "Resize Canvas");
+    assert_eq!((t.px(55, 35), t.px(5, 35), t.px(55, 5)), (GREEN, GREEN, GREEN), "the background colour");
+    assert_eq!((t.px(5, 5), t.px(39, 29)), (RED, WHITE), "the old pixels stay");
+
+    let _ = t.ed.undo();
+    assert_eq!((t.size(), t.pixels()), ((40, 30), dot));
+    let _ = t.ed.redo();
+    assert_eq!(t.size(), (60, 40));
+
+    // The left handle crops the left side and moves the content with it.
+    let (x, y) = t.canvas_handle(Handle::Left);
+    t.drag(&[(x, y), (x + 3, y)]);
+    assert_eq!(t.size(), (57, 40));
+    assert_eq!((t.px(2, 5), t.px(1, 5)), (RED, WHITE));
+
+    // A click on a handle, and Esc during a drag, change nothing.
+    let steps = t.steps();
+    let (x, y) = t.canvas_handle(Handle::Bottom);
+    t.click(x, y);
+    let _ = t.down(x, y, Button::Left, Mods::default());
+    let _ = t.move_to(x, y + 25, Mods::default());
+    assert!(t.key(Key::Escape).is_some());
+    let _ = t.up(x, y + 25, Button::Left, Mods::default());
+    assert_eq!((t.size(), t.steps()), ((57, 40), steps));
 }

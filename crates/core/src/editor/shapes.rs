@@ -83,7 +83,7 @@ impl Default for State {
 struct Drawing {
     path: Path,
     /// The inside, filled with `ALTERNATE` before the outline.
-    fill: Option<u32>,
+    fill: Option<Swatch>,
     outline: Option<Ink>,
     /// Paint's Line sets the end pixel after `LineTo`, which leaves it out.
     end_pixel: Option<(i32, i32)>,
@@ -91,7 +91,7 @@ struct Drawing {
 
 #[derive(Clone, Copy)]
 enum Ink {
-    Color(u32),
+    Color(Swatch),
     /// The pixel under it with red, green and blue inverted, opaque.
     Invert,
 }
@@ -147,15 +147,15 @@ fn place(ed: &Editor, p: Pointer, start: (i32, i32)) -> (i32, i32) {
 }
 
 /// The outline's and the fill's colours, `None` for a part not drawn.
-fn inks(ed: &Editor) -> (Option<u32>, Option<u32>) {
+fn inks(ed: &Editor) -> (Option<Swatch>, Option<Swatch>) {
     let (button, mods) = (ed.shapes.button, ed.shapes.mods);
     if matches!(ed.tool, ToolId::Line | ToolId::Curve) {
-        return (Some(ed.draw_color(button, mods)), None);
+        return (Some(ed.draw_swatch(button, mods)), None);
     }
     // jspaint's filled shapes take no notice of Ctrl: the ternary colour
     // never reaches them.
     let other = if button == Button::Left { Button::Right } else { Button::Left };
-    let (draw, other) = (ed.draw_color(button, Mods::default()), ed.draw_color(other, Mods::default()));
+    let (draw, other) = (ed.draw_swatch(button, Mods::default()), ed.draw_swatch(other, Mods::default()));
     match ed.options.fill_style {
         FillStyle::Outline => (Some(draw), None),
         FillStyle::OutlineFill => (Some(draw), Some(other)),
@@ -166,14 +166,14 @@ fn inks(ed: &Editor) -> (Option<u32>, Option<u32>) {
 }
 
 /// Paint's Line: `LineTo` with a solid pen, then the end pixel.
-fn line(a: (i32, i32), b: (i32, i32), w: u32, color: u32) -> Drawing {
+fn line(a: (i32, i32), b: (i32, i32), w: u32, color: Swatch) -> Drawing {
     let path = gdi::poly(&[a, b], false, Pen::Solid(w));
     Drawing { path, fill: None, outline: Some(Ink::Color(color)), end_pixel: Some(b) }
 }
 
 /// The curve through `p` at its stage: the line between its ends; with
 /// one bend the cubic `[p0, p2, p2, p1]`, with two `[p0, p2, p3, p1]`.
-fn curve(p: &[(i32, i32)], w: u32, color: u32) -> Option<Drawing> {
+fn curve(p: &[(i32, i32)], w: u32, color: Swatch) -> Option<Drawing> {
     let pen = Pen::Solid(w);
     let path = match *p {
         [a, b] => return Some(line(a, b, w, color)),
@@ -250,14 +250,14 @@ fn rasterise(ed: &Editor, d: &Drawing) -> Layer {
         .intersect(&clip);
     let mut layer = Layer::new(rect);
     if let Some(c) = d.fill {
-        let mut paint = layer.painter(Swatch::Color(c));
+        let mut paint = layer.painter(c);
         for &(y, a, b) in &fill {
             paint.span(y, a, b);
         }
     }
     match d.outline {
         Some(Ink::Color(c)) => {
-            let mut paint = layer.painter(Swatch::Color(c));
+            let mut paint = layer.painter(c);
             for &(y, a, b) in &outline {
                 paint.span(y, a, b);
             }
@@ -550,7 +550,7 @@ mod tests {
         let _ = t.ed.select_tool(tool);
         let o = Options { stroke, fill_style, ..t.ed.options() };
         let _ = t.ed.set_options(o);
-        let _ = t.ed.set_colors(Colors { primary: RED, secondary: BLUE, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(RED, BLUE, None));
         t
     }
 
@@ -704,13 +704,13 @@ mod tests {
         let _ = t.down_with(5, 5, Button::Right, CTRL);
         let _ = t.up_with(5, 5, Button::Right, CTRL);
         assert_eq!(t.px(5, 5), BLUE);
-        let _ = t.ed.set_colors(Colors { primary: RED, secondary: BLUE, ternary: Some(GREEN) });
+        let _ = t.ed.set_colors(Colors::solid(RED, BLUE, Some(GREEN)));
         let _ = t.down_with(7, 7, Button::Left, CTRL);
         let _ = t.up_with(7, 7, Button::Left, CTRL);
         assert_eq!(t.px(7, 7), GREEN, "the line takes the ternary colour");
 
         let mut t = rig(ToolId::Curve, 1, FillStyle::Outline);
-        let _ = t.ed.set_colors(Colors { primary: RED, secondary: BLUE, ternary: Some(GREEN) });
+        let _ = t.ed.set_colors(Colors::solid(RED, BLUE, Some(GREEN)));
         let _ = t.down_with(5, 5, Button::Left, CTRL);
         let _ = t.move_with(9, 5, CTRL);
         assert_eq!(t.shown(7, 5), GREEN, "so does the curve");
@@ -718,7 +718,7 @@ mod tests {
         // The filled shapes ignore Ctrl, as jspaint's do.
         for (button, draw, other) in [(Button::Left, RED, BLUE), (Button::Right, BLUE, RED)] {
             let mut t = rig(ToolId::Rectangle, 1, FillStyle::OutlineFill);
-            let _ = t.ed.set_colors(Colors { primary: RED, secondary: BLUE, ternary: Some(GREEN) });
+            let _ = t.ed.set_colors(Colors::solid(RED, BLUE, Some(GREEN)));
             let _ = t.down_with(4, 4, button, CTRL);
             let _ = t.move_with(20, 20, CTRL);
             let _ = t.up_with(20, 20, button, CTRL);
@@ -1038,7 +1038,7 @@ mod tests {
         let _ = t.ed.set_options(o);
         let pts = [(5, 5), (30, 5), (30, 25)];
         assert_eq!(shown(&t), expected(&gdi::poly(&pts, false, Pen::Solid(4)), None, Some(RED), None));
-        let _ = t.ed.set_colors(Colors { primary: GREEN, secondary: BLUE, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(GREEN, BLUE, None));
         assert_eq!(shown(&t), expected(&gdi::poly(&pts, false, Pen::Solid(4)), None, Some(GREEN), None));
     }
 }

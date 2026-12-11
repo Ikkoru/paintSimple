@@ -12,20 +12,6 @@ use windows::Win32::Graphics::Imaging::{
 
 use super::*;
 
-const ALL: [SaveFormat; 11] = [
-    SaveFormat::Png,
-    SaveFormat::Bmp1,
-    SaveFormat::Bmp4,
-    SaveFormat::Bmp8,
-    SaveFormat::Bmp24,
-    SaveFormat::Bmp32,
-    SaveFormat::Jpeg,
-    SaveFormat::Gif,
-    SaveFormat::Tiff,
-    SaveFormat::Ico,
-    SaveFormat::Cur,
-];
-
 const SIZES: [(u32, u32); 3] = [(1, 1), (257, 3), (16, 16)];
 
 fn image(w: u32, h: u32, f: impl Fn(u32, u32) -> u32) -> Pixels {
@@ -253,15 +239,13 @@ fn reading_clears_hidden_colour_and_measures_translucency() {
     assert!(!d.translucent);
 }
 
+/// The clipboard's "PNG": what Copy puts there, Paste reads back.
 #[test]
-fn clipboard_dibs() {
+fn clipboard_png() {
     let img = translucent(5, 4);
-    let d = decode_dib(&encode_dib_v5(&img)).unwrap();
-    assert_eq!(d.image.pixels, cleared(&img).pixels);
-    // A DIB whose alpha is zero everywhere is opaque.
-    let blank = image(3, 2, |x, _| x * 0x10_2030);
-    let d = decode_dib(&encode_dib_v5(&blank)).unwrap();
-    assert!(d.image.pixels.iter().all(|&c| c >> 24 == 255));
+    let png = encode_png_bytes(&img).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    assert_eq!(decode_bytes(&png).unwrap().image.pixels, cleared(&img).pixels);
 }
 
 /// A scratch folder for one test, removed when dropped.
@@ -288,10 +272,10 @@ fn files_and_messages() {
     let img = translucent(9, 7);
     encode_file(&path, SaveFormat::Png, &img).unwrap();
     assert_eq!(decode_file(&path).unwrap().image.pixels, cleared(&img).pixels);
-    // What the file holds after a reducing save.
-    let saved = save_and_reload(&dir.0.join("mono.bmp"), SaveFormat::Bmp1, &smooth(20, 20)).unwrap();
-    assert!(distinct(&saved.image) <= 2);
-    assert_eq!(decode_file(&dir.0.join("mono.bmp")).unwrap().image.pixels, saved.image.pixels);
+    // A reducing save, read back as the save flow does to show it.
+    let mono = dir.0.join("mono.bmp");
+    encode_file(&mono, SaveFormat::Bmp1, &smooth(20, 20)).unwrap();
+    assert_eq!(distinct(&decode_file(&mono).unwrap().image), 2);
     // A Targa without the footer that identifies it is read by extension.
     let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0x20];
     tga.extend_from_slice(&[3, 2, 1]);
@@ -462,12 +446,7 @@ fn exif_orientation_is_applied() {
 }
 
 #[test]
-fn save_types_and_extensions() {
-    for f in ALL {
-        assert_eq!(save_type(f).format, f);
-    }
-    assert_eq!(save_type(SaveFormat::Bmp24).label(), "24-bit Bitmap (*.bmp;*.dib)");
-    assert_eq!(save_type(SaveFormat::Jpeg).spec(), "*.jpg;*.jpeg;*.jpe;*.jfif");
+fn extensions_name_save_formats() {
     let fmt = |p: &str| format_for_path(Path::new(p));
     assert_eq!(fmt("a.BMP"), Some(SaveFormat::Bmp24));
     assert_eq!(fmt("a.jfif"), Some(SaveFormat::Jpeg));
@@ -483,22 +462,28 @@ fn open_types_list_everything_once() {
         wic::Codec { name: "PNG".into(), extensions: vec!["png".into()] },
         wic::Codec { name: "WebP".into(), extensions: vec!["webp".into()] },
         wic::Codec { name: "Icon".into(), extensions: vec!["ico".into(), "icon".into()] },
+        wic::Codec { name: "Other".into(), extensions: vec!["png".into(), "oth".into()] },
     ];
     let types = build_open_types(decoders);
-    assert_eq!(types[0].name, "All Picture Files");
-    assert_eq!(types[1].label(), "Bitmap Files (*.bmp;*.dib;*.rle)");
-    assert_eq!(types[2].name, "PNG");
-    assert_eq!(types[3].label(), "Icons and Cursors (*.ico;*.cur;*.ani;*.icns;*.icon)");
-    assert_eq!(types.last().unwrap().label(), "All Files (*.*)");
-    assert!(types.iter().any(|t| t.name == "WebP"));
-    let all = &types[0].extensions;
-    assert!(all.contains(&"webp".to_string()) && all.contains(&"qoi".to_string()));
-    let mut sorted = all.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(sorted.len(), all.len(), "an extension is listed twice");
-    // The machine's own list builds too.
-    assert!(open_types().iter().any(|t| t.extensions.contains(&"jpg".to_string())));
+    let names: Vec<&str> = types.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names[..6], ["Bitmap Files", "JPEG", "GIF", "TIFF", "PNG", "Icons and Cursors"]);
+    let exts = |name: &str| types.iter().find(|(n, _)| n == name).unwrap().1.join(";");
+    assert_eq!(exts("Bitmap Files"), "bmp;dib;rle");
+    assert_eq!(exts("Icons and Cursors"), "ico;cur;ani;icns;icon");
+    // An extension stays with the format that claimed it first.
+    assert_eq!(exts("Other"), "oth");
+    assert!(names.contains(&"WebP") && names.contains(&"QOI"));
+    let mut all: Vec<&String> = types.iter().flat_map(|(_, e)| e).collect();
+    let n = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), n, "an extension is listed twice");
+    // Without the installed codecs, Windows' own formats are still listed.
+    assert!(build_open_types(Vec::new()).iter().any(|(n, e)| n == "PNG" && e == &["png"]));
+    // The machine's own list, as the dialog shows it.
+    let open = open_types();
+    assert!(open.iter().any(|(line, _)| line.starts_with("JPEG (*.jpg;*.jpeg;*.jpe;*.jfif")));
+    assert!(open.iter().all(|(line, spec)| line.ends_with(&format!(" ({spec})")) && !spec.contains("*.*")));
 }
 
 /// Cross-checks the readers against ImageMagick: for every file in the

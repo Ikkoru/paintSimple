@@ -21,8 +21,6 @@
 //! included. Decoding and encoding take time in proportion to the
 //! picture; the File menu's flows run them on a worker.
 
-#![expect(dead_code, reason = "the file flows and the clipboard call these as they are built")]
-
 mod bmp;
 mod encode;
 mod exr;
@@ -53,8 +51,9 @@ const MAX_FILE_BYTES: u64 = 4 << 30;
 /// Why a reader or writer failed.
 #[derive(Debug)]
 enum Error {
-    /// Not this format, or damaged; the text is for a developer.
-    Bad(&'static str),
+    /// Not this format, or damaged; the text is for a developer, who
+    /// sees it in a debugger or a failing test.
+    Bad(#[expect(dead_code, reason = "read through Debug")] &'static str),
     /// Over the pixel cap, or out of memory.
     TooLarge,
     /// A sentence for the message box.
@@ -132,81 +131,19 @@ pub enum SaveFormat {
     Cur,
 }
 
-/// A Save As type: the format, its name in the type list, and the
-/// extensions it matches (lower case, no dot; the first is the one added
-/// to a name that has none).
-#[derive(Clone, Copy, Debug)]
-pub struct SaveType {
-    pub format: SaveFormat,
-    pub name: &'static str,
-    pub extensions: &'static [&'static str],
-}
-
-impl SaveType {
-    /// The dialog's pattern: `*.bmp;*.dib`.
-    pub fn spec(&self) -> String {
-        spec(self.extensions.iter().copied())
-    }
-
-    /// The type list's line: `24-bit Bitmap (*.bmp;*.dib)`.
-    pub fn label(&self) -> String {
-        format!("{} ({})", self.name, self.spec())
-    }
-}
-
-const BMP: &[&str] = &["bmp", "dib"];
-
-/// Save As's types in Paint's order: XP's list, then the 32-bit bitmap
-/// jspaint planned, then icons and cursors.
-pub const SAVE_TYPES: &[SaveType] = &[
-    SaveType { format: SaveFormat::Bmp1, name: "Monochrome Bitmap", extensions: BMP },
-    SaveType { format: SaveFormat::Bmp4, name: "16 Color Bitmap", extensions: BMP },
-    SaveType { format: SaveFormat::Bmp8, name: "256 Color Bitmap", extensions: BMP },
-    SaveType { format: SaveFormat::Bmp24, name: "24-bit Bitmap", extensions: BMP },
-    SaveType { format: SaveFormat::Bmp32, name: "32-bit Transparent Bitmap", extensions: BMP },
-    SaveType { format: SaveFormat::Jpeg, name: "JPEG", extensions: &["jpg", "jpeg", "jpe", "jfif"] },
-    SaveType { format: SaveFormat::Gif, name: "GIF", extensions: &["gif"] },
-    SaveType { format: SaveFormat::Tiff, name: "TIFF", extensions: &["tif", "tiff"] },
-    SaveType { format: SaveFormat::Png, name: "PNG", extensions: &["png"] },
-    SaveType { format: SaveFormat::Ico, name: "Icon", extensions: &["ico"] },
-    SaveType { format: SaveFormat::Cur, name: "Cursor", extensions: &["cur"] },
-];
-
-/// The Save As type of `format`.
-pub fn save_type(format: SaveFormat) -> &'static SaveType {
-    SAVE_TYPES.iter().find(|t| t.format == format).expect("every format has a type")
-}
-
 /// The format a file name's extension asks for; a bitmap is 24-bit.
 pub fn format_for_path(path: &Path) -> Option<SaveFormat> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if BMP.contains(&ext.as_str()) {
-        return Some(SaveFormat::Bmp24);
-    }
-    SAVE_TYPES.iter().find(|t| t.extensions.contains(&ext.as_str())).map(|t| t.format)
-}
-
-/// An Open dialog type: a name and its extensions (lower case, no dot).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileType {
-    pub name: String,
-    pub extensions: Vec<String>,
-}
-
-impl FileType {
-    /// The dialog's pattern: `*.bmp;*.dib`, or `*.*` for every file.
-    pub fn spec(&self) -> String {
-        if self.extensions.is_empty() { "*.*".to_string() } else { spec(self.extensions.iter().map(String::as_str)) }
-    }
-
-    /// The type list's line: `Bitmap Files (*.bmp;*.dib)`.
-    pub fn label(&self) -> String {
-        format!("{} ({})", self.name, self.spec())
-    }
-}
-
-fn spec<'a>(extensions: impl Iterator<Item = &'a str>) -> String {
-    extensions.map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";")
+    Some(match ext.as_str() {
+        "png" => SaveFormat::Png,
+        "bmp" | "dib" => SaveFormat::Bmp24,
+        "jpg" | "jpeg" | "jpe" | "jfif" => SaveFormat::Jpeg,
+        "gif" => SaveFormat::Gif,
+        "tif" | "tiff" => SaveFormat::Tiff,
+        "ico" => SaveFormat::Ico,
+        "cur" => SaveFormat::Cur,
+        _ => return None,
+    })
 }
 
 /// The formats this module reads itself, as the Open dialog lists them.
@@ -223,29 +160,49 @@ const OWN_TYPES: &[(&str, &[&str])] = &[
     ("SVG", &["svg", "svgz"]),
 ];
 
-/// The Open dialog's types: "All Picture Files" first, then Paint's
-/// own five, then every other format read here or by an installed WIC
-/// codec, by name, then "All Files". Enumerating the codecs takes COM
-/// and a registry walk, so the list is built once.
-pub fn open_types() -> Vec<FileType> {
-    static TYPES: OnceLock<Vec<FileType>> = OnceLock::new();
-    TYPES.get_or_init(|| build_open_types(wic::decoders().unwrap_or_default())).clone()
+/// The WIC formats every Windows has, listed even if enumerating the
+/// installed codecs fails.
+const WIC_TYPES: &[(&str, &[&str])] =
+    &[("JPEG", &["jpg", "jpeg", "jpe", "jfif"]), ("GIF", &["gif"]), ("TIFF", &["tif", "tiff"]), ("PNG", &["png"])];
+
+/// File > Open's types, one per readable format, as the dialog's line and
+/// its patterns: ("PNG (*.png)", "*.png"), several patterns joined by
+/// `;`. Paint's own five come first, then every other format read here or
+/// by a WIC codec installed on this PC, by name; each extension appears
+/// once. The dialog adds "All Picture Files" before them and "All Files"
+/// after; Explorer's Open With list takes the extensions from here too.
+/// Enumerating the codecs takes COM and a registry walk, so the list is
+/// built once.
+pub fn open_types() -> Vec<(String, String)> {
+    static TYPES: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    TYPES
+        .get_or_init(|| {
+            let types = build_open_types(wic::decoders().unwrap_or_default());
+            types
+                .into_iter()
+                .map(|(name, extensions)| {
+                    let spec = extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+                    (format!("{name} ({spec})"), spec)
+                })
+                .collect()
+        })
+        .clone()
 }
 
-fn build_open_types(decoders: Vec<wic::Codec>) -> Vec<FileType> {
-    let mut types: Vec<FileType> = Vec::new();
+/// The readable formats' names and extensions (lower case, no dot), in
+/// `open_types`' order.
+fn build_open_types(decoders: Vec<wic::Codec>) -> Vec<(String, Vec<String>)> {
+    let mut types: Vec<(String, Vec<String>)> = Vec::new();
     let mut add = |name: &str, extensions: Vec<String>| {
-        if let Some(t) = types.iter_mut().find(|t| t.name == name) {
-            for e in extensions {
-                if !t.extensions.contains(&e) {
-                    t.extensions.push(e);
-                }
-            }
-        } else if !extensions.is_empty() {
-            types.push(FileType { name: name.to_string(), extensions });
+        // An extension stays with the first format that claims it.
+        let fresh: Vec<String> = extensions.into_iter().filter(|e| !types.iter().any(|(_, x)| x.contains(e))).collect();
+        if let Some((_, x)) = types.iter_mut().find(|(n, _)| n == name) {
+            x.extend(fresh);
+        } else if !fresh.is_empty() {
+            types.push((name.to_string(), fresh));
         }
     };
-    for (name, ext) in OWN_TYPES {
+    for (name, ext) in OWN_TYPES.iter().chain(WIC_TYPES) {
         add(name, ext.iter().map(|e| (*e).to_string()).collect());
     }
     for c in decoders {
@@ -260,18 +217,9 @@ fn build_open_types(decoders: Vec<wic::Codec>) -> Vec<FileType> {
         add(name, c.extensions);
     }
     let first = ["Bitmap Files", "JPEG", "GIF", "TIFF", "PNG", "Icons and Cursors"];
-    types
-        .sort_by_key(|t| (first.iter().position(|f| *f == t.name).unwrap_or(first.len()), t.name.to_ascii_lowercase()));
-    let mut all: Vec<String> = Vec::new();
-    for t in &types {
-        for e in &t.extensions {
-            if !all.contains(e) {
-                all.push(e.clone());
-            }
-        }
-    }
-    types.insert(0, FileType { name: "All Picture Files".to_string(), extensions: all });
-    types.push(FileType { name: "All Files".to_string(), extensions: Vec::new() });
+    types.sort_by_key(|(name, _)| {
+        (first.iter().position(|f| f == name).unwrap_or(first.len()), name.to_ascii_lowercase())
+    });
     types
 }
 
@@ -432,14 +380,8 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded, String> {
     decode_any(bytes, None).map(finish).map_err(Error::opening)
 }
 
-/// Reads a packed DIB, as the clipboard's CF_DIB and CF_DIBV5 hold one.
-/// Alpha that is zero in every pixel is taken as unused and ignored.
-pub fn decode_dib(bytes: &[u8]) -> Result<Decoded, String> {
-    bmp::decode_dib(bytes, None, bmp::Mode::Clipboard).map(finish).map_err(Error::opening)
-}
-
 /// `image` encoded as `format`, as `encode_file` writes it.
-pub fn encode_bytes(format: SaveFormat, image: &Pixels) -> Result<Vec<u8>, String> {
+fn encode_bytes(format: SaveFormat, image: &Pixels) -> Result<Vec<u8>, String> {
     if image.width == 0 || image.height == 0 || image.pixels.len() != image.width as usize * image.height as usize {
         return Err(Error::Bad("image size").saving());
     }
@@ -481,20 +423,9 @@ pub fn encode_file(path: &Path, format: SaveFormat, image: &Pixels) -> Result<()
     std::fs::write(path, bytes).map_err(|e| io_sentence(&e))
 }
 
-/// `encode_file`, then the written bytes read back: the picture as the
-/// file holds it, its colours reduced, compression loss and alpha
-/// dropped, for the document to show after saving as jspaint's
-/// `update_from_saved_file` does. Reading back fails only where the file
-/// would not open, and then says so.
-pub fn save_and_reload(path: &Path, format: SaveFormat, image: &Pixels) -> Result<Decoded, String> {
-    let bytes = encode_bytes(format, image)?;
-    std::fs::write(path, &bytes).map_err(|e| io_sentence(&e))?;
-    decode_bytes(&bytes)
-}
-
-/// `image` as a packed V5 DIB with alpha, for the clipboard's CF_DIBV5.
-pub fn encode_dib_v5(image: &Pixels) -> Vec<u8> {
-    bmp::dib_v5(image)
+/// `image` as the bytes of a PNG file, for the clipboard's "PNG".
+pub fn encode_png_bytes(image: &Pixels) -> Result<Vec<u8>, String> {
+    encode_bytes(SaveFormat::Png, image)
 }
 
 #[cfg(test)]

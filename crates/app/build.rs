@@ -14,6 +14,23 @@ fn main() {
     println!("cargo:rerun-if-changed=app.manifest");
     embed_resource::compile("app.rc", embed_resource::NONE).manifest_required().unwrap();
     compile_shaders();
+    delay_load();
+}
+
+/// The DLLs behind file dialogs, the clipboard's OLE formats, drag and
+/// drop, COM and the registry load when first called rather than at
+/// start-up (PLAN.md, Start-up budget): the `windows` crate imports every
+/// function it calls statically, so each would otherwise load, with its
+/// dependencies, before `main` runs. `py -3 research/probes/pe_info.py`
+/// lists the static imports that remain.
+fn delay_load() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    for dll in ["shell32.dll", "ole32.dll", "advapi32.dll"] {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }
 
 /// Compiles `src/canvas.hlsl` to bytecode in OUT_DIR at build time, so the

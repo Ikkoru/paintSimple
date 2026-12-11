@@ -1,4 +1,4 @@
-//! BMP files, the DIBs inside icons and cursors, and the clipboard's DIBs.
+//! BMP files and the DIBs inside icons and cursors.
 //!
 //! Reads every header (OS/2 1.x and 2.x, Windows 3 to V5), 1, 2, 4, 8, 16,
 //! 24 and 32 bits per pixel, RLE4, RLE8, OS/2's RLE24, bit fields, and
@@ -6,8 +6,8 @@
 //! reader: a 16- or 32-bit image has alpha only through an alpha mask (in
 //! a V3 or later header, or BI_ALPHABITFIELDS), and a 32-bit BI_RGB image
 //! with a 40-byte header is opaque. Where alpha is less certain (BI_RGB
-//! with an alpha mask in a long header, an icon's fourth byte, any
-//! clipboard DIB), alpha that is zero in every pixel is a writer's
+//! with an alpha mask in a long header, an icon's fourth byte), alpha
+//! that is zero in every pixel is a writer's
 //! leftover, not a picture nobody could see, and is ignored. Pixels an
 //! RLE image skips stay transparent, as jspaint and browsers leave them.
 //! In an icon, a 32-bit image's fourth byte is its alpha; without alpha,
@@ -37,9 +37,6 @@ pub enum Mode {
     /// A BMP file: an alpha mask with bit fields is trusted, even where
     /// every pixel's alpha is zero.
     File,
-    /// A clipboard DIB: alpha that is zero everywhere is ignored, since
-    /// some programs set an alpha mask and leave the channel empty.
-    Clipboard,
     /// An icon or cursor image: height doubled, an AND mask after the
     /// colours.
     Icon,
@@ -79,24 +76,15 @@ pub fn decode(bytes: &[u8]) -> Result<Pixels, Error> {
     decode_dib(&bytes[14..], offset.checked_sub(14), Mode::File)
 }
 
-/// A packed DIB (header, masks, palette, pixels), as the clipboard holds
-/// one. `data_at` is where the pixels start when a file header says so.
+/// A packed DIB (header, masks, palette, pixels): a BMP file's body or
+/// an icon's image. `data_at` is where the pixels start when a file
+/// header says so.
 pub fn decode_dib(dib: &[u8], data_at: Option<usize>, mode: Mode) -> Result<Pixels, Error> {
     let info = parse(dib, mode)?;
     let stride = (info.width as usize * usize::from(info.bpp)).div_ceil(32) * 4;
-    let packed = matches!(info.compression, BI_RGB | BI_BITFIELDS | BI_ALPHABITFIELDS);
     let need = stride * info.height as usize;
     let at = match data_at {
         Some(at) if at >= info.data_at && at < dib.len() => at,
-        _ if packed
-            && mode == Mode::Clipboard
-            && info.compression == BI_BITFIELDS
-            && dib.len() == info.data_at + 12 + need =>
-        {
-            // Some clipboard writers repeat the three masks after a V4 or
-            // V5 header, where they already are.
-            info.data_at + 12
-        }
         _ => info.data_at,
     };
     let data = &dib[at.min(dib.len())..];
@@ -512,8 +500,7 @@ pub fn encode_24(img: &Pixels) -> Vec<u8> {
     with_file_header(dib, data_at)
 }
 
-/// A packed V5 DIB with alpha: the clipboard's CF_DIBV5, and the body of
-/// a 32-bit BMP.
+/// A packed V5 DIB with alpha: the body of a 32-bit BMP.
 pub fn dib_v5(img: &Pixels) -> Vec<u8> {
     let mut dib = v5_header(img.width, img.height);
     let pixels = bottom_up(img, img.width as usize * 4, |row, out| out.extend_from_slice(wic::as_bytes(row)));
@@ -660,7 +647,7 @@ mod tests {
             let alpha =
                 Pixels { pixels: alpha.pixels.iter().map(|&p| if p >> 24 == 0 { 0 } else { p }).collect(), ..alpha };
             assert_eq!(decode(&encode_32(&alpha)).unwrap(), alpha);
-            assert_eq!(decode_dib(&dib_v5(&alpha), None, Mode::Clipboard).unwrap(), alpha);
+            assert_eq!(decode_dib(&dib_v5(&alpha), None, Mode::File).unwrap(), alpha);
             assert_eq!(decode_dib(&icon_dib(&alpha), None, Mode::Icon).unwrap(), alpha);
         }
         // One colour in a monochrome bitmap: a second is added.

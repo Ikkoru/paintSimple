@@ -307,6 +307,7 @@ pub struct Raw<'a> {
 pub enum Meta {
     Bool(bool),
     U8(u8),
+    #[cfg_attr(not(test), expect(dead_code, reason = "the EXIF orientation test writes one"))]
     U16(u16),
 }
 

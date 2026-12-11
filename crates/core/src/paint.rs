@@ -42,6 +42,37 @@ pub enum Swatch {
     Pattern(Pattern),
 }
 
+impl Swatch {
+    /// The swatch's pixel at image pixel `(x, y)`.
+    pub fn at(&self, x: i32, y: i32) -> u32 {
+        match self {
+            Swatch::Color(c) => *c,
+            Swatch::Pattern(p) => p.at(x, y),
+        }
+    }
+
+    /// The one colour that stands for the swatch where a single colour is
+    /// needed (the colour eraser's match, the colour a transparent
+    /// selection leaves out): a pattern's pixel at the origin, which is
+    /// what jspaint's `get_rgba_from_color` reads from a pattern.
+    pub fn color(&self) -> u32 {
+        self.at(0, 0)
+    }
+}
+
+impl From<u32> for Swatch {
+    fn from(c: u32) -> Self {
+        Swatch::Color(c)
+    }
+}
+
+impl Default for Swatch {
+    /// Transparent, `0x00000000`.
+    fn default() -> Self {
+        Swatch::Color(0)
+    }
+}
+
 /// An 8 x 8 tile of two colours repeated from the image's origin: the
 /// dithered greys of black-and-white mode. Bit `8 y + x` of `light` set
 /// means cell `(x, y)` of the tile is the light colour.
@@ -154,6 +185,12 @@ impl Sink for Replacer<'_> {
 /// transparent `0x00000000` in a transparent document.
 pub fn erase_color(background: u32, transparent: bool) -> u32 {
     if transparent { 0 } else { background }
+}
+
+/// [`erase_color`] for a swatch: a patterned background erases to its
+/// pattern, as jspaint's eraser fills with the background pattern.
+pub fn erase_swatch(background: Swatch, transparent: bool) -> Swatch {
+    if transparent { Swatch::Color(0) } else { background }
 }
 
 /// Writes `swatch` over every pixel of `mask`.

@@ -19,7 +19,7 @@ pub(crate) struct State {
     tip: Option<Brush>,
     airbrush: Option<Airbrush>,
     /// The colour of the stroke in progress, fixed at the press.
-    color: u32,
+    color: Swatch,
     /// The right button's eraser: replaces the primary colour only.
     color_eraser: bool,
     /// When the airbrush last sprayed.
@@ -61,27 +61,28 @@ fn segment(ed: &mut Editor, from: (i32, i32), to: (i32, i32), r: &mut Response) 
     let color = ed.freehand.color;
     let touched = match ed.tool {
         ToolId::Pencil if ed.options.pencil_size <= 1 => {
-            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, Swatch::Color(color)), r: Rect::default() };
+            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, color), r: Rect::default() };
             raster::line(from.0, from.1, to.0, to.1, |x, y| b.pixel(x, y));
             b.r
         }
         ToolId::Pencil | ToolId::Brush => {
             let brush = tip(ed).clone();
-            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, Swatch::Color(color)), r: Rect::default() };
+            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, color), r: Rect::default() };
             brush.segment(from, to, &mut b);
             b.r
         }
         ToolId::Eraser => {
             let eraser = Eraser::new(ed.options.eraser_size);
-            let to_color = ed.erase_color();
             if ed.freehand.color_eraser {
-                let from_color = ed.colors.primary;
+                // jspaint matches and writes single colours here, a
+                // pattern's at its origin (`get_rgba_from_color`).
+                let (from_color, to_color) = (ed.colors.primary.color(), ed.erase_color());
                 let mut b = Bounds { inner: &mut Replacer::new(&mut ed.doc, from_color, to_color), r: Rect::default() };
                 eraser.segment(from, to, &mut b);
                 b.r
             } else {
-                let mut b =
-                    Bounds { inner: &mut Painter::new(&mut ed.doc, Swatch::Color(to_color)), r: Rect::default() };
+                let ink = ed.erase_swatch();
+                let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, ink), r: Rect::default() };
                 eraser.segment(from, to, &mut b);
                 b.r
             }
@@ -97,7 +98,7 @@ fn spray(ed: &mut Editor, at: (i32, i32), now: Duration, r: &mut Response) {
     let elapsed = now.saturating_sub(ed.freehand.sprayed);
     ed.freehand.sprayed = now;
     let Some(mut ab) = ed.freehand.airbrush.take() else { return };
-    let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, Swatch::Color(color)), r: Rect::default() };
+    let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, color), r: Rect::default() };
     ab.spray(at.0, at.1, elapsed, &mut b);
     r.touch(b.r);
     ed.freehand.airbrush = Some(ab);
@@ -106,13 +107,12 @@ fn spray(ed: &mut Editor, at: (i32, i32), now: Duration, r: &mut Response) {
 pub(crate) fn down(ed: &mut Editor, _view: &mut View, p: Pointer, button: Button, r: &mut Response) {
     ed.begin();
     ed.freehand.color_eraser = ed.tool == ToolId::Eraser && button == Button::Right;
-    ed.freehand.color = ed.draw_color(button, p.mods);
+    ed.freehand.color = ed.draw_swatch(button, p.mods);
     match ed.tool {
         ToolId::Airbrush => {
             ed.freehand.presses += 1;
             let mut ab = Airbrush::new(ed.options.airbrush_size, 0x5EED ^ ed.freehand.presses);
-            let mut b =
-                Bounds { inner: &mut Painter::new(&mut ed.doc, Swatch::Color(ed.freehand.color)), r: Rect::default() };
+            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, ed.freehand.color), r: Rect::default() };
             ab.press(p.x, p.y, &mut b);
             r.touch(b.r);
             ed.freehand.airbrush = Some(ab);
@@ -172,11 +172,11 @@ pub(crate) fn hover(ed: &mut Editor, p: Option<Pointer>, r: &mut Response) {
     if let Some(p) = p {
         match ed.tool {
             ToolId::Brush if ed.press.is_none() => {
-                let color = ed.draw_color(Button::Left, p.mods);
+                let color = ed.draw_swatch(Button::Left, p.mods);
                 let brush = tip(ed).clone();
                 let e = brush.extent();
                 layer = Layer::new(Rect::new(p.x + e.x, p.y + e.y, e.w, e.h));
-                brush.stamp(p.x, p.y, &mut layer.painter(Swatch::Color(color)));
+                brush.stamp(p.x, p.y, &mut layer.painter(color));
             }
             ToolId::Eraser => {
                 let rect = Eraser::new(ed.options.eraser_size).rect(p.x, p.y);
@@ -184,7 +184,7 @@ pub(crate) fn hover(ed: &mut Editor, p: Option<Pointer>, r: &mut Response) {
                 // erased pixels as they are in the document.
                 if ed.press.is_none() {
                     layer = Layer::new(rect);
-                    let mut paint = layer.painter(Swatch::Color(ed.colors.secondary));
+                    let mut paint = layer.painter(ed.colors.secondary);
                     for y in rect.y..rect.bottom() {
                         paint.span(y, rect.x, rect.right());
                     }
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn right_button_draws_the_secondary_colour() {
         let mut t = Rig::new(10, 10);
-        let _ = t.ed.set_colors(Colors { primary: 0xFF00_0000, secondary: 0xFFFF_0000, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(0xFF00_0000, 0xFFFF_0000, None));
         t.drag(&[(3, 3), (5, 3)], Button::Right);
         assert_eq!(t.px(4, 3), 0xFFFF_0000);
     }
@@ -235,7 +235,7 @@ mod tests {
         let _ = t.down_with(1, 1, Button::Left, ctrl);
         let _ = t.up(1, 1, Button::Left);
         assert_eq!(t.px(1, 1), 0xFF00_0000, "no ternary colour yet: the primary");
-        let _ = t.ed.set_colors(Colors { primary: 0xFF00_0000, secondary: 0xFFFF_FFFF, ternary: Some(0xFF00_FF00) });
+        let _ = t.ed.set_colors(Colors::solid(0xFF00_0000, 0xFFFF_FFFF, Some(0xFF00_FF00)));
         let _ = t.down_with(2, 2, Button::Left, ctrl);
         let _ = t.up(2, 2, Button::Left);
         assert_eq!(t.px(2, 2), 0xFF00_FF00);
@@ -277,10 +277,10 @@ mod tests {
     #[test]
     fn eraser_and_colour_eraser() {
         let mut t = Rig::new(20, 20);
-        let _ = t.ed.set_colors(Colors { primary: 0xFFFF_0000, secondary: 0xFF00_00FF, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(0xFFFF_0000, 0xFF00_00FF, None));
         // Red and green pixels to erase.
         t.drag(&[(2, 5), (17, 5)], Button::Left);
-        let _ = t.ed.set_colors(Colors { primary: 0xFF00_FF00, secondary: 0xFF00_00FF, ternary: None });
+        let _ = t.ed.set_colors(Colors::solid(0xFF00_FF00, 0xFF00_00FF, None));
         t.drag(&[(2, 6), (17, 6)], Button::Left);
         let _ = t.ed.select_tool(ToolId::Eraser);
         // The colour eraser turns only the primary colour (green) into the

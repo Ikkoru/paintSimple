@@ -31,9 +31,24 @@ impl Layer {
         Self { rect, pixels, cover: vec![true; n] }
     }
 
+    /// A layer of `rect` from its pixels and which of them cover, both row
+    /// after row.
+    pub fn from_parts(rect: Rect, pixels: Vec<u32>, cover: Vec<bool>) -> Self {
+        let n = (rect.w.max(0) * rect.h.max(0)) as usize;
+        assert!(pixels.len() == n && cover.len() == n, "a pixel and a cover flag for each pixel of the rectangle");
+        Self { rect, pixels, cover }
+    }
+
     /// The area the layer can cover; nothing outside it is shown.
     pub fn rect(&self) -> Rect {
         self.rect
+    }
+
+    /// Puts the layer's top-left corner at `(x, y)`, pixels unchanged: a
+    /// floating selection being dragged moves without a copy.
+    pub fn move_to(&mut self, x: i32, y: i32) {
+        self.rect.x = x;
+        self.rect.y = y;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -271,6 +286,18 @@ mod tests {
         assert_eq!(row, [1, 1, 7, 7, 1, 1]);
         let runs: Vec<_> = l.runs().map(|(y, x, px)| (y, x, px.to_vec())).collect();
         assert_eq!(runs, vec![(2, 2, vec![7, 7])]);
+    }
+
+    #[test]
+    fn from_parts_and_move_to() {
+        let mut l = Layer::from_parts(Rect::new(0, 0, 2, 2), vec![1, 2, 3, 4], vec![true, false, false, true]);
+        assert_eq!((l.get(0, 0), l.get(1, 0), l.get(1, 1)), (Some(1), None, Some(4)));
+        l.move_to(-1, 5);
+        assert_eq!(l.rect(), Rect::new(-1, 5, 2, 2));
+        assert_eq!((l.get(-1, 5), l.get(0, 6), l.get(0, 0)), (Some(1), Some(4), None));
+        let mut row = [9u32; 3];
+        l.compose_row(6, -1, &mut row);
+        assert_eq!(row, [9, 4, 9]);
     }
 
     #[test]

@@ -20,14 +20,14 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateCompatibleDC, DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteDC, DrawTextW, EndPaint, GetMonitorInfoW, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DeleteDC, DrawTextW, EndPaint, GdiFlush, GetMonitorInfoW, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -37,9 +37,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, IDC_ARROW, KillTimer, LoadCursorW,
     MA_NOACTIVATE, RegisterClassExW, SPI_GETMENUSHOWDELAY, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetCursor, SetTimer, ShowWindow, SystemParametersInfoW, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SetCursor, SetTimer, ShowWindow, SystemParametersInfoW, ULW_OPAQUE, UpdateLayeredWindow, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -1136,8 +1136,7 @@ fn sync(eff: Effects) {
         let _ = unsafe { DestroyWindow(h) };
     }
     for h in plan.invalidate {
-        // SAFETY: only queues a paint.
-        let _ = unsafe { InvalidateRect(Some(h), None, false) };
+        present_popup(h);
     }
     for (id, r) in plan.create {
         if let Some(h) = create_popup(plan.main, r) {
@@ -1145,11 +1144,11 @@ fn sync(eff: Effects) {
                 let hot = g.m.popups.iter().find(|p| p.id == id).and_then(|p| p.hot);
                 g.shown.windows.push((id, h, hot));
             });
-            // SAFETY: our popup; it paints from the state registered above.
-            unsafe {
-                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-                let _ = windows::Win32::Graphics::Gdi::UpdateWindow(h);
-            }
+            // Its picture first, from the state registered above: a
+            // layered window shows nothing until it has one.
+            present_popup(h);
+            // SAFETY: our popup.
+            let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
         }
     }
     match plan.capture {
@@ -1221,13 +1220,18 @@ fn sync(eff: Effects) {
     }
 }
 
+/// A menu's window, hidden until shown. It is layered, its picture set
+/// whole with UpdateLayeredWindow ([`present_popup`]): a newly shown
+/// window that paints on WM_PAINT reaches the screen one refresh later
+/// than a layered one, which opens as soon as a native menu does
+/// (research/measurements.md, Menus).
 fn create_popup(owner: HWND, r: RECT) -> Option<HWND> {
     // SAFETY: a registered class; the owner is our main window, which
     // keeps the popup above it. The popup never activates, so the focus
     // stays with the owner.
     let h = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             MENU_CLASS,
             None,
             WS_POPUP,
@@ -1500,25 +1504,51 @@ pub fn paint_bar(buf: &mut Backbuffer, r: RECT, t: &Theme, dirty: RECT) {
     });
 }
 
-fn paint_popup(hwnd: HWND) {
-    let mut ps = PAINTSTRUCT::default();
-    // SAFETY: `ps` is a local; EndPaint is called on every path.
-    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+/// Draws popup `hwnd` from the menu state and hands the whole picture to
+/// DWM: a layered window keeps the last one it was given, so this runs
+/// whenever the popup changes, in place of a WM_PAINT.
+fn present_popup(hwnd: HWND) {
     with(|g| {
         let Some(&(id, _, _)) = g.shown.windows.iter().find(|w| w.1 == hwnd) else { return };
         let Some(p) = g.m.popups.iter().find(|p| p.id == id) else { return };
         let t = g.shared.theme();
         g.buf.reserve(p.geom.w, p.geom.h);
         draw_popup(&mut g.buf, p, t, g.m.scale().max(1), g.font);
-        g.buf.blit(hdc, rc(0, 0, p.geom.w, p.geom.h));
+        let size = SIZE { cx: p.geom.w, cy: p.geom.h };
+        let from = POINT::default();
+        // SAFETY: our layered popup. GdiFlush finishes the text GDI drew
+        // into the buffer, whose bitmap is at least `size` and is read
+        // from its top left; ULW_OPAQUE takes no blend, and leaving the
+        // destination out keeps the window where it is.
+        unsafe {
+            let _ = GdiFlush();
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                None,
+                Some(&size),
+                Some(g.buf.dc()),
+                Some(&from),
+                COLORREF(0),
+                None,
+                ULW_OPAQUE,
+            );
+        }
     });
-    // SAFETY: pairs the BeginPaint above.
-    let _ = unsafe { EndPaint(hwnd, &ps) };
 }
 
 extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_PAINT => paint_popup(hwnd),
+        // A layered window's picture comes from present_popup; a paint
+        // request is only validated.
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: `ps` is a local; EndPaint pairs BeginPaint.
+            unsafe {
+                let _ = BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+            }
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {

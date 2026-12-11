@@ -587,6 +587,12 @@ def run_navigation(app, run):
     run.expect(not app.popups(), "Alt closes the menus")
     # The mouse: moving along the bar switches the open menu.
     app.click_title(0)
+    # A layered menu window, its picture set before it shows, reaches
+    # the screen a refresh sooner than one painted on WM_PAINT, which
+    # only a timing shows (research/measurements.md, Menus).
+    GWL_EXSTYLE, WS_EX_LAYERED = -20, 0x00080000
+    u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+    run.expect(bool(u32.GetWindowLongW(app.popups()[0], GWL_EXSTYLE) & WS_EX_LAYERED), "a menu's window is layered")
     file_left = appdrive.window_rect(app.popups()[0])[0]
     app.hover_title(view)
     pops = app.popups()

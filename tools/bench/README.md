@@ -62,6 +62,8 @@ Commands, `psh action`, 10 runs: the fill tool chosen first (paintSimple: its to
 
 Settle long enough for the slowest program to finish and undo: 800 ms for paintSimple, 1000-5000 ms for the others (`--settle-ms`), and give dialogs a `--gap-ms` of 500 or more.
 
+A menu opening, click on its title to the menu on screen, `psh action --runs 120 --settle-ms 500 --after esc`: paintSimple with `--class paintSimple.Main --click 14,10 --probe 1,107` (File's title, and a point on the left edge of its menu, which a grab with the menu open shows), on a new picture. [menu_ref.py](menu_ref.py) opens reference windows that show a popup in each way a program can, a native popup menu among them; its docstring has their psh command.
+
 Things that change the result if missed:
 
 - **The probe must not be under a dialog**, or the run ends when the dialog closes. Paint also dims its picture behind a dialog; where a dialog takes part, run once with `--verbose`, read the colour the probe ends on with `bench.py grab --pixel`, and give it as `--expect`.

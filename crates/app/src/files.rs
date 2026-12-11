@@ -186,7 +186,7 @@ pub fn placement() -> Option<Placement> {
 
 /// The window exists and has painted: results of jobs can come back to
 /// it, the timer starts, and a crash-recovery copy left by an earlier run
-/// is looked for.
+/// is looked for, to be offered on the timer's first tick.
 pub fn window_started(main: HWND) {
     jobs::set_main_window(main);
     // SAFETY: a timer on our own window; it posts WM_TIMER.
@@ -194,14 +194,7 @@ pub fn window_started(main: HWND) {
     let Some((dir, id)) = with(|s| s.recovery_dir.clone().map(|d| (d, s.recovery_id.clone()))).flatten() else {
         return;
     };
-    jobs::spawn(
-        Com::No,
-        move || recovery::scan(&dir, &id),
-        |found| {
-            with(|s| s.offer = found);
-            offer_recovery();
-        },
-    );
+    jobs::spawn(Com::No, move || recovery::scan(&dir, &id), |found| _ = with(|s| s.offer = found));
 }
 
 /// The timer: writes or removes the crash-recovery copy, and makes a

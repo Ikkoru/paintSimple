@@ -300,9 +300,10 @@ fn direct(info: &Info, data: &[u8], stride: usize, img: &mut Pixels, mode: Mode)
 }
 
 /// RLE4, RLE8 or RLE24: runs and literal stretches of pixels, ended by
-/// end-of-line, end-of-bitmap and delta escapes. `value` reads one
-/// literal or run value: a palette index (RLE4's carries two) or a
-/// colour.
+/// end-of-line, end-of-bitmap and delta escapes. `value` reads a run's
+/// value (RLE4's byte carries two palette indices) and each literal of
+/// RLE8 and RLE24: a palette index or a colour. RLE4's literals are
+/// nibbles, read here without `value`.
 fn rle(
     info: &Info,
     data: &[u8],
@@ -423,7 +424,7 @@ fn v5_header(w: u32, h: u32) -> Vec<u8> {
     for m in [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000] {
         v.extend_from_slice(&m.to_le_bytes());
     }
-    // LCS_sRGB: no endpoints or gamma follow.
+    // LCS_sRGB: the endpoints and gamma that follow are ignored, so zero.
     v.extend_from_slice(b"BGRs");
     v.extend_from_slice(&[0; 36 + 12]);
     // LCS_GM_IMAGES, no profile.

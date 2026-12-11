@@ -65,7 +65,8 @@ pub fn decode(bytes: &[u8]) -> Result<Pixels, Error> {
         let e = r.take(16)?;
         let size = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
         let at = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
-        // Some writers understate the last entry's size: take what is there.
+        // Some writers give the last entry a size that runs past the end
+        // of the file: take what is there.
         let Some(data) = bytes.get(at..at.saturating_add(size).min(bytes.len())) else { continue };
         if let Some((area, bpp)) = measure(data) {
             entries.push(Entry { data, area, bpp });

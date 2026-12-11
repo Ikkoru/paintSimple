@@ -2,7 +2,9 @@
 //! (see `panel`), modal to the main window, and message boxes.
 //!
 //! Each dialog function runs its own modal loop and returns what the
-//! user chose, `None` on Cancel; the caller applies it. The dialogs'
+//! user chose, `None` on Cancel, for the caller to apply; the threshold
+//! dialog applies as its slider moves, and `history` opens the modeless
+//! History tool window (`toolwin`). The dialogs'
 //! fields, limits and behaviour follow jspaint's (`src/functions.js`:
 //! `show_custom_zoom_window`, `image_flip_and_rotate`,
 //! `image_stretch_and_skew`, `image_attributes`,
@@ -31,10 +33,8 @@ use crate::panel::{self, Action, Art, Control, Event, Form, IDCANCEL, IDOK, Item
 use crate::widgets::{Filter, format_number};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "the file flows' prompts and errors use the rest as they are built")]
 pub enum Buttons {
     Ok,
-    OkCancel,
     YesNo,
     YesNoCancel,
 }
@@ -119,7 +119,6 @@ pub fn message_box(owner: HWND, title: &str, text: &str, buttons: Buttons, icon:
     };
     let labels: &[(u32, &str)] = match buttons {
         Buttons::Ok => &[(IDOK, "OK")],
-        Buttons::OkCancel => &[(IDOK, "OK"), (IDCANCEL, "Cancel")],
         Buttons::YesNo => &[(IDYES, "&Yes"), (IDNO, "&No")],
         Buttons::YesNoCancel => &[(IDYES, "&Yes"), (IDNO, "&No"), (IDCANCEL, "Cancel")],
     };
@@ -316,8 +315,11 @@ impl Logic for FlipLogic {
                     };
                     rotation(deg)
                 };
-                // Turning by an angle grows the picture to hold it.
-                if crate::ui::with_editor(|ed, _| ed.flip_rotate_size(op)) == Some(None) {
+                // Turning by an angle grows the picture to hold it. A whole
+                // turn has no size either, as it changes nothing: OK
+                // closes the dialog and the picture stays as it is.
+                let whole_turn = matches!(op, FlipRotate::RotateDegrees(d) if d.rem_euclid(360.0) == 0.0);
+                if !whole_turn && crate::ui::with_editor(|ed, _| ed.flip_rotate_size(op)) == Some(None) {
                     let field = if matches!(op, FlipRotate::RotateDegrees(_)) { ANGLE_FIELD } else { ROTATE };
                     return alert_later(form.hwnd, too_large(), field);
                 }
@@ -329,7 +331,8 @@ impl Logic for FlipLogic {
     }
 }
 
-/// A typed angle: a whole number of quarter turns is the exact turn.
+/// A typed angle: one, two or three quarter turns are the exact turn; a
+/// whole number of whole turns stays an angle, which changes nothing.
 fn rotation(deg: f64) -> FlipRotate {
     let r = deg.rem_euclid(360.0);
     match r {
@@ -587,7 +590,8 @@ pub fn attributes(owner: HWND, current: Attributes) -> Option<Attributes> {
 // ---- Image > Attributes > Black and white: the threshold.
 
 const SLIDER: u32 = 10;
-/// The slider's thumb travels between its ends less half a thumb.
+/// The slider control's width; its thumb's centre travels between the
+/// ends less half a thumb.
 const SLIDER_W: i32 = 220;
 
 struct ThresholdLogic {

@@ -58,7 +58,7 @@ pub enum Command {
     InstallIntegration,
     UninstallIntegration,
     About,
-    // Keyboard only (jspaint's Ctrl+, and Ctrl+.).
+    // Keyboard only: jspaint's Ctrl+, and Ctrl+., and Ctrl+[ and Ctrl+].
     RotateLeft,
     RotateRight,
 }
@@ -287,8 +287,9 @@ pub fn accelerator(vk: u16, m: KeyMods) -> Option<Command> {
     })
 }
 
-/// Every command a menu holds, depth first.
-#[cfg_attr(not(test), expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built"))]
+/// Every item of every menu with its menu's name; a submenu's items
+/// come before the submenu.
+#[cfg(test)]
 pub fn all_items() -> Vec<(&'static str, Item)> {
     fn walk(path: &'static str, items: &'static [Item], out: &mut Vec<(&'static str, Item)>) {
         for &it in items {
@@ -373,5 +374,6 @@ mod tests {
         assert_eq!(mnemonic("Save &As..."), Some('a'));
         assert_eq!(mnemonic("E&xit"), Some('x'));
         assert_eq!(mnemonic("No mnemonic"), None);
+        assert_eq!(mnemonic("A && B"), None);
     }
 }

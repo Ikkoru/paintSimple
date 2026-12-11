@@ -160,7 +160,7 @@ pub fn showing_bitmap() -> bool {
 /// Shows the picture alone over `main`'s monitor in the desktop colour
 /// `background`. It takes the activation only from an active `main`, so
 /// a test driving a window in the background leaves the foreground
-/// alone; keys then reach `main`, which hands them to [`close_bitmap`].
+/// alone; keys then reach `main`, which hands them to [`bitmap_input`].
 pub fn view_bitmap(main: HWND, background: u32) {
     if showing_bitmap() {
         return;

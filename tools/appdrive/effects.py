@@ -13,7 +13,9 @@ view's pixels and the window's rectangles:
 - Attributes > Black and white asks for a threshold: the slider's right
   end turns white black, its left end keeps it white, Cancel restores
   the colours.
-- Edit Colors: a basic colour chosen and OK becomes the colour drawn.
+- Edit Colors: a basic colour chosen and OK becomes the colour drawn,
+  from the menu and from a swatch pressed twice (for the slot the press
+  sets); presses on two swatches open nothing.
 - The caption: a double-click and the maximise button maximise, the
   close button closes.
 - Fullscreen (F11) and back, from a normal and from a maximised window:
@@ -98,6 +100,29 @@ def image_dialogs(run):
         after = (pixel(app, 20, 10), pixel(app, w - 1 - 20, 10))
         run.check("Flip horizontal mirrors the picture", before[0] != WHITE and after == (WHITE, before[0]), f"{before} -> {after}")
 
+        # A whole turn typed as the angle: OK closes, nothing changes and
+        # no message box says the picture would be too large.
+        shown = len(app.messages())
+        d = app.open_dialog("flip-rotate")
+        app.click(d, *dialog_point(app, 58 + 22, 136 + 10))  # ANGLE_FIELD
+        app.char(d, "360")
+        app.key(VK_RETURN, hwnd=d)
+        try:
+            app.wait_closed(d, timeout=2.0)
+            closed = True
+        except RuntimeError:
+            closed = False
+        time.sleep(0.3)
+        # A dialog's own message shows even unattended, over the dialog;
+        # one from the app is logged and answered at once.
+        said = app.messages()[shown:] + [b for b in app.windows(DIALOG) if b != d]
+        for b in said[len(app.messages()[shown:]) :]:
+            close_dialog(app, b, VK_RETURN)
+        if not closed:
+            close_dialog(app, d, VK_ESCAPE)
+        same = (pixel(app, 20, 10), pixel(app, w - 1 - 20, 10)) == after
+        run.check("A 360-degree turn closes the dialog and changes nothing", closed and not said and same, f"closed {closed}, messages {said}, same {same}")
+
         d = app.open_dialog("stretch-skew")
         app.char(d, "50")
         close_dialog(app, d, VK_RETURN)
@@ -176,6 +201,25 @@ def colors_and_caption(run):
         close_dialog(app, d, VK_RETURN)
         app.stroke([(100, 100), (160, 100)])
         run.check("Edit Colors: the chosen colour draws", pixel(app, 130, 100) == (255, 0, 0), f"{pixel(app, 130, 100)}")
+        # A swatch pressed twice with the right button: Edit Colors on it,
+        # whose OK sets the background colour, which the right button draws.
+        app.pick_color(2, right=True)
+        app.pick_color(2, right=True)
+        try:
+            d = app.wait_window(DIALOG, timeout=3.0)
+        except RuntimeError:
+            d = None
+        run.check("A swatch pressed twice opens Edit Colors", d is not None)
+        if d is not None:
+            app.click(d, *dialog_point(app, BASIC_GRID[0] + 10, BASIC_GRID[1] + PITCH[1] + 8))
+            close_dialog(app, d, VK_RETURN)
+            app.stroke([(100, 120), (160, 120)], right=True)
+            got = pixel(app, 130, 120)
+            run.check("A swatch pressed twice: Edit Colors sets the slot", got == (255, 0, 0), f"{got}")
+        app.pick_color(3)
+        app.pick_color(4)
+        time.sleep(0.6)
+        run.check("Presses on two swatches open no dialog", not app.windows(DIALOG))
 
         r = wt.RECT()
         u32.GetWindowRect(app.main, ctypes.byref(r))

@@ -544,8 +544,8 @@ impl Menus {
         }
     }
 
-    /// Highlights entry `k` of the menu at `level`, which must be the last
-    /// open, and runs it: a command closes the menus and is returned, a
+    /// Closes the menus below `level`, highlights its entry `k` and runs
+    /// it: a command closes the menus and is returned, a
     /// submenu opens with its first item highlighted, a greyed item does
     /// nothing.
     fn choose(&mut self, level: usize, k: usize, env: &dyn Env) -> Effects {
@@ -621,7 +621,8 @@ impl Menus {
         }
     }
 
-    /// The pointer left the main window while the menus are not active.
+    /// The pointer left the main window: the bar's hover highlight goes,
+    /// unless the menus are active.
     pub fn leave(&mut self) {
         self.last = None;
         if !self.active {
@@ -1348,8 +1349,9 @@ pub fn timer() {
 }
 
 /// `WM_KEYDOWN` or `WM_SYSKEYDOWN` in the main window. Returns whether
-/// the menus took it: Alt and F10 (which Windows sends as system keys)
-/// and, while the menus are active, every key.
+/// the menus took it: F10 without Shift always, and every key while the
+/// menus are active. Otherwise Alt's press goes on to the default
+/// handler, and its release ([`key_up`]) gives the bar the focus.
 pub fn key_down(vk: u16, lp: LPARAM) -> bool {
     let repeat = lp.0 & (1 << 30) != 0;
     let Some(active) = with(|g| {

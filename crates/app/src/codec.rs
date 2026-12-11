@@ -1,15 +1,18 @@
 //! Reading and writing image files: WIC for every codec Windows has, own
 //! code for what WIC lacks (PLAN.md, Read formats and Save formats).
 //!
-//! Reading tells the format by content, the extension only breaking a
-//! tie: BMP, icons and cursors go to this module's readers first (they
-//! read alpha as jspaint does and open an icon's largest image), with
-//! WIC as the fallback; anything else WIC recognises goes to WIC, which
-//! applies the EXIF orientation; what neither recognises goes to the
-//! reader its extension names. JPEG XL, WebP, HEIF and AVIF open only
-//! through WIC codecs that come from Microsoft Store extensions; where
-//! one is missing, the message says so. Every fully transparent pixel
-//! opens as 0x00000000, whatever colour the file stores under it.
+//! Reading tells the format by content, the extension only as a last
+//! resort. Content one of this module's readers recognises (BMP, icons
+//! and cursors, animated cursors, ICNS, Photoshop, OpenEXR, QOI, Radiance
+//! HDR, PCX and DCX, Netpbm, SVG and SVGZ, Targa with a version-2 footer)
+//! goes to that reader first, with WIC as the fallback; for BMP and
+//! icons, which WIC reads too, this keeps jspaint's reading of alpha and
+//! opens an icon's largest image. Anything else goes to WIC, which
+//! applies the EXIF orientation; when WIC cannot read it, the reader its
+//! extension names tries. JPEG XL, WebP, HEIF and AVIF open only through
+//! WIC codecs that come from Microsoft Store extensions; where one is
+//! missing, the message says so. Every fully transparent pixel opens as
+//! 0x00000000, whatever colour the file stores under it.
 //!
 //! Writing encodes in memory, then writes the file in one call, in
 //! place: a failed encoding leaves the old file untouched, and the file
@@ -44,8 +47,8 @@ use paint_core::editor::Pixels;
 /// Paint's message for a file it cannot read.
 pub const NOT_A_PICTURE: &str = "This is not a valid bitmap file, or its format is not currently supported.";
 
-/// The largest file read: a bigger one could not hold a picture under
-/// the pixel cap in any format read here.
+/// The largest file read: the whole file is read into memory first, and
+/// a bigger one is refused as too large.
 const MAX_FILE_BYTES: u64 = 4 << 30;
 
 /// Why a reader or writer failed.
@@ -56,7 +59,8 @@ enum Error {
     Bad(#[expect(dead_code, reason = "read through Debug")] &'static str),
     /// No installed WIC codec recognises the file.
     NoDecoder,
-    /// Over the pixel cap, or out of memory.
+    /// Over a size limit (the pixel cap, `MAX_FILE_BYTES`, SVGZ's inflated
+    /// size, an encoded file of 4 GiB or more), or out of memory.
     TooLarge,
     /// A sentence for the message box.
     Message(String),
@@ -122,7 +126,8 @@ pub enum SaveFormat {
     /// BMP, 32 bits with alpha.
     Bmp32,
     Jpeg,
-    /// GIF: 255 colours and one transparent.
+    /// GIF: 256 colours, or 255 and one transparent when a pixel is under
+    /// half alpha.
     Gif,
     /// TIFF, LZW-compressed, alpha kept.
     Tiff,
@@ -169,10 +174,11 @@ const WIC_TYPES: &[(&str, &[&str])] =
 
 /// File > Open's types, one per readable format, as the dialog's line and
 /// its patterns: ("PNG (*.png)", "*.png"), several patterns joined by
-/// `;`. Paint's own five come first, then every other format read here or
-/// by a WIC codec installed on this PC, by name; each extension appears
-/// once. The dialog adds "All Picture Files" before them and "All Files"
-/// after; Explorer's Open With list takes the extensions from here too.
+/// `;`. Bitmaps, JPEG, GIF, TIFF, PNG, and icons and cursors come first,
+/// in that order, then every other format read here or by a WIC codec
+/// installed on this PC, by name; each extension appears once. The
+/// dialog adds "All Picture Files" before them and "All Files" after;
+/// Explorer's Open With list takes the extensions from here too.
 /// Enumerating the codecs takes COM and a registry walk, so the list is
 /// built once.
 pub fn open_types() -> Vec<(String, String)> {
@@ -225,7 +231,9 @@ fn build_open_types(decoders: Vec<wic::Codec>) -> Vec<(String, Vec<String>)> {
     types
 }
 
-/// A format told by its first bytes.
+/// A format this module reads itself, as `sniff` tells it from a file's
+/// content (Targa's from the footer at its end) or `kind_for_extension`
+/// from its extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Bmp,
@@ -385,8 +393,8 @@ pub fn decode_file(path: &Path) -> Result<Decoded, String> {
     decode_any(&bytes, ext.as_deref()).map(finish).map_err(Error::opening)
 }
 
-/// Reads an image file's bytes (a clipboard's PNG, a dropped file's
-/// contents): `decode_file` without an extension to fall back on.
+/// Reads an image file's bytes (a clipboard's PNG): `decode_file`
+/// without an extension to fall back on.
 pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded, String> {
     decode_any(bytes, None).map(finish).map_err(Error::opening)
 }

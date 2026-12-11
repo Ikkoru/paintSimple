@@ -32,9 +32,9 @@ fn side(kind: &[u8]) -> Option<u32> {
 }
 
 /// `count` planes of `n` bytes in the format's run-length coding, each
-/// plane coded on its own: a byte below 128 starts n + 1 literal bytes,
-/// one from 128 a run of n - 125 copies of the next byte. A run past a
-/// plane's end is cut there.
+/// plane coded on its own: a control byte `b` below 128 starts b + 1
+/// literal bytes, one from 128 a run of b - 125 copies of the next byte.
+/// A run past a plane's end is cut there.
 fn unpack(src: &[u8], n: usize, count: usize) -> Result<Vec<u8>, Error> {
     let mut out = Vec::with_capacity(n * count);
     let mut i = 0;
@@ -172,7 +172,8 @@ mod tests {
 
     #[test]
     fn rgb_with_mask_and_argb() {
-        // is32: R a run of 256 x 200 (as runs of 130 and 126), G and B literals of zeros in runs.
+        // is32: each plane 256 copies of one value (runs of 130 and
+        // 126): R 200, G 0, B 7.
         let mut rle = Vec::new();
         for v in [200u8, 0, 7] {
             rle.extend_from_slice(&[255, v, 251, v]);

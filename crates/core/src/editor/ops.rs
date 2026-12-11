@@ -415,9 +415,10 @@ impl Editor {
     /// starts again from it, as the step "New", which is the saved state.
     /// What was pending (a floating selection, a text box, a polygon or
     /// curve in progress, a press) goes without being written. The colours
-    /// go back to black on white (jspaint's `reset_selected_colors`);
-    /// black-and-white mode stays for a picture of at most two colours and
-    /// ends for any other. `transparent` sets the document's mode, as
+    /// go back to black on white, or to the palette's base colours when
+    /// black-and-white mode stays or ends (jspaint's
+    /// `reset_selected_colors`); that mode stays for a picture of at most
+    /// two colours and ends for any other. `transparent` sets the document's mode, as
     /// opening an image with translucent pixels does in jspaint. The
     /// history's memory budget carries over.
     pub fn replace_document(&mut self, doc: Document, transparent: bool) -> Response {
@@ -639,7 +640,8 @@ mod tests {
         let mut want = t.ed.colorbox.converting.as_ref().unwrap().1.clone();
         transform::threshold(&mut want, 0.3);
         assert_eq!(t.ed.doc.pixels(), &want[..]);
-        // Undone from elsewhere, Cancel puts the picture back as a step.
+        // Once another step follows it, Cancel puts the picture back as a
+        // step of its own.
         let _ = t.ed.undo();
         let _ = t.ed.redo();
         t.drag(&[(0, 0)], Button::Left);

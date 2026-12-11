@@ -1,8 +1,9 @@
 //! paintSimple's platform-free core: the document's pixels and dirty
 //! tracking, view geometry (zoom and scroll), coverage masks, rasterisers,
-//! fills, brushes, undo history, colour reduction for palette formats and
-//! the editor that runs the tools on them. Nothing here touches Win32, so all of it runs under `cargo test`;
-//! the GDI comparisons live in `crates/gdi-oracle`.
+//! fills, brushes, undo history, the clipboard's bitmaps (`dib`), palette
+//! files, colour reduction for palette formats and the editor that runs
+//! the tools on them. Nothing here touches Win32, so all of it runs under
+//! `cargo test`; the GDI comparisons live in `crates/gdi-oracle`.
 #![forbid(unsafe_code)]
 
 pub mod brush;

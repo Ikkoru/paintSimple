@@ -25,7 +25,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use paint_core::editor::{ColorSlot, Colors, Cursor, FlipRotate, MARK_MARGIN};
+use paint_core::editor::{ColorSlot, Colors, Cursor, FlipRotate, MARK_MARGIN, Swatch};
 use paint_core::{Button, Editor, Key, Mods, Pointer, Rect, Response, ToolId, Turn, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
@@ -37,9 +37,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
+    GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT,
+    VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
@@ -72,8 +72,6 @@ pub const WM_APP_FLIP_READY: u32 = WM_APP + 1;
 /// From the render thread: the swap chain could not be made or failed;
 /// wParam is the HRESULT.
 pub const WM_APP_FLIP_FAILED: u32 = WM_APP + 2;
-/// From the render thread: the present mode changed.
-pub const WM_APP_STATUS: u32 = WM_APP + 3;
 
 const MAIN_CLASS: PCWSTR = w!("paintSimple.Main");
 const AREA_CLASS: PCWSTR = w!("paintSimple.CanvasArea");
@@ -116,8 +114,8 @@ struct App {
     flip: Flip,
     /// The image pixel under the pointer, while it is over the image.
     cursor: Option<(i32, i32)>,
-    /// The pointer is over the view: the status bar shows the tool's
-    /// description instead of the presenter's state.
+    /// The pointer is over the view: the status bar shows the editor's
+    /// status text (the tool's description by default); off it, none.
     over_view: bool,
     tracking_leave: bool,
     /// The tool button (`chrome::TOOLS` for Zoom To Window) under the
@@ -141,7 +139,8 @@ struct App {
     area_buf: Backbuffer,
     /// While the menus are active, what the status bar shows instead.
     menu_status: Option<&'static str>,
-    /// View > Tool Box, Color Box, Status Bar and Text Toolbar.
+    /// What the View menu shows: the boxes, the status bar, the tool
+    /// windows and fullscreen.
     parts: Parts,
 }
 
@@ -176,6 +175,9 @@ thread_local! {
     static WINDOW_FLAGS: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     /// A history compression job is on a worker (`compress_history`).
     static COMPRESSING: Cell<bool> = const { Cell::new(false) };
+    /// The last press on a swatch: its index, whether it was the right
+    /// button, and when (`swatch_double_click`).
+    static LAST_SWATCH: Cell<Option<(usize, bool, Instant)>> = const { Cell::new(None) };
 }
 
 /// The most uncompressed bytes one history compression job takes, so a
@@ -771,7 +773,6 @@ fn on_flip_done(failed: Option<i32>) {
             // GDI takes over; repaint what the swap chain showed.
             invalidate(a.view_hwnd, None);
         }
-        a.invalidate_status();
         a.args.exit_after_first_frame.then_some(a.main)
     })
     .flatten();
@@ -786,6 +787,8 @@ enum Then {
     /// The view's zoom changed.
     Zoomed,
     Apply(Response),
+    /// Edit Colors on swatch `.0` for slot `.1` (`edit_swatch`).
+    EditSwatch(usize, ColorSlot),
 }
 
 /// Chooses item `i` of the options box's chooser, unless it is chosen
@@ -808,8 +811,31 @@ fn after_chrome(then: Option<Then>) {
     match then {
         Some(Then::Zoomed) => zoomed(),
         Some(Then::Apply(r)) => apply(r),
+        Some(Then::EditSwatch(i, slot)) => edit_swatch(i, slot),
         None => {}
     }
+}
+
+/// A swatch pressed twice with the same button within the system's
+/// double-click time: Edit Colors on it, and OK sets it and the slot the
+/// press chooses, as jspaint's colour box does (`$ColorBox.js`).
+fn edit_swatch(i: usize, slot: ColorSlot) {
+    let Some(Some(initial)) = with_editor(|ed, _| ed.palette().get(i).map(Swatch::color)) else { return };
+    if let Some(c) = dialogs::edit_colors(main_window(), initial) {
+        editor_do(|ed, _| ed.edit_color(i, slot, c));
+    }
+}
+
+/// Whether a press on swatch `i` with the right button or not repeats
+/// the last press on the colour box soon enough to be a double click;
+/// records it as the last press either way, and a double click as none.
+fn swatch_double_click(i: usize, right: bool) -> bool {
+    // SAFETY: no arguments.
+    let limit = std::time::Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+    let now = Instant::now();
+    let double = LAST_SWATCH.get().is_some_and(|(j, r, t)| j == i && r == right && now - t <= limit);
+    LAST_SWATCH.set(if double { None } else { Some((i, right, now)) });
+    double
 }
 
 fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
@@ -820,6 +846,16 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
             choose_option(a, a.chooser(), i)
         }
         Hit::Swatch(i) => {
+            // The first press already chose the colour; Edit Colors, like
+            // the menu's, waits while a file is read or written.
+            if swatch_double_click(i, right) && !files::busy() {
+                let slot = match (ctrl, right) {
+                    (true, _) => ColorSlot::Ternary,
+                    (false, false) => ColorSlot::Primary,
+                    (false, true) => ColorSlot::Secondary,
+                };
+                return Some(Then::EditSwatch(i, slot));
+            }
             let mut ed = a.shared.editor.lock().unwrap();
             let button = if right { Button::Right } else { Button::Left };
             Some(Then::Apply(ed.pick_swatch(i, button, ctrl)))
@@ -1330,12 +1366,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_DPICHANGED => on_dpi_changed(wp, lp),
         WM_APP_FLIP_READY => on_flip_done(None),
         WM_APP_FLIP_FAILED => on_flip_done(Some(wp.0 as u32 as i32)),
-        WM_APP_STATUS => {
-            with_app(|a| a.invalidate_status());
-        }
         jobs::WM_APP_JOB_DONE => jobs::run_finished(),
         WM_TIMER if wp.0 == files::TIMER => files::on_timer(),
-        // The close box, Alt+F4 and File > Exit: `files::exit` asks to save
+        // The close box, Alt+F4 and `--exit-after-first-frame`: `files::exit`,
+        // which File > Exit runs too, asks to save
         // and destroys the window itself.
         WM_CLOSE => {
             files::exit();

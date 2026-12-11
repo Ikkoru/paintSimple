@@ -1,5 +1,6 @@
 //! The logic of the self-drawn controls that is independent of windows:
-//! a single-line text field's editing and a scroll bar's arithmetic.
+//! a single-line text field's editing, a scroll bar's arithmetic and
+//! how a field shows a number ([`format_number`]).
 //! `panel` draws them and feeds them input.
 
 /// Which characters a [`TextField`] accepts.
@@ -256,8 +257,8 @@ impl ScrollBar {
         }
     }
 
-    /// The thumb's top and length within a track `track` long, for arrow
-    /// buttons `arrow` long at each end: `(top, len)` from the bar's top.
+    /// The thumb's top and length on a bar `len` long with arrow buttons
+    /// `arrow` long at each end: `(top, len)` from the bar's top.
     pub fn thumb(&self, len: i32, arrow: i32) -> (i32, i32) {
         let track = (len - 2 * arrow).max(0);
         if self.total <= self.page || self.total <= 0 {
@@ -307,17 +308,6 @@ impl ScrollBar {
             ScrollPart::Thumb => {}
         }
     }
-}
-
-/// The mnemonic of a label: the character after its `&`, lower-cased.
-pub fn mnemonic(label: &str) -> Option<char> {
-    let mut it = label.chars();
-    while let Some(c) = it.next() {
-        if c == '&' {
-            return it.next().filter(|&c| c != '&').map(|c| c.to_ascii_lowercase());
-        }
-    }
-    None
 }
 
 /// A number as a field shows it: whole numbers without a point, others
@@ -472,13 +462,5 @@ mod tests {
         assert_eq!(format_number(9.486_111), "9.49");
         assert_eq!(format_number(2.5), "2.5");
         assert_eq!(format_number(-90.0), "-90");
-    }
-
-    #[test]
-    fn mnemonics() {
-        assert_eq!(mnemonic("&Flip horizontal"), Some('f'));
-        assert_eq!(mnemonic("Flip &vertical"), Some('v'));
-        assert_eq!(mnemonic("No mnemonic"), None);
-        assert_eq!(mnemonic("A && B"), None);
     }
 }

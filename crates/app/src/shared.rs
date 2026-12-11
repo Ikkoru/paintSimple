@@ -64,6 +64,8 @@ pub struct Shared {
     /// invisible and skipped.
     pub flip_active: AtomicBool,
     pub quit: AtomicBool,
+    /// The swap chain's last presentation mode ([`PresentMode`]), so
+    /// that the timing log marks only its changes.
     pub present_mode: AtomicU32,
     /// The chosen [`ThemeId`]; the render thread reads the workspace
     /// colour from it.
@@ -150,7 +152,7 @@ pub enum Icons {
 /// Colours named after the Windows system colours that jspaint's schemes
 /// use, as `0xAARRGGBB`.
 #[derive(Clone, Copy, Debug)]
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
+#[expect(dead_code, reason = "InfoWindow, InfoText, Scrollbar and HotTrackingColor are kept with the scheme")]
 pub struct Theme {
     /// ButtonFace.
     pub face: u32,
@@ -186,15 +188,17 @@ pub struct Theme {
     pub inactive_title: u32,
     pub inactive_title_gradient: u32,
     pub inactive_title_text: u32,
-    /// InfoWindow and InfoText: tooltips.
+    /// InfoWindow and InfoText, a tooltip's colours. Kept with the
+    /// scheme: the app shows no tooltips.
     pub info: u32,
     pub info_text: u32,
-    /// Scrollbar: a scroll bar's track.
+    /// Scrollbar. Kept with the scheme: the scroll bars' track is the
+    /// ButtonHilight and ButtonFace dither, as Windows 98 draws it.
     pub scrollbar: u32,
     /// ActiveBorder and InactiveBorder: the window frame.
     pub active_border: u32,
     pub inactive_border: u32,
-    /// HotTrackingColor.
+    /// HotTrackingColor. Kept with the scheme: nothing hot-tracks.
     pub hot_tracking: u32,
     /// Background: the desktop, which View > View Bitmap shows around
     /// the picture.

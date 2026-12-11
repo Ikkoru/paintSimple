@@ -8,7 +8,8 @@
 //! (`src/functions.js`; see THIRD-PARTY-NOTICES.md): a linear timeline
 //! or a tree of every state, the current one bold, those off its branch
 //! grey; choosing one goes to it. The thumbnail follows jspaint's: the
-//! part of the picture the view shows, at 100%.
+//! picture at 100%, a window's worth of it scrolled to the same fraction
+//! as the main view ([`thumbnail_view`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -325,7 +326,7 @@ impl Logic for HistoryLogic {
 }
 
 /// The history's states in the window's order, as jspaint lists them:
-/// each subtree after its children (post-order), then reversed for the
+/// each state after its children (post-order), then reversed for the
 /// tree, or sorted oldest first for the timeline. With each, its depth.
 pub fn history_order<M>(h: &History<M>, tree: bool) -> Vec<(NodeId, i32)> {
     let mut out = Vec::new();
@@ -406,7 +407,8 @@ fn refresh_history(force: bool) {
     });
 }
 
-/// Edit > History: opens the history window, or brings it forward.
+/// Edit > History: opens the history window, or refreshes it when it is
+/// open.
 pub fn show_history(main: HWND) {
     if panel::tool(HISTORY).is_some() {
         refresh_history(true);

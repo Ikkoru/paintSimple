@@ -4,10 +4,12 @@
 //! version-2 footer or by its extension, then by a header that makes
 //! sense.
 //!
-//! Alpha: 16- and 32-bit pixels carry it when the header gives them
-//! attribute bits, unless the version-2 extension area says the channel
-//! holds no alpha (types 0 to 2) or that it is premultiplied (type 4,
-//! undone here). As with BMP, alpha that is zero in every pixel is ignored.
+//! Alpha: 16- and 32-bit colours carry it when the header gives them
+//! attribute bits, unless the version-2 extension area's attributes type
+//! says the channel holds no alpha (types 0 to 2). Type 4 says it is
+//! premultiplied: the alpha is kept and the colours unpremultiplied.
+//! Alpha that is zero in every pixel is ignored, as the BMP reader does
+//! with alpha it does not trust.
 
 use paint_core::editor::Pixels;
 

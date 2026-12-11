@@ -1,10 +1,10 @@
 //! Windows 98 dialog boxes and tool windows, drawn by the program: a
 //! frame, a caption with a close button, and controls (push buttons,
-//! check boxes, radio buttons, group boxes, labels, edit boxes, combo
-//! boxes with drop-down lists, list boxes, toggle buttons, pictures and
-//! areas a dialog draws itself). Every control lives in one window: a
-//! [`Form`] holds them, the focus and the layout; a dialog's [`Logic`]
-//! answers their events.
+//! check boxes, radio buttons, group boxes, labels, separators, edit
+//! boxes, combo boxes with drop-down lists, list boxes, toggle buttons,
+//! pictures and areas a dialog draws itself). Every control lives in one
+//! window: a [`Form`] holds them, the focus and the layout; a dialog's
+//! [`Logic`] answers their events.
 //!
 //! Keyboard handling follows Windows dialogs: Tab and Shift+Tab move
 //! between tab stops, the arrow keys move within a group of radio
@@ -64,11 +64,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::art::Sprite;
+use crate::commands::mnemonic;
 use crate::draw::{
     self, ARROW_DOWN, Align, CAPTION_BUTTON, CHECK_SIZE, Caption, Fonts, Glyph, Painter, RADIO_SIZE,
     SMALL_CAPTION_BUTTON, Surface, contains, height, inset, offset, rc, scaled, width, xywh,
 };
-use crate::widgets::{Filter, ScrollBar, ScrollPart, TextField, mnemonic};
+use crate::widgets::{Filter, ScrollBar, ScrollPart, TextField};
 
 pub const IDOK: u32 = 1;
 pub const IDCANCEL: u32 = 2;
@@ -208,7 +209,7 @@ pub enum Kind {
     Button {
         default: bool,
     },
-    #[expect(dead_code, reason = "no dialog has a check box yet; the framework draws and runs one")]
+    #[expect(dead_code, reason = "no dialog uses a check box; the framework draws and runs one")]
     Check {
         checked: bool,
     },
@@ -296,7 +297,7 @@ impl Control {
         Self::new(id, Kind::Button { default: true }, r, text)
     }
 
-    #[expect(dead_code, reason = "no dialog has a check box yet; the framework draws and runs one")]
+    #[expect(dead_code, reason = "no dialog uses a check box; the framework draws and runs one")]
     pub fn check(id: u32, text: &str, r: (i32, i32, i32, i32), checked: bool) -> Self {
         Self::new(id, Kind::Check { checked }, r, text)
     }
@@ -814,8 +815,7 @@ enum Op {
     CloseDrop,
     Close,
     Later(Box<dyn FnOnce()>),
-    /// Gives activation back to the main window (a tool window's Esc, or
-    /// a font chosen).
+    /// Gives activation back to the main window: Esc in a tool window.
     ReturnFocus,
     Resize,
     Caret(bool),

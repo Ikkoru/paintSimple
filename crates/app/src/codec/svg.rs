@@ -6,7 +6,7 @@
 //! The picture's size is the root element's width and height in CSS
 //! pixels (96 per inch), or its viewBox's size where those are missing or
 //! relative, or 300 x 150 (a browser's size for a picture with neither),
-//! scaled down to fit the size cap.
+//! scaled down to fit both the pixel cap and `MAX_SIDE` on each side.
 //!
 //! d2d1.dll is loaded the first time an SVG opens rather than imported,
 //! so it costs nothing at start-up; it stays loaded after.

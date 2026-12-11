@@ -114,8 +114,8 @@ const FOLDED_W: i32 = 219;
 const OPEN_W: i32 = 445;
 const HEIGHT: i32 = 298;
 
-/// A grid of swatches: its colours in place order (rows of 8), the one
-/// chosen and the one with the keyboard focus.
+/// A grid of swatches in rows of 8: how many rows, and the place with the
+/// keyboard focus. The chosen swatch is `EditColors::selected`.
 struct Grid {
     rows: usize,
     focus: usize,
@@ -134,7 +134,6 @@ struct EditColors {
     /// The pointer is held on the hue/saturation field: its crosshair
     /// hides, as jspaint's does.
     dragging_rainbow: bool,
-    dragging_lum: bool,
     open: bool,
     result: Option<u32>,
 }
@@ -416,8 +415,7 @@ impl Logic for EditColors {
                 self.pick_hue_sat(form, x, y);
                 Action::None
             }
-            (LUM, Event::Mouse(m, _, y)) => {
-                self.dragging_lum = m != Mouse::Up;
+            (LUM, Event::Mouse(_, _, y)) => {
                 self.pick_lum(form, y);
                 Action::None
             }
@@ -461,7 +459,6 @@ pub fn run(owner: HWND, initial: u32) -> Option<u32> {
         basic: Grid { rows: 6, focus: 0 },
         custom: Grid { rows: 2, focus: 0 },
         dragging_rainbow: false,
-        dragging_lum: false,
         open: false,
         result: None,
     };
@@ -571,7 +568,6 @@ mod tests {
             basic: Grid { rows: 6, focus: 0 },
             custom: Grid { rows: 2, focus: 0 },
             dragging_rainbow: false,
-            dragging_lum: false,
             open: false,
             result: None,
         };

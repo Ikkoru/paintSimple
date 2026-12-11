@@ -12,8 +12,10 @@ use super::Error;
 /// gigabytes.
 pub const MAX_PIXELS: u64 = 1 << 28;
 
-/// A zeroed (transparent) buffer for a `w` x `h` image, or `TooLarge`.
-/// The allocation is fallible: a failed one would abort the process.
+/// A zeroed (transparent) buffer for a `w` x `h` image; `Bad` when a
+/// side is 0, `TooLarge` over the pixel cap or when memory runs out. The
+/// allocation is fallible (`try_reserve_exact`): an infallible one that
+/// failed would abort the process.
 pub fn alloc(w: u32, h: u32) -> Result<Vec<u32>, Error> {
     if w == 0 || h == 0 {
         return Err(Error::Bad("empty image"));
@@ -281,7 +283,7 @@ mod tests {
 
     #[test]
     fn shrink_averages_by_coverage_and_alpha() {
-        // 4 x 2 to fit 2: halves, each 2 x 1 block averaged.
+        // 4 x 2 to fit 2: halves, each 2 x 2 block averaged.
         let img = Pixels {
             width: 4,
             height: 2,

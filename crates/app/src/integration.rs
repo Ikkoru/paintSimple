@@ -15,8 +15,9 @@
 //!
 //! Remove deletes exactly these: our value in each `OpenWithProgids`, the
 //! two keys, the `edit` verb if its command runs a paintSimple.exe, and
-//! then any key on those paths left empty. Every function below takes the
-//! root as a parameter, so the tests work on a scratch key.
+//! then any key on those paths left empty. The `_at` functions take the
+//! root as a parameter, so the tests run them on a scratch key;
+//! `install`, `uninstall` and `is_installed` run them on HKCU.
 
 use std::path::Path;
 

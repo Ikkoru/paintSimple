@@ -1,4 +1,4 @@
-//! The behaviour checklist of milestone 4, as replays through the editor's
+//! PLAN.md's behaviour checklist, as replays through the editor's
 //! public API: what the app does with mouse and keys, minus the window.
 //!
 //! Each test is one scenario: a row of jspaint-map section 2 (tools,

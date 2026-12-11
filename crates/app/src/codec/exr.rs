@@ -1,7 +1,8 @@
-//! OpenEXR through the `exr` crate: the first layer's largest resolution
-//! level, RGB(A) or luminance (Y). EXR colour is linear light with
-//! premultiplied alpha; it is unpremultiplied and shown as sRGB with 1.0
-//! as white, brighter values clipped.
+//! OpenEXR through the `exr` crate: the largest resolution level of the
+//! first layer with R, G and B channels (A optional), else of the first
+//! layer with luminance (Y). EXR colour is linear light with premultiplied
+//! alpha; it is unpremultiplied and shown as sRGB with 1.0 as white,
+//! brighter values clipped.
 
 use std::io::Cursor;
 

@@ -17,9 +17,10 @@
 //!
 //! Geometry at 100%, measured from Windows 98 (jspaint's
 //! `images/mspaint-win98-reference.png`): a 4-pixel border (two bevel
-//! rings and two of ButtonFace), an 18-pixel caption, the icon 2 pixels
-//! in, 16 x 14 buttons 2 pixels from the caption's top and right with 2
-//! between Maximise and Close.
+//! rings and two of ActiveBorder, or InactiveBorder while the app is
+//! inactive), an 18-pixel caption, the icon 2 pixels in, 16 x 14
+//! buttons 2 pixels from the caption's top and right with 2 between
+//! Maximise and Close.
 
 use std::cell::Cell;
 
@@ -38,11 +39,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DefWindowProcW, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HICON, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTNOWHERE, HTRIGHT, HTSYSMENU,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, ICONINFO, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE,
-    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCPAINT, WM_SETICON,
-    WM_SETTEXT, WM_SIZE, WM_SYSCOMMAND, WS_CAPTION, WS_VISIBLE,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, ICONINFO, IsZoomed, PostMessageW, SC_CLOSE, SC_MAXIMIZE,
+    SC_MINIMIZE, SC_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCPAINT, WM_SETICON, WM_SETTEXT, WM_SIZE,
+    WM_SYSCOMMAND, WS_CAPTION, WS_VISIBLE,
 };
 use windows::core::BOOL;
 
@@ -68,7 +69,8 @@ pub enum Button {
 
 thread_local! {
     /// Whether the app is the active one: the main window or one of its
-    /// tool windows is active. Every caption of the app draws with it.
+    /// tool windows is active. The main window's caption and border and
+    /// the tool windows' captions draw with it; a dialog keeps its own.
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     /// A caption button held down, and whether the pointer is over it.
     static PRESS: Cell<Option<(Button, bool)>> = const { Cell::new(None) };
@@ -90,7 +92,7 @@ pub struct Geometry {
     /// monitor's work area by the system's frame width.
     pub visible: RECT,
     pub maximized: bool,
-    /// The border's thickness; 0 when maximised.
+    /// The border's thickness; 0 when maximised or hidden (fullscreen).
     pub border: i32,
     pub caption: RECT,
     pub icon: RECT,
@@ -151,8 +153,8 @@ impl Geometry {
         if self.border > 0 {
             let v = &self.visible;
             let b = self.border;
-            // Corners reach along each edge as far as a caption is high,
-            // so they are easy to grab.
+            // Corners reach along each edge as far as the border and the
+            // caption together, so they are easy to grab.
             let corner = (CAPTION + BORDER) * self.scale;
             let (top, bottom) = (y < v.top + b, y >= v.bottom - b);
             let (left, right) = (x < v.left + b, x >= v.right - b);
@@ -225,8 +227,8 @@ pub fn app_active() -> bool {
 
 /// The main window or a tool window gained (`on`) or lost activation;
 /// `other` is the window losing or gaining it in its place. The app
-/// stays active while activation moves among its own windows, and every
-/// caption of it repaints when that changes.
+/// stays active while activation moves among its own windows; when
+/// that changes, the main window's frame and the tool windows repaint.
 pub fn activation_changed(on: bool, other: HWND) {
     let main = MAIN.get();
     let app = on || (!other.is_invalid() && (other == main || crate::panel::is_tool_window(other)));
@@ -376,8 +378,9 @@ fn draw_frame(
     if g.border > 0 {
         let v = sh(g.visible);
         p.window_edge(v);
-        p.frame(draw::inset(v, 2 * s), t.active_border);
-        p.frame(draw::inset(v, 3 * s), t.active_border);
+        let border = if app_active() { t.active_border } else { t.inactive_border };
+        p.frame(draw::inset(v, 2 * s), border);
+        p.frame(draw::inset(v, 3 * s), border);
     }
     let maximize = if g.maximized { Glyph::Restore } else { Glyph::Maximize };
     let caption = Caption {
@@ -460,7 +463,6 @@ pub fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             let g = geometry_at(hwnd, window);
             // SAFETY: as above.
             unsafe { *r = g.client };
-            let _ = size_of::<NCCALCSIZE_PARAMS>();
             Some(LRESULT(0))
         }
         WM_NCHITTEST => {

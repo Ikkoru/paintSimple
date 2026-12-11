@@ -395,8 +395,9 @@ pub fn decoders() -> Result<Vec<Codec>, Error> {
 }
 
 /// A decoder's name as the Open dialog shows it: the format's usual
-/// name for the codecs Windows ships, else the codec's own without
-/// "Decoder".
+/// name for a container format listed here, which covers Windows' own
+/// codecs and the HEIF, WebP and camera RAW extensions; else the codec's
+/// own name without a leading "Microsoft " or a trailing " Decoder".
 fn display_name(container: &GUID, friendly: &str) -> String {
     let known = [
         (GUID_ContainerFormatBmp, "Bitmap"),

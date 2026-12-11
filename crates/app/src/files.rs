@@ -187,8 +187,9 @@ pub fn placement() -> Option<Placement> {
 }
 
 /// The window exists and has painted: results of jobs can come back to
-/// it, the timer starts, and a crash-recovery copy left by an earlier run
-/// is looked for, to be offered on the timer's first tick.
+/// it, the timer starts, and a worker looks for a crash-recovery copy
+/// left by an earlier run, offered on the first tick after it is found
+/// while no file operation runs.
 pub fn window_started(main: HWND) {
     jobs::set_main_window(main);
     // SAFETY: a timer on our own window; it posts WM_TIMER.
@@ -378,7 +379,7 @@ pub fn ask(text: &str, buttons: Buttons, icon: Icon) -> Answer {
     let queued = with(|s| {
         s.test.as_mut().map(|t| {
             let answer = t.answers.pop_front().unwrap_or(match buttons {
-                Buttons::Ok | Buttons::OkCancel => Answer::Ok,
+                Buttons::Ok => Answer::Ok,
                 Buttons::YesNo | Buttons::YesNoCancel => Answer::No,
             });
             if let Some(log) = &t.log

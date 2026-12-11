@@ -439,7 +439,9 @@ pub struct Editor {
     /// The colour box's swatches and black-and-white mode.
     pub(crate) colorbox: colors::State,
     /// The step File > Save last wrote, or the one the document was
-    /// opened or created at; `None` once that step has left the history.
+    /// opened or created at. Ids are never reused, so once the budget
+    /// drops that step no step matches it and the picture counts as
+    /// modified until the next save.
     pub(crate) saved: Option<NodeId>,
 }
 
@@ -668,8 +670,9 @@ impl Editor {
         erase_swatch(self.colors.secondary, self.transparent)
     }
 
-    /// What the eraser writes where one colour is needed: a canvas grown
-    /// by a resize, whose undo step keeps only a colour.
+    /// What the eraser writes where one colour is needed: the colour
+    /// eraser's replacement, and a canvas grown by a resize, whose undo
+    /// step keeps only a colour.
     pub(crate) fn erase_color(&self) -> u32 {
         erase_color(self.colors.secondary.color(), self.transparent)
     }

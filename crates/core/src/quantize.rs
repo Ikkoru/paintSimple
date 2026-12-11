@@ -1,4 +1,5 @@
-//! Colour reduction for the indexed saves (BMP at 1, 4 and 8 bits, GIF).
+//! Colour reduction for the indexed saves (BMP at 1, 4 and 8 bits, GIF),
+//! and the exact palette of a PNG saved with at most 256 colours.
 //!
 //! An image with no more distinct colours than the palette holds keeps
 //! every colour exactly. Otherwise the colours are reduced as jspaint

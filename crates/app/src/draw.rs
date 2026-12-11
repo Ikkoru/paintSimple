@@ -1,8 +1,7 @@
 //! Windows 98 drawing primitives: bevels, captions and their buttons,
 //! check boxes, radio buttons, focus rectangles and text, drawn into an
 //! off-screen DIB section at the integer UI scale and blitted in one go.
-//! The window frame, the dialogs and the tool windows draw with these;
-//! the menus can too.
+//! The window frame, the dialogs and the tool windows draw with these.
 //!
 //! Sizes passed to a [`Painter`] are screen pixels except where a
 //! function says "at 100%": pixel art (glyphs, sprites) is enlarged with
@@ -461,7 +460,8 @@ impl Painter<'_> {
         self.ring(inset(r, s), t.light, t.shadow);
     }
 
-    /// A window's outer edge, two rings: lighter outside than a button's.
+    /// A window's outer edge, Windows' `EDGE_RAISED`: ButtonLight outside
+    /// and ButtonHilight inside, the reverse of [`raised`](Self::raised).
     pub fn window_edge(&mut self, r: RECT) {
         let (s, t) = (self.s, self.t);
         self.ring(r, t.light, t.dk_shadow);
@@ -750,8 +750,8 @@ impl Painter<'_> {
     }
 
     /// A slider (trackbar) with its thumb's top-left at `(x, y)` and its
-    /// channel, 4 pixels tall, under the thumb's middle from `left` to
-    /// `right`.
+    /// channel, 4 pixels tall at 100%, under the thumb's middle from
+    /// `left` to `right`.
     pub fn slider(&mut self, left: i32, right: i32, x: i32, y: i32) {
         let (s, t) = (self.s, self.t);
         self.sunken(rc(left, y + 8 * s, right, y + 12 * s));
@@ -777,7 +777,7 @@ impl Painter<'_> {
     }
 
     /// A group box: the etched frame, its top line through the middle of
-    /// the label, which sits on the face colour 8 pixels in.
+    /// the label, which sits on the face colour 8 pixels in at 100%.
     pub fn group_box(&mut self, r: RECT, label: &str, font: HFONT, line: i32, enabled: bool) {
         let s = self.s;
         let top = r.top + line / 2;

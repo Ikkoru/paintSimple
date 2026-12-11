@@ -422,8 +422,9 @@ fn store_codec_formats() {
     assert_eq!(unreadable(b"plain", Error::NoDecoder).opening(), NOT_A_PICTURE);
 }
 
-/// A JPEG whose EXIF orientation says "rotate 90 degrees clockwise to
-/// view" opens rotated.
+/// A JPEG opens as its EXIF orientation says to view it: 1 as stored, 6
+/// and 8 turned a quarter clockwise and anticlockwise, 3 turned half way
+/// round.
 #[test]
 fn exif_orientation_is_applied() {
     // 16 x 8: red on the left half, blue on the right.

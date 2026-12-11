@@ -39,7 +39,7 @@ use windows::core::{BOOL, Interface, Result};
 use crate::canvas_gpu::{CanvasRenderer, create_device};
 use crate::shared::{PresentMode, Shared};
 use crate::timing;
-use crate::ui::{WM_APP_FLIP_FAILED, WM_APP_FLIP_READY, WM_APP_STATUS};
+use crate::ui::{WM_APP_FLIP_FAILED, WM_APP_FLIP_READY};
 
 /// The windows the presenter needs, as raw handle values: `HWND` is not
 /// `Send`, though a window handle may be used from any thread.
@@ -101,7 +101,7 @@ fn run(shared: &Shared, rx: Receiver<Target>, opts: Options) {
             return;
         }
         // SAFETY: called only from this thread, which owns every object.
-        if let Err(e) = unsafe { p.frame(shared, main) } {
+        if let Err(e) = unsafe { p.frame(shared) } {
             shared.flip_active.store(false, Ordering::Release);
             drop(p);
             post(main, WM_APP_FLIP_FAILED, e.code().0 as u32 as usize);
@@ -244,7 +244,7 @@ impl Presenter {
         }
     }
 
-    unsafe fn frame(&mut self, shared: &Shared, main: HWND) -> Result<()> {
+    unsafe fn frame(&mut self, shared: &Shared) -> Result<()> {
         // SAFETY: called on the owning thread, which owns every object.
         unsafe {
             WaitForSingleObjectEx(self.waitable, 1000, true);
@@ -273,14 +273,14 @@ impl Presenter {
                 self.swap.Present(self.interval, DXGI_PRESENT(0))
             };
             hr.ok()?;
-            self.update_mode(shared, main);
+            self.update_mode(shared);
             Ok(())
         }
     }
 
-    /// Reads how DWM showed the last frames and tells the UI thread when
+    /// Reads how DWM showed the last frames and marks the timing log when
     /// that changes.
-    unsafe fn update_mode(&self, shared: &Shared, main: HWND) {
+    unsafe fn update_mode(&self, shared: &Shared) {
         let Some(media) = &self.media else { return };
         let mut stats = DXGI_FRAME_STATISTICS_MEDIA::default();
         // SAFETY: `stats` is a local the call fills in.
@@ -298,7 +298,6 @@ impl Presenter {
             // In the timing log, the mode changes show whether a measurement
             // ran composed or on an overlay plane.
             timing::mark(mark);
-            post(main, WM_APP_STATUS, 0);
         }
     }
 }

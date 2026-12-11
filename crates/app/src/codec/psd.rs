@@ -110,7 +110,8 @@ pub fn decode(bytes: &[u8]) -> Result<Pixels, Error> {
         }
         _ => return Err(Error::Bad("PSD compression")),
     }
-    // Each sample as 0..1.
+    // Each sample with 1.0 as full: 0..1 at 1, 8 and 16 bits; at 32, the
+    // stored float, unclipped.
     let sample = |c: usize, i: usize| -> f32 {
         let p = &planes[c];
         match depth {
@@ -189,7 +190,8 @@ fn transparent_index(resources: &[u8]) -> Option<u8> {
     None
 }
 
-/// CIELAB (Photoshop's 0..1 encodings of L, a, b; D50) as sRGB bytes.
+/// CIELAB (Photoshop's 0..1 encodings of L, a, b; D50) as sRGB-encoded
+/// channels, each clipped to 0..1 and rounded to a step of 1/255.
 fn lab_to_srgb(l: f32, a: f32, b: f32) -> [f32; 3] {
     let l = l * 100.0;
     let (a, b) = (a * 255.0 - 128.0, b * 255.0 - 128.0);

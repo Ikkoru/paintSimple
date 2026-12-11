@@ -12,8 +12,9 @@
 //!   first clears its coverage (`destination-out`) and then draws the
 //!   colour into the cleared pixels, which replaces them; its fill and
 //!   colour replacement write the colour's bytes directly.
-//! - **The eraser writes the background colour, or `0x00000000` in a
-//!   transparent document** ([`erase_color`]). jspaint's eraser in a
+//! - **The eraser writes the background colour (or its pattern), or
+//!   `0x00000000` in a transparent document** ([`erase_swatch`], and
+//!   [`erase_color`] where one colour is needed). jspaint's eraser in a
 //!   transparent document only clears with `destination-out`, which leaves
 //!   alpha 0 and, since the browser canvas stores premultiplied colour,
 //!   zero colour bytes too. Its colour eraser (the right button) clears the

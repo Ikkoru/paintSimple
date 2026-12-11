@@ -323,7 +323,7 @@ const SUB: i64 = 256;
 /// `i + ceil(min - 0.5)`. The vertices reach the GPU as `Float32Array`
 /// clip coordinates and are snapped to 1/[`SUB`] of a pixel; the snap is
 /// load-bearing: without it some circles from size 51 up gain or lose a
-/// pixel against jspaint's (brush tests, `circles_match_jspaint`). The
+/// pixel against jspaint's (brush tests, `brushes_match_jspaint`). The
 /// edge tests run on the snapped integers, so they are exact. A sample
 /// counts when it is inside the polygon or on a left or top edge (the
 /// top-left rule, in the canvas's y-down coordinates): rows take edges

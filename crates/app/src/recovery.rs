@@ -15,9 +15,9 @@
 //! picture's lock meanwhile, so two programs started together do not both
 //! offer it.
 //!
-//! Writing: one second after each change at the earliest, then once the
-//! history has been still for [`QUIET`], or at the latest [`LONGEST`] after
-//! the first change not yet on disk; never while a stroke is open (the UI
+//! Writing, checked on the one-second timer: once the history has been
+//! still for [`QUIET`], or at the latest [`LONGEST`] after the first
+//! change not yet on disk; never while a stroke is open (the UI
 //! thread copies the pixels, then a worker encodes and writes them, so a
 //! stroke waits for neither).
 

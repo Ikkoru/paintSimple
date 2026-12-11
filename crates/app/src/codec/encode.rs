@@ -21,7 +21,8 @@ fn translucent(img: &Pixels) -> bool {
     img.pixels.iter().any(|&p| p >> 24 != 255)
 }
 
-/// Indices packed `bits` to a byte, high bits first, rows `stride` bytes.
+/// Indices packed `bits` bits each, 8 / `bits` to a byte, high bits
+/// first, rows `stride` bytes.
 fn pack(indices: &[u8], w: u32, bits: u32) -> (u32, Vec<u8>) {
     let stride = (w * bits).div_ceil(8);
     let per_byte = (8 / bits) as usize;
@@ -42,9 +43,10 @@ fn bgr(img: &Pixels) -> Vec<u8> {
     img.pixels.iter().flat_map(|&c| [c as u8, (c >> 8) as u8, (c >> 16) as u8]).collect()
 }
 
-/// The smallest lossless PNG of the three layouts: a palette (1 to 8
-/// bits, its alpha in tRNS) when the picture has at most 256 colours,
-/// else 24 bits, or 32 with alpha when any pixel is translucent.
+/// A lossless PNG in the narrowest layout that holds the picture: a
+/// palette (1 to 8 bits, its alpha in tRNS) when the picture has at most
+/// 256 colours, else 24 bits, or 32 with alpha when any pixel is
+/// translucent.
 pub fn png(img: &Pixels) -> Result<Vec<u8>, Error> {
     let (w, h) = (img.width, img.height);
     if let Some(q) = quantize::exact(&img.pixels, 256) {

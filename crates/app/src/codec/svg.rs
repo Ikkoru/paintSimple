@@ -1,7 +1,9 @@
 //! SVG (and gzipped SVGZ) rasterised by Direct2D's SVG renderer, which
 //! Windows has had since 10 version 1703. It draws shapes, paths,
-//! gradients, clip paths, opacity and embedded images; it has no text,
-//! filters, masks or patterns, which are left out of the picture.
+//! gradients, clip paths, opacity and embedded images. Text is left out,
+//! an element's filter or mask is ignored, so the element is drawn
+//! without it, and a pattern fill comes out black (research/codecs.md,
+//! section 3, has the test picture).
 //!
 //! The picture's size is the root element's width and height in CSS
 //! pixels (96 per inch), or its viewBox's size where those are missing or

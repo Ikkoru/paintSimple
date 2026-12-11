@@ -41,6 +41,17 @@ So `jxl-oxide` was about 1.49 MB, `exr` about 0.51 MB, the SVG reader (Direct2D,
 
 Start-up was measured with `psh startup` (GDI presenter, 15 runs after 2 warm-ups, three rounds alternating the builds): the 2,956,288-byte build against the codec-free one gave launch-to-first-frame medians of 54.5, 57.4 and 59.9 ms against 56.5, 56.1 and 59.2 ms. The extra size costs nothing measurable.
 
+**jxl-oxide and resvg beyond size.** jxl-oxide 0.12 restored as the fallback reader (commit `b142045` with `0183263` reverted) against `b142045` itself; resvg 0.45 in a scratch binary with this workspace's release profile, against the same binary without it. Rebuild is a release build after touching `main.rs`, median of three alternated; the fat LTO re-optimises every crate each time.
+
+| | jxl-oxide | resvg, no text | resvg with text and system fonts |
+|---|---|---|---|
+| Executable | +1,487,360 bytes (2,164,224 to 3,651,584) | +955,904 bytes | +2,274,304 bytes |
+| Release rebuild | +13.2 s (32.7 to 45.9 s) | +7.6 s | +17.9 s |
+
+jxl-oxide costs nothing at run time until it decodes: launch to first frame (the app's `--timing-log`, GDI presenter, 25 alternated runs) 51.6 ms against 53.0 ms without it, and 2 s after start both builds had a 14.0 MB working set and 5.9 MB of private bytes. It decodes slower than the Store's codec through WIC: a 3840x2400 photo (Windows' Spotlight wallpaper `img14.jpg`, encoded by cjxl 0.12 at effort 7) took 400.6 ms against 258.0 ms lossy (`-d 1`) and 1122.5 ms against 974.2 ms lossless (`-d 0`), medians of 7 alternated through the two readers' `decode`, built without jxl-oxide's `rayon` feature; the lossless pixels were identical, the lossy ones within 1 per channel.
+
+resvg drew a 480x320 test picture (a gradient, two text runs, a Gaussian blur, a mask, a pattern fill, a clip path) whole in 6.3 ms, after 11-32 ms loading the system's fonts; paintSimple's Direct2D reader drew the gradient and the clip path, left out both texts, the blur and the mask, and filled the pattern black.
+
 ## 4. Imports
 
 The codec's COM calls (`CoInitializeEx`, `CoCreateInstance`, `CreateStreamOnHGlobal`, and `PropVariantClear` in `PROPVARIANT`'s `Drop`) import `ole32.dll`, which `crates/app/build.rs` delay-loads, so it loads at the first file operation rather than at start-up. Naming another DLL does not move them: `windows::core::link!("combase.dll" ...)` and `#[link(name = "combase", kind = "raw-dylib")]` both still resolved through the `windows` crate's import library, which files these functions under ole32. `dumpbin /imports` on a release build lists `ole32.dll` among the delay-load imports only.

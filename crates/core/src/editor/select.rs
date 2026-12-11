@@ -1,10 +1,54 @@
 //! Select and Free-Form Select, and the floating selection they make.
+//!
+//! Ported from jspaint (MIT; see `THIRD-PARTY-NOTICES.md`): the two tools
+//! and the rectangle they drag (`src/tools.js`), the floating selection
+//! (`src/OnCanvasSelection.js`, `src/Handles.js`), its keys (`src/app.js`)
+//! and the Edit menu's functions (`src/functions.js`).
+//!
+//! Making a selection lifts its pixels out of the document at once: the
+//! document keeps the hole, filled with the background colour, and the
+//! pixels float in [`State::layer`] until put down. Every step that
+//! changes the floating selection is an undo step whose [`Snapshot`]
+//! holds it, so moving through the history shows the selection floating
+//! wherever it floated at the step reached. The steps are jspaint's:
+//! "Select", "Free-Form Select", "Move Selection", "Smear Selection",
+//! "Stamp Selection", "Resize Selection", "Select All" and "Paste" are
+//! soft (undo and redo pass over them); "Deselect" (putting it down),
+//! "Clear Selection" and "Crop" are not.
 
-use super::{Button, Editor, Key, Layer, Mark, Mods, Pointer, Press, Response, View};
+use std::sync::Arc;
+
+use super::{
+    Button, Cursor, Editor, Handle, HandleKind, Key, Layer, Mark, MarkStyle, Mods, Pointer, Press, Response, ToolId,
+    View, union,
+};
+use crate::render::handle_rects;
+use crate::{ImageOp, NodeId, Rect};
+
+const MOVE: &str = "Move Selection";
+const SMEAR: &str = "Smear Selection";
+const STAMP: &str = "Stamp Selection";
+const RESIZE: &str = "Resize Selection";
+const DESELECT: &str = "Deselect";
+const CLEAR: &str = "Clear Selection";
+const CROP: &str = "Crop";
+const SELECT_ALL: &str = "Select All";
+const PASTE: &str = "Paste";
+
+/// The most pixels a stretch or `+` may give a selection; larger ones are
+/// refused. jspaint has no limit of its own and stops at the browser's
+/// canvas size; here a stretch dragged out at a low zoom could otherwise
+/// ask for gigabytes.
+const MAX_PIXELS: i64 = 1 << 26;
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
+    floating: Option<Floating>,
+    /// The floating selection as shown: see [`shown`].
     layer: Layer,
+    /// Draw Opaque and the secondary colour `layer` was made with.
+    shown_with: (bool, u32),
+    action: Action,
 }
 
 impl State {
@@ -14,56 +58,1507 @@ impl State {
     }
 }
 
+/// A selection lifted out of the document or pasted.
+#[derive(Clone, Debug)]
+struct Floating {
+    /// Shared with the undo steps that hold the selection at this size.
+    image: Arc<Image>,
+    x: i32,
+    y: i32,
+}
+
+impl Floating {
+    fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.image.w, self.image.h)
+    }
+}
+
+#[derive(Debug)]
+struct Image {
+    w: i32,
+    h: i32,
+    /// Row after row.
+    pixels: Vec<u32>,
+    /// Which pixels belong to the selection: all of a rectangle's, those
+    /// inside a free-form selection's outline.
+    mask: Vec<bool>,
+}
+
+/// What a press that started on the canvas is doing.
+#[derive(Debug, Default)]
+enum Action {
+    #[default]
+    None,
+    /// Select: the rectangle dragged out, shown once the pointer moved.
+    Band { start: (i32, i32), rect: Rect, moved: bool },
+    /// Free-Form Select: the pointer's positions, which are the outline's
+    /// corners, and jspaint's bounds of them, `x1` and `y1` excluded.
+    Trail { points: Vec<(i32, i32)>, x0: i32, y0: i32, x1: i32, y1: i32 },
+    /// The floating selection follows the pointer.
+    Move(Moving),
+    /// A handle is dragged; `to` is the rectangle a release stretches to.
+    Resize { handle: Handle, start: (i32, i32), from: Rect, to: Rect },
+}
+
+#[derive(Debug)]
+struct Moving {
+    /// The pointer's offset from the selection's top-left corner.
+    grip: (i32, i32),
+    /// The selection at the press, which a cancel puts back.
+    before: Floating,
+    /// The step current before a Shift or Ctrl press stamped a copy, which
+    /// a cancel goes back to, as jspaint's `cancel` does.
+    unstamp: Option<NodeId>,
+    /// Where a smear last stamped the selection.
+    smeared_at: Option<(i32, i32)>,
+    moved: bool,
+    /// Shift was held at the last move: the step is a smear.
+    shift: bool,
+}
+
 /// What an undo step remembers of the floating selection.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Snapshot {}
+pub(crate) struct Snapshot {
+    floating: Option<Floating>,
+}
 
-pub(crate) fn down(_ed: &mut Editor, _view: &mut View, _p: Pointer, _button: Button, _r: &mut Response) {}
+fn is_select_tool(t: ToolId) -> bool {
+    matches!(t, ToolId::Select | ToolId::FreeFormSelect)
+}
 
-pub(crate) fn drag(_ed: &mut Editor, _view: &mut View, _p: Pointer, _press: Press, _r: &mut Response) {}
+// ---- Events.
 
-pub(crate) fn up(_ed: &mut Editor, _view: &mut View, _p: Pointer, _press: Press, _r: &mut Response) {}
+pub(crate) fn down(ed: &mut Editor, _view: &mut View, p: Pointer, _button: Button, r: &mut Response) {
+    r.merge(finish(ed));
+    ed.select.action = match ed.tool {
+        ToolId::FreeFormSelect => Action::Trail { points: vec![p.pos()], x0: p.x, y0: p.y, x1: p.x + 1, y1: p.y + 1 },
+        _ => Action::Band { start: p.pos(), rect: Rect::new(p.x, p.y, 1, 1), moved: false },
+    };
+    r.status = true;
+}
 
-pub(crate) fn cancel(_ed: &mut Editor, _r: &mut Response) {}
+pub(crate) fn drag(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press, r: &mut Response) {
+    let (w, h) = (ed.doc.width() as i32, ed.doc.height() as i32);
+    match &mut ed.select.action {
+        Action::None => {}
+        Action::Band { start, rect, moved } => {
+            *rect = band(*start, p.pos(), w, h);
+            *moved = true;
+        }
+        Action::Trail { points, x0, y0, x1, y1 } => {
+            // jspaint keeps the outline within the image, its right and
+            // bottom edges included.
+            let q = (p.x.clamp(0, w), p.y.clamp(0, h));
+            points.push(q);
+            *x0 = (*x0).min(q.0);
+            *y0 = (*y0).min(q.1);
+            *x1 = (*x1).max(q.0);
+            *y1 = (*y1).max(q.1);
+        }
+        Action::Move(m) => {
+            let grip = m.grip;
+            let f = ed.select.floating.as_ref().expect("a moved selection floats");
+            // jspaint lets a selection go off the image until it no longer
+            // overlaps it, but no further.
+            let x = (p.x - grip.0).clamp(-f.image.w, w);
+            let y = (p.y - grip.1).clamp(-f.image.h, h);
+            let moved = (x, y) != (f.x, f.y);
+            move_to(ed, x, y, r);
+            let Action::Move(m) = &mut ed.select.action else { unreachable!("matched above") };
+            m.moved |= moved;
+            m.shift = p.mods.shift;
+            if p.mods.shift && m.smeared_at != Some((x, y)) {
+                m.smeared_at = Some((x, y));
+                m.moved = true;
+                ed.begin();
+                let placed = place(ed);
+                r.touch(placed);
+            }
+        }
+        Action::Resize { handle, start, from, to } => {
+            *to = resized(*from, *handle, p.x - start.0, p.y - start.1);
+        }
+    }
+    r.status = true;
+}
 
-pub(crate) fn hover(ed: &mut Editor, _p: Option<Pointer>, r: &mut Response) {
+pub(crate) fn up(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press, r: &mut Response) {
+    match std::mem::take(&mut ed.select.action) {
+        Action::None => {}
+        // jspaint's `selectBox` makes nothing of a rectangle one pixel wide
+        // or high, which a click without a drag is.
+        Action::Band { rect, .. } if rect.w > 1 && rect.h > 1 => {
+            if p.mods.ctrl {
+                crop(ed, rect, r);
+            } else {
+                lift(ed, rect, vec![true; (rect.w * rect.h) as usize], ToolId::Select.name(), r);
+            }
+        }
+        Action::Band { .. } => {}
+        Action::Trail { points, x0, y0, x1, y1 } => {
+            let bounds = Rect::new(x0, y0, x1.max(x0 + 1) - x0, y1.max(y0 + 1) - y0);
+            let mask = polygon_mask(&points, bounds);
+            // jspaint floats an empty selection when the outline encloses
+            // no pixel centre (a click, a straight line); nothing does here.
+            if mask.contains(&true) {
+                lift(ed, bounds, mask, ToolId::FreeFormSelect.name(), r);
+            }
+        }
+        Action::Move(m) => {
+            if m.moved {
+                if m.shift {
+                    record(ed, SMEAR, |n| n == SMEAR || n == STAMP || n == MOVE);
+                } else {
+                    record(ed, MOVE, |n| n == MOVE);
+                }
+            }
+        }
+        Action::Resize { from, to, .. } => {
+            if to != from && i64::from(to.w) * i64::from(to.h) <= MAX_PIXELS {
+                stretch_to(ed, to, r);
+                record(ed, RESIZE, |_| false);
+            }
+        }
+    }
+    r.status = true;
+    hover(ed, Some(p), r);
+}
+
+/// The press was cancelled: the selection goes back to where the press
+/// found it, a stamp it made included. The pixels a smear wrote are put
+/// back by the caller's `cancel_op`.
+pub(crate) fn cancel(ed: &mut Editor, r: &mut Response) {
+    if let Action::Move(m) = std::mem::take(&mut ed.select.action) {
+        if let Some(node) = m.unstamp {
+            // Going back also abandons the open operation, the smear's.
+            let _ = ed.history.go_to(&mut ed.doc, node);
+            r.redraw_all = true;
+        }
+        move_to(ed, m.before.x, m.before.y, r);
+    }
+    r.status = true;
+    let p = ed.hover;
+    hover(ed, p, r);
+}
+
+/// The pointer shape over the floating selection: a handle's direction on
+/// a handle, Move inside.
+pub(crate) fn hover(ed: &mut Editor, p: Option<Pointer>, r: &mut Response) {
     ed.clear_preview(r);
     ed.tool_marks.clear();
+    ed.hover_cursor = p.and_then(|p| {
+        let rect = ed.select.floating.as_ref()?.rect();
+        if let Some(h) = handle_at(rect, &ed.view, p) {
+            return Some(handle_cursor(h));
+        }
+        inside(rect, p).then_some(Cursor::Move)
+    });
 }
 
-/// A press on the floating selection or its handles, whatever the tool:
-/// starts moving or resizing it and returns true.
-pub(crate) fn grab(_ed: &mut Editor, _view: &mut View, _p: Pointer, _button: Button, _r: &mut Response) -> bool {
+/// A press while a selection floats, whatever the tool. With Select or
+/// Free-Form Select, a press on a handle (left button) starts stretching
+/// the selection and one inside it (either button) starts moving it, after
+/// stamping a copy with Shift or Ctrl; true then. Any other press puts the
+/// selection down and goes on to the tool, except with Pick Color and the
+/// Magnifier, which leave it floating and act on what is shown.
+pub(crate) fn grab(ed: &mut Editor, view: &mut View, p: Pointer, button: Button, r: &mut Response) -> bool {
+    let Some(f) = &ed.select.floating else { return false };
+    if ed.tool.returns_after_use() {
+        return false;
+    }
+    let rect = f.rect();
+    if is_select_tool(ed.tool) {
+        if let Some(handle) = handle_at(rect, view, p) {
+            // jspaint's handles drag with the left button only; a press of
+            // the other on one does nothing.
+            if button == Button::Left {
+                ed.select.action = Action::Resize { handle, start: p.pos(), from: rect, to: rect };
+                ed.press = Some(Press { button, start: p, last: p });
+                ed.hover_cursor = Some(handle_cursor(handle));
+                r.capture = Some(true);
+                r.status = true;
+            }
+            return true;
+        }
+        if inside(rect, p) {
+            let before = f.clone();
+            let unstamp = (p.mods.shift || p.mods.ctrl).then(|| {
+                let at = ed.history.current();
+                ed.begin();
+                let placed = place(ed);
+                r.touch(placed);
+                record(ed, STAMP, |_| false);
+                at
+            });
+            ed.select.action = Action::Move(Moving {
+                grip: (p.x - rect.x, p.y - rect.y),
+                before,
+                unstamp,
+                smeared_at: None,
+                moved: false,
+                shift: p.mods.shift,
+            });
+            ed.press = Some(Press { button, start: p, last: p });
+            ed.hover_cursor = Some(Cursor::Move);
+            r.capture = Some(true);
+            return true;
+        }
+    }
+    r.merge(finish(ed));
     false
 }
 
-/// Puts the floating selection down into the document.
-pub(crate) fn finish(_ed: &mut Editor) -> Response {
-    Response::default()
+/// Puts the floating selection down into the document as the step
+/// "Deselect" (jspaint's `meld_selection_into_canvas`).
+pub(crate) fn finish(ed: &mut Editor) -> Response {
+    let mut r = Response::default();
+    ed.select.action = Action::None;
+    if ed.select.floating.is_none() {
+        return r;
+    }
+    ed.begin();
+    let placed = place(ed);
+    r.touch(placed);
+    drop_floating(ed, &mut r);
+    ed.commit(DESELECT);
+    r
 }
 
-/// The colours or Draw Opaque changed: a transparent selection shows
-/// through a different background colour.
-pub(crate) fn options_changed(_ed: &mut Editor) -> Response {
-    Response::default()
+/// Another tool is about to be chosen: puts the floating selection down,
+/// as jspaint's `select_tool` does, except when the tool is Pick Color or
+/// the Magnifier, or one of those hands back to the tool it came from.
+pub(crate) fn tool_changing(ed: &mut Editor, to: ToolId) -> Response {
+    if is_select_tool(ed.tool) {
+        // Set by this module's hover, which the next tool's does not clear.
+        ed.hover_cursor = None;
+    }
+    let handing_back = ed.tool.returns_after_use() && to == ed.return_to;
+    if to.returns_after_use() || handing_back {
+        return Response::default();
+    }
+    finish(ed)
 }
 
-pub(crate) fn key(_ed: &mut Editor, _view: &mut View, _key: Key, _mods: Mods, _r: &mut Response) -> bool {
-    false
+/// Undo or redo is about to move through the history (`moves`): a
+/// floating selection is dropped instead of being put down as a step of
+/// its own, since the step reached shows whatever floated there. jspaint's
+/// `go_to_history_node` does the same (`deselect(true)` makes no step).
+/// When the history will not move, the selection is left for
+/// `commit_pending` to put down.
+pub(crate) fn before_history_move(ed: &mut Editor, moves: bool) -> Response {
+    let mut r = Response::default();
+    if !moves || (ed.select.floating.is_none() && matches!(ed.select.action, Action::None)) {
+        return r;
+    }
+    r.merge(ed.cancel_press());
+    if ed.select.floating.is_some() {
+        drop_floating(ed, &mut r);
+    }
+    r
 }
 
-pub(crate) fn marks(_ed: &Editor, _out: &mut Vec<Mark>) {}
-
-pub(crate) fn snapshot(_ed: &Editor) -> Snapshot {
-    Snapshot {}
+/// The colours or Draw Opaque changed: drawn transparent, the selection
+/// hides the pixels of the secondary colour.
+pub(crate) fn options_changed(ed: &mut Editor) -> Response {
+    let mut r = Response::default();
+    if ed.select.floating.is_some() && ed.select.shown_with != (ed.options.draw_opaque, ed.colors.secondary) {
+        reshow(ed, &mut r);
+    }
+    r
 }
 
-/// Undo or redo arrived at a step: shows the selection as it was there.
-pub(crate) fn restore(_ed: &mut Editor, _s: &Snapshot) -> Response {
-    Response::default()
+/// jspaint's keys for a floating selection (`app.js`): the arrows nudge it
+/// a pixel, Enter and Esc put it down, Delete and Backspace clear it, `+`
+/// and `-` double and halve it. Shift+Delete is Cut, left to the app.
+pub(crate) fn key(ed: &mut Editor, _view: &mut View, key: Key, mods: Mods, r: &mut Response) -> bool {
+    let Some(f) = &ed.select.floating else { return false };
+    if ed.press.is_some() {
+        // Esc during a drag cancels the drag, which the caller does.
+        return false;
+    }
+    let (x, y) = (f.x, f.y);
+    match key {
+        Key::Left | Key::Right | Key::Up | Key::Down => {
+            let (dx, dy) = match key {
+                Key::Left => (-1, 0),
+                Key::Right => (1, 0),
+                Key::Up => (0, -1),
+                _ => (0, 1),
+            };
+            move_to(ed, x + dx, y + dy, r);
+            record(ed, MOVE, |n| n == MOVE);
+        }
+        Key::Escape | Key::Enter => r.merge(finish(ed)),
+        Key::Delete if !mods.shift => clear(ed, r),
+        Key::Backspace if !mods.alt => clear(ed, r),
+        Key::Plus | Key::Minus => scale(ed, key == Key::Plus, r),
+        _ => return false,
+    }
+    r.status = true;
+    true
 }
 
-/// The selection's size, for the status bar.
-pub(crate) fn status_size(_ed: &Editor) -> Option<(i32, i32)> {
-    None
+pub(crate) fn marks(ed: &Editor, out: &mut Vec<Mark>) {
+    if let Some(f) = &ed.select.floating {
+        let rect = f.rect();
+        out.push(Mark::Outline { rect, style: MarkStyle::Dashed });
+        out.push(Mark::Handles { rect, kind: HandleKind::Selection });
+    }
+    match &ed.select.action {
+        Action::Band { rect, moved: true, .. } => out.push(Mark::Outline { rect: *rect, style: MarkStyle::Dashed }),
+        Action::Trail { points, .. } => {
+            // The outline may run along the image's right and bottom edges,
+            // one past its last pixels; the trail is drawn inside.
+            let (w, h) = (ed.doc.width() as i32, ed.doc.height() as i32);
+            let points = points.iter().map(|&(x, y)| (x.min(w - 1), y.min(h - 1))).collect();
+            out.push(Mark::Path { points, closed: false, style: MarkStyle::Invert });
+        }
+        // jspaint's resize ghost: an inverted frame where the selection
+        // will be.
+        Action::Resize { to, .. } => out.push(Mark::Outline { rect: *to, style: MarkStyle::Invert }),
+        _ => {}
+    }
+}
+
+pub(crate) fn snapshot(ed: &Editor) -> Snapshot {
+    Snapshot { floating: ed.select.floating.clone() }
+}
+
+/// Undo or redo arrived at a step: shows the selection as it floated
+/// there. The document already holds that step's pixels, hole included.
+pub(crate) fn restore(ed: &mut Editor, s: &Snapshot) -> Response {
+    let mut r = Response { status: true, ..Default::default() };
+    ed.select.action = Action::None;
+    ed.select.floating = s.floating.clone();
+    reshow(ed, &mut r);
+    if ed.select.floating.is_some() && !ed.tool.returns_after_use() {
+        // jspaint's `go_to_history_node` chooses the tool by the step's
+        // name.
+        let tool = if ed.history.name(ed.history.current()) == ToolId::FreeFormSelect.name() {
+            ToolId::FreeFormSelect
+        } else {
+            ToolId::Select
+        };
+        if ed.tool != tool {
+            ed.tool = tool;
+            ed.status.clear();
+            ed.clear_preview(&mut r);
+            ed.tool_marks.clear();
+            ed.hover_cursor = None;
+            r.chrome = true;
+        }
+    }
+    r
+}
+
+/// The size the status bar shows: the rectangle or outline being dragged,
+/// the stretch a handle would make, else the floating selection's.
+pub(crate) fn status_size(ed: &Editor) -> Option<(i32, i32)> {
+    match &ed.select.action {
+        Action::Band { rect, .. } => Some((rect.w, rect.h)),
+        Action::Trail { x0, y0, x1, y1, .. } => Some((x1 - x0, y1 - y0)),
+        Action::Resize { to, .. } => Some((to.w, to.h)),
+        _ => ed.select.floating.as_ref().map(|f| (f.image.w, f.image.h)),
+    }
+}
+
+// ---- The Edit menu's selection commands, for the menus.
+
+impl Editor {
+    /// Whether a selection floats over the image, for Cut, Copy and Clear
+    /// Selection.
+    pub fn has_selection(&self) -> bool {
+        self.select.floating.is_some()
+    }
+
+    /// The floating selection as shown, which Copy takes (jspaint copies
+    /// the selection's canvas): its rectangle, and its pixels where it
+    /// covers the image. Uncovered pixels (outside a free-form outline,
+    /// fully transparent ones, the secondary colour's when drawn
+    /// transparent) copy as transparent.
+    pub fn selection_layer(&self) -> Option<&Layer> {
+        self.select.floating.as_ref().map(|_| &self.select.layer)
+    }
+
+    /// Edit > Select All: the whole image floats as a selection, chosen
+    /// with the Select tool.
+    pub fn select_all(&mut self) -> Response {
+        let mut r = self.commit_pending();
+        r.merge(self.select_tool(ToolId::Select));
+        let rect = self.doc.bounds();
+        lift(self, rect, vec![true; (rect.w * rect.h) as usize], SELECT_ALL, &mut r);
+        self.finish(r)
+    }
+
+    /// Edit > Clear Selection (Delete): the floating selection goes, its
+    /// hole stays.
+    pub fn clear_selection(&mut self) -> Response {
+        let mut r = self.cancel_press();
+        if self.select.floating.is_some() {
+            clear(self, &mut r);
+        }
+        self.finish(r)
+    }
+
+    /// Crops the image to the floating selection's rectangle, after putting
+    /// the selection down; nothing without one. The steps are "Deselect"
+    /// and "Crop", as Ctrl+Select's are.
+    pub fn crop_to_selection(&mut self) -> Response {
+        let Some(rect) = self.select.floating.as_ref().map(Floating::rect) else {
+            return self.finish(Response::default());
+        };
+        let mut r = self.commit_pending();
+        let keep = rect.intersect(&self.doc.bounds());
+        if !keep.is_empty() {
+            crop(self, keep, &mut r);
+        }
+        self.finish(r)
+    }
+
+    /// Edit > Paste: a `w` x `h` image (`pixels` row after row) floats at
+    /// the top-left of what `view` shows, chosen with the Select tool.
+    /// Asking whether to enlarge the image for a larger one is the
+    /// caller's.
+    pub fn paste(&mut self, view: &View, w: u32, h: u32, pixels: Vec<u32>) -> Response {
+        assert!(w > 0 && h > 0 && pixels.len() == w as usize * h as usize, "a pixel for each of w x h");
+        let mut r = self.commit_pending();
+        r.merge(self.select_tool(ToolId::Select));
+        let (x, y) = view_top_left(view);
+        let n = pixels.len();
+        let image = Image { w: w as i32, h: h as i32, pixels, mask: vec![true; n] };
+        self.select.floating = Some(Floating { image: Arc::new(image), x, y });
+        reshow(self, &mut r);
+        record(self, PASTE, |_| false);
+        self.finish(r)
+    }
+}
+
+// ---- Changing the floating selection.
+
+/// Lifts the pixels of `rect` (inside the image) that `mask` marks into a
+/// floating selection, leaving the hole, as the soft step `name`.
+fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Response) {
+    ed.begin();
+    let pixels = ed.doc.copy_rect(rect);
+    let hole = hole_color(ed);
+    for (dy, row) in mask.chunks_exact(rect.w as usize).enumerate() {
+        let y = rect.y + dy as i32;
+        let mut x = 0;
+        while x < row.len() {
+            if !row[x] {
+                x += 1;
+                continue;
+            }
+            let a = x;
+            while x < row.len() && row[x] {
+                x += 1;
+            }
+            ed.doc.hline(y, rect.x + a as i32, rect.x + x as i32, hole);
+        }
+    }
+    let image = Image { w: rect.w, h: rect.h, pixels, mask };
+    ed.select.floating = Some(Floating { image: Arc::new(image), x: rect.x, y: rect.y });
+    reshow(ed, r);
+    record(ed, name, |_| false);
+}
+
+/// What a lifted selection leaves behind: the background colour, except
+/// in a transparent document with Draw Opaque on, where the hole is
+/// transparent (jspaint's `cut_out_background`; drawing transparent there
+/// is how jspaint lets a hole keep the background colour).
+fn hole_color(ed: &Editor) -> u32 {
+    if ed.transparent && ed.options.draw_opaque { 0 } else { ed.colors.secondary }
+}
+
+/// The floating selection as shown, and as placed when put down, stamped
+/// or smeared: its pixels inside its outline, except those with alpha 0 or
+/// 1 (jspaint's `update_tool_transparent_mode` drops them) and, drawn
+/// transparent, those exactly of the secondary colour.
+fn shown(f: &Floating, opaque: bool, background: u32) -> Layer {
+    let img = &f.image;
+    let cover =
+        img.pixels.iter().zip(&img.mask).map(|(&p, &m)| m && p >> 24 > 1 && (opaque || p != background)).collect();
+    Layer::from_parts(f.rect(), img.pixels.clone(), cover)
+}
+
+/// Rebuilds the shown layer from the floating selection, repainting what
+/// either covers.
+fn reshow(ed: &mut Editor, r: &mut Response) {
+    let old = std::mem::take(&mut ed.select.layer);
+    ed.touch(old.rect(), r);
+    let key = (ed.options.draw_opaque, ed.colors.secondary);
+    if let Some(f) = &ed.select.floating {
+        ed.select.layer = shown(f, key.0, key.1);
+    }
+    ed.select.shown_with = key;
+    let rect = ed.select.layer.rect();
+    ed.touch(rect, r);
+}
+
+fn move_to(ed: &mut Editor, x: i32, y: i32, r: &mut Response) {
+    let Some(f) = &mut ed.select.floating else { return };
+    if (f.x, f.y) == (x, y) {
+        return;
+    }
+    f.x = x;
+    f.y = y;
+    let old = ed.select.layer.rect();
+    ed.select.layer.move_to(x, y);
+    ed.touch(old, r);
+    let new = ed.select.layer.rect();
+    ed.touch(new, r);
+}
+
+/// Writes the shown selection into the document where it is; returns the
+/// area written.
+fn place(ed: &mut Editor) -> Rect {
+    let layer = &ed.select.layer;
+    let doc = &mut ed.doc;
+    let mut touched = Rect::default();
+    for (y, x0, px) in layer.runs() {
+        if let Some((a, out)) = doc.span_mut(y, x0, x0 + px.len() as i32) {
+            let from = (a - x0) as usize;
+            let n = out.len();
+            out.copy_from_slice(&px[from..from + n]);
+            touched = union(touched, Rect::new(a, y, n as i32, 1));
+        }
+    }
+    touched
+}
+
+/// Forgets the floating selection without writing it.
+fn drop_floating(ed: &mut Editor, r: &mut Response) {
+    ed.select.floating = None;
+    reshow(ed, r);
+    if is_select_tool(ed.tool) {
+        ed.hover_cursor = None;
+    }
+    r.status = true;
+}
+
+/// Delete: the selection goes as the step "Clear Selection".
+fn clear(ed: &mut Editor, r: &mut Response) {
+    ed.begin();
+    drop_floating(ed, r);
+    ed.commit(CLEAR);
+}
+
+/// Replaces the selection by its pixels stretched to `to`'s size, nearest
+/// neighbour, at `to`'s position. Each stretch starts from the last one's
+/// pixels, as jspaint's does.
+fn stretch_to(ed: &mut Editor, to: Rect, r: &mut Response) {
+    let Some(f) = &ed.select.floating else { return };
+    let image = Arc::new(stretch(&f.image, to.w, to.h));
+    ed.select.floating = Some(Floating { image, x: to.x, y: to.y });
+    reshow(ed, r);
+}
+
+/// `+` and `-`: twice or half the size about the same centre, as
+/// jspaint's `scale` rounds it.
+fn scale(ed: &mut Editor, up: bool, r: &mut Response) {
+    let Some(f) = &ed.select.floating else { return };
+    let (w, h) = (f.image.w, f.image.h);
+    let (nw, nh) = if up { (w * 2, h * 2) } else { ((w / 2).max(1), (h / 2).max(1)) };
+    if (nw, nh) == (w, h) || i64::from(nw) * i64::from(nh) > MAX_PIXELS {
+        return;
+    }
+    // jspaint: `~~(centre - new_size / 2)`, which truncates toward zero.
+    let at = |pos: i32, old: i32, new: i32| ((2 * i64::from(pos) + i64::from(old) - i64::from(new)) / 2) as i32;
+    let to = Rect::new(at(f.x, w, nw), at(f.y, h, nh), nw, nh);
+    stretch_to(ed, to, r);
+    record(ed, RESIZE, |_| false);
+}
+
+fn crop(ed: &mut Editor, rect: Rect, r: &mut Response) {
+    let meta = ed.snapshot();
+    ed.history.apply(&mut ed.doc, ImageOp::Crop(rect), CROP, meta);
+    r.view_changed = true;
+    r.redraw_all = true;
+    r.status = true;
+}
+
+/// Closes the open operation, opening one if none is, as a soft step
+/// named `name`, folded into the current step when that has no redo
+/// branch and its name `joins`: jspaint's `make_or_update_undoable`, which
+/// makes one "Move Selection" of drags and nudges in a row.
+fn record(ed: &mut Editor, name: &str, joins: impl Fn(&str) -> bool) {
+    ed.begin();
+    let meta = ed.snapshot();
+    let current = ed.history.current();
+    let id = if ed.history.children(current).is_empty() && joins(ed.history.name(current)) {
+        ed.history.amend(&mut ed.doc, name, meta)
+    } else {
+        ed.history.commit(&mut ed.doc, name, meta)
+    };
+    ed.history.set_soft(id, true);
+}
+
+// ---- Geometry.
+
+/// jspaint's `selectBox` rectangle from the press to the pointer, both
+/// pixels included, clipped to the `w` x `h` image.
+fn band(start: (i32, i32), p: (i32, i32), w: i32, h: i32) -> Rect {
+    let x0 = start.0.min(p.0).max(0);
+    let y0 = start.1.min(p.1).max(0);
+    let x1 = (start.0.max(p.0) + 1).min(w);
+    let y1 = (start.1.max(p.1) + 1).min(h);
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// The rectangle a handle dragged by `(dx, dy)` image pixels makes of
+/// `from`, by jspaint's `Handles` rules: at least one pixel each way, and
+/// a dragged left or top edge stops at the opposite one.
+fn resized(from: Rect, handle: Handle, dx: i32, dy: i32) -> Rect {
+    let axis = |pos: i32, len: i32, d: i32, side: usize| match side {
+        0 => (pos + d, len - d),
+        2 => (pos, len + d),
+        _ => (pos, len),
+    };
+    let (gx, gy) = handle.grid();
+    let (x, w) = axis(from.x, from.w, dx, gx);
+    let (y, h) = axis(from.y, from.h, dy, gy);
+    Rect::new(x.min(from.right()), y.min(from.bottom()), w.max(1), h.max(1))
+}
+
+fn inside(rect: Rect, p: Pointer) -> bool {
+    p.x >= rect.x && p.y >= rect.y && p.x < rect.right() && p.y < rect.bottom()
+}
+
+/// The handle under the pointer, where [`handle_rects`] draws it.
+fn handle_at(rect: Rect, view: &View, p: Pointer) -> Option<Handle> {
+    handle_rects(rect, HandleKind::Selection, view)
+        .into_iter()
+        .find(|(_, h)| p.sx >= h.x && p.sy >= h.y && p.sx < h.right() && p.sy < h.bottom())
+        .map(|(handle, _)| handle)
+}
+
+fn handle_cursor(h: Handle) -> Cursor {
+    match h {
+        Handle::TopLeft | Handle::BottomRight => Cursor::SizeNWSE,
+        Handle::TopRight | Handle::BottomLeft => Cursor::SizeNESW,
+        Handle::Left | Handle::Right => Cursor::SizeWE,
+        Handle::Top | Handle::Bottom => Cursor::SizeNS,
+    }
+}
+
+/// The first image pixel wholly in view at the view's top-left, as jspaint
+/// pastes at the scroll position.
+fn view_top_left(view: &View) -> (i32, i32) {
+    let (ix, iy) = view.screen_to_image(0, 0);
+    let (sx, sy) = view.image_to_screen(ix, iy);
+    ((ix + i32::from(sx < 0)).max(0), (iy + i32::from(sy < 0)).max(0))
+}
+
+/// Which pixels of `bounds` the closed outline through `points` encloses,
+/// row after row, by jspaint's rule: the points are pixel corners, and a
+/// pixel is inside when its centre is, by the even-odd rule (jspaint
+/// fills the outline with libtess's default odd winding and rasterises the
+/// triangles by pixel centre). A centre exactly on the outline is inside
+/// on the outline's left side and outside on its right, as a GPU's
+/// top-left rule has it.
+fn polygon_mask(points: &[(i32, i32)], bounds: Rect) -> Vec<bool> {
+    let (w, h) = (bounds.w.max(0) as usize, bounds.h.max(0) as usize);
+    let mut mask = vec![false; w * h];
+    let n = points.len();
+    let mut starts = Vec::new();
+    for row in 0..h {
+        let y = bounds.y + row as i32;
+        starts.clear();
+        for i in 0..n {
+            let (mut a, mut b) = (points[i], points[(i + 1) % n]);
+            if a.1 > b.1 {
+                std::mem::swap(&mut a, &mut b);
+            }
+            // The scanline through the row's centres, y + 1/2, never meets
+            // a corner, so an edge crosses it when it spans the row.
+            if !(a.1 <= y && y < b.1) {
+                continue;
+            }
+            // The crossing is at num / (2 dy); a pixel x has its centre at
+            // or past it when (2x + 1) dy >= num.
+            let dy = i64::from(b.1 - a.1);
+            let num = 2 * dy * i64::from(a.0) + (2 * i64::from(y - a.1) + 1) * i64::from(b.0 - a.0);
+            let first = -(-(num - dy)).div_euclid(2 * dy);
+            starts.push(first.clamp(i64::from(bounds.x), i64::from(bounds.right())) as i32);
+        }
+        starts.sort_unstable();
+        let out = &mut mask[row * w..(row + 1) * w];
+        for &[a, b] in starts.as_chunks::<2>().0 {
+            out[(a - bounds.x) as usize..(b - bounds.x) as usize].fill(true);
+        }
+    }
+    mask
+}
+
+/// `img` resized to `w` x `h` by nearest neighbour: each new pixel takes
+/// the old pixel under its centre, as a browser's unsmoothed `drawImage`
+/// does.
+fn stretch(img: &Image, w: i32, h: i32) -> Image {
+    let pick = |i: i32, new: i32, old: i32| ((2 * i64::from(i) + 1) * i64::from(old) / (2 * i64::from(new))) as usize;
+    let xs: Vec<usize> = (0..w).map(|i| pick(i, w, img.w)).collect();
+    let n = (w * h) as usize;
+    let (mut pixels, mut mask) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for j in 0..h {
+        let row = pick(j, h, img.h) * img.w as usize;
+        for &x in &xs {
+            pixels.push(img.pixels[row + x]);
+            mask.push(img.mask[row + x]);
+        }
+    }
+    Image { w, h, pixels, mask }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::Rig;
+    use super::super::text::CellText;
+    use super::super::*;
+    use super::{Action, polygon_mask, resized};
+    use crate::render::handle_rects;
+    use crate::{Document, Rect};
+
+    const WHITE: u32 = 0xFFFF_FFFF;
+    const BLACK: u32 = 0xFF00_0000;
+    const RED: u32 = 0xFFFF_0000;
+    const LEFT: Button = Button::Left;
+    const RIGHT: Button = Button::Right;
+    const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false };
+    const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false };
+
+    /// A distinct opaque colour for each pixel, never white.
+    fn px(x: i32, y: i32) -> u32 {
+        0xFF00_0000 | ((y as u32) << 12) | x as u32
+    }
+
+    /// A `w` x `h` image of `px`, the history starting there.
+    fn numbered(w: u32, h: u32) -> Rig {
+        let mut doc = Document::new(w, h, 0);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                doc.put(x, y, px(x, y));
+            }
+        }
+        let mut t = Rig::new(w, h);
+        t.ed = Editor::new(doc, Box::new(CellText));
+        t
+    }
+
+    /// The marks but the canvas's handles, which show unless a
+    /// rectangle is being dragged out or a selection floats.
+    fn own_marks(t: &Rig) -> Vec<Mark> {
+        t.ed.marks().iter().filter(|m| !matches!(m, Mark::Handles { kind: HandleKind::Canvas, .. })).cloned().collect()
+    }
+
+    fn floating(t: &Rig) -> Option<Rect> {
+        t.ed.select.floating.as_ref().map(|f| f.rect())
+    }
+
+    fn name(t: &Rig) -> &str {
+        t.ed.history().name(t.ed.history().current())
+    }
+
+    fn soft(t: &Rig) -> bool {
+        t.ed.history().is_soft(t.ed.history().current())
+    }
+
+    fn names(t: &Rig) -> Vec<String> {
+        let h = t.ed.history();
+        h.ids().map(|id| h.name(id).to_string()).collect()
+    }
+
+    fn key(t: &mut Rig, k: Key) -> Option<Response> {
+        t.ed.key(&mut t.view, k, Mods::default())
+    }
+
+    /// Selects from corner pixel `a` to corner pixel `b` with Select.
+    fn select(t: &mut Rig, a: (i32, i32), b: (i32, i32)) {
+        let _ = t.ed.select_tool(ToolId::Select);
+        t.drag(&[a, b], LEFT);
+    }
+
+    /// The image as shown over `rect` equals `f(x, y)` everywhere in it.
+    fn shows(t: &Rig, rect: Rect, f: impl Fn(i32, i32) -> u32) {
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                assert_eq!(t.shown(x, y), f(x, y), "shown at ({x},{y})");
+            }
+        }
+    }
+
+    /// The centre of `handle` around `rect` on screen.
+    fn handle_point(t: &Rig, rect: Rect, handle: Handle) -> (i32, i32) {
+        let (_, r) =
+            handle_rects(rect, HandleKind::Selection, &t.view).into_iter().find(|(h, _)| *h == handle).unwrap();
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    #[test]
+    fn select_lifts_the_rectangle_and_leaves_the_hole() {
+        let mut t = numbered(20, 20);
+        let _ = t.ed.select_tool(ToolId::Select);
+        let _ = t.down(3, 4, LEFT);
+        assert_eq!(t.ed.status_size(), Some((1, 1)));
+        assert!(t.ed.marks().is_empty(), "the rectangle shows once the pointer moves");
+        let _ = t.move_to(8, 9);
+        let rect = Rect::new(3, 4, 6, 6);
+        assert_eq!(t.ed.status_size(), Some((6, 6)));
+        assert_eq!(t.ed.marks(), &[Mark::Outline { rect, style: MarkStyle::Dashed }]);
+        let _ = t.up(8, 9, LEFT);
+        assert_eq!(floating(&t), Some(rect));
+        assert_eq!((name(&t), soft(&t)), ("Select", true));
+        // The hole is in the document, the pixels float over it.
+        for y in 4..10 {
+            for x in 3..9 {
+                assert_eq!(t.px(x, y), WHITE);
+            }
+        }
+        shows(&t, Rect::new(0, 0, 20, 20), px);
+        assert_eq!(
+            t.ed.marks(),
+            &[Mark::Outline { rect, style: MarkStyle::Dashed }, Mark::Handles { rect, kind: HandleKind::Selection }]
+        );
+        assert_eq!(t.ed.status_size(), Some((6, 6)));
+        assert!(t.ed.has_selection());
+    }
+
+    #[test]
+    fn the_rectangle_is_clipped_to_the_image_and_needs_two_pixels_each_way() {
+        let mut t = numbered(20, 20);
+        select(&mut t, (5, 5), (-10, -3));
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 6, 6)));
+        let _ = key(&mut t, Key::Enter);
+        select(&mut t, (15, 16), (40, 30));
+        assert_eq!(floating(&t), Some(Rect::new(15, 16, 5, 4)));
+        let _ = key(&mut t, Key::Enter);
+        let before = t.ed.history().node_count();
+        // A click, and a rectangle one pixel wide, make nothing.
+        select(&mut t, (3, 3), (3, 3));
+        select(&mut t, (3, 3), (3, 8));
+        assert_eq!(floating(&t), None);
+        assert_eq!(t.ed.history().node_count(), before);
+    }
+
+    #[test]
+    fn free_form_select_lifts_what_the_outline_encloses() {
+        let mut t = numbered(20, 20);
+        let _ = t.ed.select_tool(ToolId::FreeFormSelect);
+        let _ = t.down(2, 2, LEFT);
+        let _ = t.move_to(8, 2);
+        let trail = Mark::Path { points: vec![(2, 2), (8, 2)], closed: false, style: MarkStyle::Invert };
+        assert_eq!(own_marks(&t), [trail]);
+        let _ = t.move_to(8, 6);
+        assert_eq!(t.ed.status_size(), Some((6, 4)));
+        let _ = t.move_to(2, 6);
+        let _ = t.up(2, 6, LEFT);
+        // The outline's corners are pixel corners: it encloses 6 x 4 pixels.
+        let rect = Rect::new(2, 2, 6, 4);
+        assert_eq!(floating(&t), Some(rect));
+        assert_eq!((name(&t), soft(&t)), ("Free-Form Select", true));
+        let ink: usize =
+            (0..20).flat_map(|y| (0..20).map(move |x| (x, y))).filter(|&(x, y)| t.px(x, y) == WHITE).count();
+        assert_eq!(ink, 24);
+        shows(&t, Rect::new(0, 0, 20, 20), px);
+    }
+
+    #[test]
+    fn free_form_takes_the_pixels_whose_centres_are_inside() {
+        let mut t = numbered(20, 20);
+        let _ = t.ed.select_tool(ToolId::FreeFormSelect);
+        t.drag(&[(0, 0), (8, 0), (0, 8)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 8, 8)));
+        let layer = t.ed.selection_layer().unwrap();
+        for y in 0..8 {
+            for x in 0..8 {
+                // Centres on the slanted edge, x + y = 7, are on its right.
+                let inside = x + y < 7;
+                assert_eq!(layer.get(x, y).is_some(), inside, "({x},{y})");
+                assert_eq!(t.px(x, y) == WHITE, inside, "({x},{y})");
+            }
+        }
+        // The same edge on the outline's left side takes them.
+        let m = polygon_mask(&[(8, 0), (8, 8), (0, 8)], Rect::new(0, 0, 8, 8));
+        for (i, &v) in m.iter().enumerate() {
+            let (x, y) = ((i % 8) as i32, (i / 8) as i32);
+            assert_eq!(v, x + y >= 7, "({x},{y})");
+        }
+        // Even-odd: an outline that goes round twice encloses nothing, so
+        // no selection is made.
+        let _ = key(&mut t, Key::Enter);
+        let before = t.ed.history().node_count();
+        t.drag(&[(10, 10), (14, 10), (14, 14), (10, 14), (10, 10), (14, 10), (14, 14), (10, 14)], LEFT);
+        assert_eq!(floating(&t), None);
+        assert_eq!(t.ed.history().node_count(), before);
+    }
+
+    #[test]
+    fn dragging_inside_moves_it_and_drags_in_a_row_are_one_step() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        let select_step = t.ed.history().current();
+        let _ = t.move_to(3, 3);
+        assert_eq!(t.ed.cursor(), Cursor::Move);
+        let _ = t.move_to(20, 20);
+        assert_eq!(t.ed.cursor(), Cursor::Cross);
+        t.drag(&[(3, 3), (8, 5), (13, 8)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(12, 7, 4, 4)));
+        assert_eq!((name(&t), soft(&t)), ("Move Selection", true));
+        // Floating, not written: the document under it is unchanged.
+        assert_eq!(t.px(12, 7), px(12, 7));
+        assert_eq!(t.shown(12, 7), px(2, 2));
+        assert_eq!(t.px(2, 2), WHITE);
+        assert_eq!(t.ed.cursor(), Cursor::Move);
+        t.drag(&[(13, 8), (14, 8)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(13, 7, 4, 4)));
+        assert_eq!(t.ed.history().parent(t.ed.history().current()), Some(select_step), "one Move Selection");
+        // It goes off the image until it no longer overlaps it.
+        t.drag(&[(14, 8), (-100, -100)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(-4, -4, 4, 4)));
+    }
+
+    #[test]
+    fn ctrl_drag_leaves_a_copy() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        let _ = t.down_with(3, 3, LEFT, CTRL);
+        assert_eq!((name(&t), soft(&t)), ("Stamp Selection", true));
+        let _ = t.move_to(13, 3);
+        let _ = t.up(13, 3, LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(12, 2, 4, 4)));
+        shows(&t, Rect::new(2, 2, 4, 4), px);
+        for y in 2..6 {
+            for x in 2..6 {
+                assert_eq!(t.px(x, y), px(x, y), "the copy is in the document");
+                assert_eq!(t.shown(x + 10, y), px(x, y));
+            }
+        }
+        assert_eq!(name(&t), "Move Selection");
+        let parent = t.ed.history().parent(t.ed.history().current()).unwrap();
+        assert_eq!(t.ed.history().name(parent), "Stamp Selection");
+    }
+
+    #[test]
+    fn shift_drag_smears() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        let select_step = t.ed.history().current();
+        let _ = t.down_with(3, 3, LEFT, SHIFT);
+        let _ = t.move_with(5, 3, SHIFT);
+        let _ = t.move_with(7, 3, SHIFT);
+        let _ = t.up_with(7, 3, LEFT, SHIFT);
+        assert_eq!(floating(&t), Some(Rect::new(6, 2, 4, 4)));
+        // Copies at x = 2, 4 and 6, each over the one before.
+        for y in 2..6 {
+            assert_eq!(t.px(2, y), px(2, y));
+            assert_eq!(t.px(3, y), px(3, y));
+            assert_eq!(t.px(4, y), px(2, y));
+            assert_eq!(t.px(5, y), px(3, y));
+            for x in 6..10 {
+                assert_eq!(t.px(x, y), px(x - 4, y));
+            }
+        }
+        assert_eq!((name(&t), soft(&t)), ("Smear Selection", true));
+        assert_eq!(t.ed.history().parent(t.ed.history().current()), Some(select_step), "the stamp became the smear");
+    }
+
+    #[test]
+    fn each_handle_stretches_with_its_cursor() {
+        let from = Rect::new(10, 10, 4, 4);
+        let cases = [
+            (Handle::TopLeft, (-2, -3), Rect::new(8, 7, 6, 7), Cursor::SizeNWSE),
+            (Handle::Top, (-2, -3), Rect::new(10, 7, 4, 7), Cursor::SizeNS),
+            (Handle::TopRight, (2, -3), Rect::new(10, 7, 6, 7), Cursor::SizeNESW),
+            (Handle::Left, (-2, -3), Rect::new(8, 10, 6, 4), Cursor::SizeWE),
+            (Handle::Right, (2, 3), Rect::new(10, 10, 6, 4), Cursor::SizeWE),
+            (Handle::BottomLeft, (-2, 3), Rect::new(8, 10, 6, 7), Cursor::SizeNESW),
+            (Handle::Bottom, (2, 3), Rect::new(10, 10, 4, 7), Cursor::SizeNS),
+            (Handle::BottomRight, (2, 3), Rect::new(10, 10, 6, 7), Cursor::SizeNWSE),
+        ];
+        for (handle, (dx, dy), want, cursor) in cases {
+            let mut t = numbered(30, 30);
+            select(&mut t, (10, 10), (13, 13));
+            let (sx, sy) = handle_point(&t, from, handle);
+            let _ = t.move_to(sx, sy);
+            assert_eq!(t.ed.cursor(), cursor, "{handle:?}");
+            let r = t.down(sx, sy, LEFT);
+            assert_eq!(r.capture, Some(true), "{handle:?}");
+            let _ = t.move_to(sx + dx, sy + dy);
+            assert!(t.ed.marks().contains(&Mark::Outline { rect: want, style: MarkStyle::Invert }), "{handle:?}");
+            assert_eq!(t.ed.status_size(), Some((want.w, want.h)));
+            assert_eq!(floating(&t), Some(from), "stretched on release");
+            let _ = t.up(sx + dx, sy + dy, LEFT);
+            assert_eq!(floating(&t), Some(want), "{handle:?}");
+            assert_eq!((name(&t), soft(&t)), ("Resize Selection", true));
+            // Nearest neighbour: each pixel takes the one under its centre.
+            shows(&t, want, |x, y| {
+                let pick = |i: i32, new: i32| 10 + (2 * i + 1) * 4 / (2 * new);
+                px(pick(x - want.x, want.w), pick(y - want.y, want.h))
+            });
+        }
+        // A left or top edge dragged past the opposite one stops there.
+        assert_eq!(resized(from, Handle::TopLeft, 10, 10), Rect::new(14, 14, 1, 1));
+    }
+
+    #[test]
+    fn handles_are_grabbed_where_drawn_at_any_zoom() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (10, 10), (13, 13));
+        t.view.zoom_pct = 400;
+        let (sx, sy) = handle_point(&t, Rect::new(10, 10, 4, 4), Handle::BottomRight);
+        // 8 screen pixels at 400% are 2 image pixels.
+        t.drag(&[(sx, sy), (sx + 8, sy + 8)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(10, 10, 6, 6)));
+        // The right button on a handle does nothing.
+        let (sx, sy) = handle_point(&t, Rect::new(10, 10, 6, 6), Handle::Right);
+        let r = t.down(sx, sy, RIGHT);
+        assert_eq!(r.capture, None);
+        let _ = t.move_to(sx + 40, sy);
+        let _ = t.up(sx + 40, sy, RIGHT);
+        assert_eq!(floating(&t), Some(Rect::new(10, 10, 6, 6)));
+    }
+
+    #[test]
+    fn arrows_nudge_by_a_pixel_as_one_step() {
+        let mut t = numbered(20, 20);
+        select(&mut t, (2, 2), (5, 5));
+        let select_step = t.ed.history().current();
+        assert!(key(&mut t, Key::Right).is_some());
+        let _ = key(&mut t, Key::Right);
+        let _ = key(&mut t, Key::Down);
+        let _ = key(&mut t, Key::Up);
+        let _ = key(&mut t, Key::Down);
+        let _ = key(&mut t, Key::Left);
+        assert_eq!(floating(&t), Some(Rect::new(3, 3, 4, 4)));
+        assert_eq!((name(&t), soft(&t)), ("Move Selection", true));
+        assert_eq!(t.ed.history().parent(t.ed.history().current()), Some(select_step));
+        assert_eq!(t.shown(3, 3), px(2, 2));
+    }
+
+    #[test]
+    fn delete_clears_it_and_leaves_the_hole() {
+        let mut t = numbered(20, 20);
+        select(&mut t, (2, 2), (5, 5));
+        assert!(t.ed.key(&mut t.view, Key::Delete, SHIFT).is_none(), "Shift+Delete is Cut, the app's");
+        assert!(key(&mut t, Key::Delete).is_some());
+        assert_eq!(floating(&t), None);
+        assert_eq!((name(&t), soft(&t)), ("Clear Selection", false));
+        shows(&t, Rect::new(2, 2, 4, 4), |_, _| WHITE);
+        assert!(own_marks(&t).is_empty());
+        // Undo passes over the soft Select back to before it.
+        let _ = t.ed.undo();
+        shows(&t, Rect::new(0, 0, 20, 20), px);
+        assert_eq!(floating(&t), None);
+        let _ = t.ed.redo();
+        assert_eq!(name(&t), "Clear Selection");
+        shows(&t, Rect::new(2, 2, 4, 4), |_, _| WHITE);
+        // Backspace too, and the menu's command.
+        select(&mut t, (8, 8), (9, 9));
+        assert!(key(&mut t, Key::Backspace).is_some());
+        assert_eq!(floating(&t), None);
+        select(&mut t, (8, 8), (9, 9));
+        let _ = t.ed.clear_selection();
+        assert_eq!((floating(&t), name(&t)), (None, "Clear Selection"));
+        // Without a selection the keys are the app's.
+        assert!(key(&mut t, Key::Delete).is_none());
+    }
+
+    #[test]
+    fn plus_and_minus_double_and_halve_about_the_centre() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (4, 4), (7, 7));
+        assert!(key(&mut t, Key::Plus).is_some());
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 8, 8)));
+        assert_eq!((name(&t), soft(&t)), ("Resize Selection", true));
+        shows(&t, Rect::new(2, 2, 8, 8), |x, y| px(4 + (x - 2) / 2, 4 + (y - 2) / 2));
+        let _ = key(&mut t, Key::Minus);
+        assert_eq!(floating(&t), Some(Rect::new(4, 4, 4, 4)));
+        shows(&t, Rect::new(4, 4, 4, 4), px);
+        // Halving rounds the size down, at least one pixel, and the
+        // position toward zero.
+        let _ = key(&mut t, Key::Enter);
+        select(&mut t, (20, 20), (22, 22));
+        let _ = key(&mut t, Key::Minus);
+        assert_eq!(floating(&t), Some(Rect::new(21, 21, 1, 1)));
+        let steps = t.ed.history().node_count();
+        let _ = key(&mut t, Key::Minus);
+        assert_eq!(floating(&t), Some(Rect::new(21, 21, 1, 1)));
+        assert_eq!(t.ed.history().node_count(), steps, "nothing to halve, no step");
+    }
+
+    #[test]
+    fn ctrl_select_crops() {
+        let mut t = numbered(20, 20);
+        let _ = t.ed.select_tool(ToolId::Select);
+        let _ = t.down(3, 4, LEFT);
+        let _ = t.move_to(8, 9);
+        let r = t.up_with(8, 9, LEFT, CTRL);
+        assert!(r.view_changed && r.redraw_all);
+        assert_eq!((t.ed.doc().width(), t.ed.doc().height()), (6, 6));
+        shows(&t, Rect::new(0, 0, 6, 6), |x, y| px(x + 3, y + 4));
+        assert_eq!((name(&t), soft(&t)), ("Crop", false));
+        assert_eq!(floating(&t), None);
+        let r = t.ed.undo();
+        assert!(r.view_changed);
+        assert_eq!((t.ed.doc().width(), t.ed.doc().height()), (20, 20));
+        shows(&t, Rect::new(0, 0, 20, 20), px);
+        let _ = t.ed.redo();
+        assert_eq!((t.ed.doc().width(), t.ed.doc().height()), (6, 6));
+        // A Ctrl+click crops nothing; Free-Form Select never crops.
+        let _ = t.down(1, 1, LEFT);
+        let _ = t.up_with(1, 1, LEFT, CTRL);
+        assert_eq!(t.ed.doc().width(), 6);
+        let _ = t.ed.select_tool(ToolId::FreeFormSelect);
+        let _ = t.down(0, 0, LEFT);
+        let _ = t.move_to(4, 0);
+        let _ = t.move_to(4, 4);
+        let _ = t.up_with(4, 4, LEFT, CTRL);
+        assert_eq!(t.ed.doc().width(), 6);
+        assert_eq!(name(&t), "Free-Form Select");
+    }
+
+    #[test]
+    fn crop_to_selection_puts_it_down_and_keeps_its_rectangle() {
+        let mut t = numbered(20, 20);
+        let before = t.ed.history().node_count();
+        let _ = t.ed.crop_to_selection();
+        assert_eq!(t.ed.history().node_count(), before, "nothing without a selection");
+        select(&mut t, (2, 2), (5, 5));
+        t.drag(&[(3, 3), (11, 4)], LEFT);
+        let r = t.ed.crop_to_selection();
+        assert!(r.view_changed);
+        assert_eq!((t.ed.doc().width(), t.ed.doc().height()), (4, 4));
+        shows(&t, Rect::new(0, 0, 4, 4), |x, y| px(x + 2, y + 2));
+        assert_eq!(name(&t), "Crop");
+        let parent = t.ed.history().parent(t.ed.history().current()).unwrap();
+        assert_eq!(t.ed.history().name(parent), "Deselect");
+        // Partly off the image: what is on it.
+        select(&mut t, (0, 0), (2, 2));
+        t.drag(&[(1, 1), (3, 3)], LEFT);
+        let _ = t.ed.crop_to_selection();
+        assert_eq!((t.ed.doc().width(), t.ed.doc().height()), (2, 2));
+        shows(&t, Rect::new(0, 0, 2, 2), |x, y| px(x + 2, y + 2));
+    }
+
+    #[test]
+    fn drawn_transparent_the_secondary_colour_does_not_show_or_get_placed() {
+        let mut doc = Document::new(20, 20, WHITE);
+        doc.put(3, 3, BLACK);
+        doc.fill_rect(Rect::new(10, 10, 4, 4), RED);
+        let mut t = Rig::new(20, 20);
+        t.ed = Editor::new(doc, Box::new(CellText));
+        select(&mut t, (2, 2), (5, 5));
+        let r = t.ed.set_options(Options { draw_opaque: false, ..t.ed.options() });
+        assert!(r.dirty.is_some_and(|d| d.intersect(&Rect::new(2, 2, 4, 4)) == Rect::new(2, 2, 4, 4)));
+        let layer = t.ed.selection_layer().unwrap();
+        assert_eq!((layer.get(2, 2), layer.get(3, 3)), (None, Some(BLACK)));
+        t.drag(&[(3, 3), (11, 11)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(10, 10, 4, 4)));
+        assert_eq!((t.shown(10, 10), t.shown(11, 11)), (RED, BLACK));
+        // A new secondary colour shows through instead.
+        let colors = t.ed.colors();
+        let _ = t.ed.set_colors(Colors { secondary: BLACK, ..colors });
+        assert_eq!((t.shown(10, 10), t.shown(11, 11)), (WHITE, RED));
+        let _ = t.ed.set_colors(colors);
+        let _ = key(&mut t, Key::Enter);
+        assert_eq!((t.px(10, 10), t.px(11, 11)), (RED, BLACK));
+        // Opaque again, the white is placed too.
+        let _ = t.ed.set_options(Options { draw_opaque: true, ..t.ed.options() });
+        select(&mut t, (10, 10), (13, 13));
+        t.drag(&[(11, 11), (3, 3)], LEFT);
+        let _ = key(&mut t, Key::Enter);
+        assert_eq!((t.px(2, 2), t.px(3, 3), t.px(4, 4)), (RED, BLACK, RED));
+    }
+
+    #[test]
+    fn the_hole_in_a_transparent_document() {
+        let mut t = numbered(20, 20);
+        let _ = t.ed.set_transparent(true);
+        select(&mut t, (2, 2), (5, 5));
+        assert_eq!(t.px(3, 3), 0, "opaque: the hole is transparent");
+        // A selection over part of that hole: its fully transparent
+        // pixels are neither shown nor placed.
+        t.drag(&[(3, 3), (13, 3)], LEFT);
+        select(&mut t, (0, 2), (3, 5));
+        assert_eq!(t.ed.selection_layer().unwrap().get(2, 3), None);
+        t.drag(&[(1, 3), (1, 13)], LEFT);
+        let _ = key(&mut t, Key::Enter);
+        assert_eq!(t.px(2, 13), px(2, 13), "the transparent part left the document as it was");
+        assert_eq!(t.px(0, 13), px(0, 3));
+        // Drawn transparent, jspaint fills the hole with the background
+        // colour even here.
+        let _ = t.ed.set_options(Options { draw_opaque: false, ..t.ed.options() });
+        select(&mut t, (15, 15), (16, 16));
+        assert_eq!(t.px(15, 15), WHITE);
+    }
+
+    #[test]
+    fn each_way_of_putting_it_down() {
+        let put_down = |t: &Rig, at: Rect| {
+            assert_eq!(floating(t), None);
+            assert_eq!(name(t), "Deselect");
+            assert!(!soft(t));
+            shows(t, at, |x, y| px(x - at.x + 2, y - at.y + 2));
+            for y in at.y..at.bottom() {
+                for x in at.x..at.right() {
+                    assert_eq!(t.px(x, y), px(x - at.x + 2, y - at.y + 2), "written at ({x},{y})");
+                }
+            }
+        };
+        let moved = |t: &mut Rig| {
+            select(t, (2, 2), (5, 5));
+            t.drag(&[(3, 3), (11, 3)], LEFT);
+        };
+        let at = Rect::new(10, 2, 4, 4);
+        // A press outside it, on the image or around it.
+        let mut t = numbered(30, 30);
+        moved(&mut t);
+        let _ = t.down(20, 20, LEFT);
+        let _ = t.up(20, 20, LEFT);
+        put_down(&t, at);
+        let mut t = numbered(30, 30);
+        moved(&mut t);
+        let _ = t.down(40, 40, RIGHT);
+        put_down(&t, at);
+        // Another tool.
+        let mut t = numbered(30, 30);
+        moved(&mut t);
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        put_down(&t, at);
+        // Enter, Esc, and anything that needs the image whole.
+        for k in [Key::Enter, Key::Escape] {
+            let mut t = numbered(30, 30);
+            moved(&mut t);
+            assert!(key(&mut t, k).is_some());
+            put_down(&t, at);
+        }
+        let mut t = numbered(30, 30);
+        moved(&mut t);
+        let _ = t.ed.commit_pending();
+        put_down(&t, at);
+    }
+
+    #[test]
+    fn pick_color_and_the_magnifier_leave_it_floating() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        t.drag(&[(3, 3), (11, 3)], LEFT);
+        let steps = t.ed.history().node_count();
+        let _ = t.ed.select_tool(ToolId::PickColor);
+        assert_eq!(floating(&t), Some(Rect::new(10, 2, 4, 4)));
+        // The press picks what is shown, the selection's pixel.
+        let _ = t.down(11, 3, LEFT);
+        assert_eq!(t.ed.picked_color(), Some(px(3, 3)));
+        let _ = t.up(11, 3, LEFT);
+        assert_eq!(t.ed.tool(), ToolId::Select);
+        assert_eq!(floating(&t), Some(Rect::new(10, 2, 4, 4)));
+        let _ = t.ed.select_tool(ToolId::Magnifier);
+        t.drag(&[(11, 3)], LEFT);
+        assert_eq!(t.ed.tool(), ToolId::Select);
+        assert_eq!(floating(&t), Some(Rect::new(10, 2, 4, 4)));
+        assert_eq!(t.ed.history().node_count(), steps);
+    }
+
+    #[test]
+    fn undo_drops_it_and_redo_brings_it_back_floating() {
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        t.drag(&[(3, 3), (11, 3)], LEFT);
+        let _ = t.ed.undo();
+        assert_eq!(floating(&t), None);
+        shows(&t, Rect::new(0, 0, 30, 30), px);
+        assert!(!names(&t).iter().any(|n| n == "Deselect"), "undo made no step");
+        let r = t.ed.redo();
+        assert!(r.redraw_all);
+        assert_eq!(floating(&t), Some(Rect::new(10, 2, 4, 4)));
+        assert_eq!(name(&t), "Move Selection");
+        assert_eq!(t.px(3, 3), WHITE, "the hole is back");
+        assert_eq!(t.shown(11, 3), px(3, 3));
+        // The History window can reach the soft Select step itself.
+        let step = t.ed.history().parent(t.ed.history().current()).unwrap();
+        let m = t.ed.history.go_to(&mut t.ed.doc, step).unwrap();
+        let _ = t.ed.after_move(m);
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 4, 4)));
+        // A step that put it down comes back put down.
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        t.drag(&[(3, 3), (11, 3)], LEFT);
+        let _ = key(&mut t, Key::Enter);
+        let _ = t.ed.undo();
+        shows(&t, Rect::new(0, 0, 30, 30), px);
+        let _ = t.ed.redo();
+        assert_eq!((floating(&t), name(&t)), (None, "Deselect"));
+        assert_eq!(t.px(11, 3), px(3, 3));
+        // With nothing to redo, Repeat puts it down.
+        select(&mut t, (20, 20), (22, 22));
+        let _ = t.ed.redo();
+        assert_eq!((floating(&t), name(&t)), (None, "Deselect"));
+    }
+
+    #[test]
+    fn undo_and_redo_of_each_step() {
+        // (what to do after selecting, the step, where it floats after redo)
+        type Step = fn(&mut Rig);
+        let cases: [(Step, &str, Option<Rect>); 5] = [
+            (|_| {}, "Select", Some(Rect::new(2, 2, 4, 4))),
+            (|t| t.drag(&[(3, 3), (11, 3)], LEFT), "Move Selection", Some(Rect::new(10, 2, 4, 4))),
+            (
+                |t| {
+                    let _ = t.down_with(3, 3, LEFT, CTRL);
+                    let _ = t.up(3, 3, LEFT);
+                },
+                "Stamp Selection",
+                Some(Rect::new(2, 2, 4, 4)),
+            ),
+            (
+                |t| {
+                    let _ = t.ed.key(&mut t.view, Key::Plus, Mods::default());
+                },
+                "Resize Selection",
+                Some(Rect::new(0, 0, 8, 8)),
+            ),
+            (
+                |t| {
+                    let _ = t.ed.key(&mut t.view, Key::Delete, Mods::default());
+                },
+                "Clear Selection",
+                None,
+            ),
+        ];
+        for (step, want, at) in cases {
+            let mut t = numbered(30, 30);
+            select(&mut t, (2, 2), (5, 5));
+            step(&mut t);
+            assert_eq!(name(&t), want);
+            let after: Vec<u32> = t.ed.doc().pixels().to_vec();
+            let _ = t.ed.undo();
+            assert_eq!(floating(&t), None, "{want}");
+            shows(&t, Rect::new(0, 0, 30, 30), px);
+            let _ = t.ed.redo();
+            assert_eq!((name(&t), floating(&t)), (want, at));
+            assert_eq!(t.ed.doc().pixels(), &after[..], "{want}");
+        }
+        // Free-Form Select, Select All and Paste.
+        let mut t = numbered(30, 30);
+        let _ = t.ed.select_tool(ToolId::FreeFormSelect);
+        t.drag(&[(2, 2), (6, 2), (6, 6), (2, 6)], LEFT);
+        let _ = t.ed.undo();
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        let _ = t.ed.redo();
+        assert_eq!((name(&t), floating(&t)), ("Free-Form Select", Some(Rect::new(2, 2, 4, 4))));
+        assert_eq!(t.ed.tool(), ToolId::FreeFormSelect, "chosen by the step's name");
+        let mut t = numbered(10, 10);
+        let _ = t.ed.select_all();
+        assert_eq!((name(&t), soft(&t), floating(&t)), ("Select All", true, Some(Rect::new(0, 0, 10, 10))));
+        let _ = t.ed.undo();
+        assert_eq!(floating(&t), None);
+        let _ = t.ed.redo();
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 10, 10)));
+        let view = t.view;
+        let _ = t.ed.paste(&view, 2, 1, vec![RED, BLACK]);
+        assert_eq!((name(&t), floating(&t)), ("Paste", Some(Rect::new(0, 0, 2, 1))));
+        let _ = t.ed.undo();
+        assert_eq!(floating(&t), None);
+        let _ = t.ed.redo();
+        assert_eq!((t.shown(0, 0), t.shown(1, 0)), (RED, BLACK));
+    }
+
+    #[test]
+    fn another_tool_grabs_a_selection_it_did_not_make() {
+        let mut t = numbered(30, 30);
+        let _ = t.ed.select_tool(ToolId::FreeFormSelect);
+        t.drag(&[(2, 2), (8, 2), (2, 8)], LEFT);
+        t.drag(&[(3, 3), (13, 3)], LEFT);
+        let _ = t.ed.undo();
+        let _ = t.ed.redo();
+        // jspaint chooses Select for any step but "Free-Form Select".
+        assert_eq!(t.ed.tool(), ToolId::Select);
+        assert_eq!(floating(&t), Some(Rect::new(12, 2, 6, 6)));
+        t.drag(&[(13, 3), (13, 13)], LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(12, 12, 6, 6)));
+        let layer = t.ed.selection_layer().unwrap();
+        assert_eq!((layer.get(12, 12), layer.get(17, 17)), (Some(px(2, 2)), None), "still free-form");
+    }
+
+    #[test]
+    fn the_other_button_cancels_mid_drag() {
+        // The rectangle and the trail.
+        for tool in [ToolId::Select, ToolId::FreeFormSelect] {
+            let mut t = numbered(20, 20);
+            let _ = t.ed.select_tool(tool);
+            let _ = t.down(2, 2, LEFT);
+            let _ = t.move_to(6, 2);
+            let _ = t.move_to(6, 6);
+            assert!(!own_marks(&t).is_empty());
+            let r = t.down(6, 6, RIGHT);
+            assert_eq!(r.capture, Some(false));
+            assert!(own_marks(&t).is_empty());
+            assert_eq!(t.ed.status_size(), None);
+            let _ = t.up(6, 6, LEFT);
+            assert_eq!(floating(&t), None);
+            assert_eq!(t.ed.history().node_count(), 1);
+        }
+        // A smear after a stamp: all of it goes, the selection goes back.
+        let mut t = numbered(30, 30);
+        select(&mut t, (2, 2), (5, 5));
+        let select_step = t.ed.history().current();
+        let before: Vec<u32> = t.ed.doc().pixels().to_vec();
+        let _ = t.down_with(3, 3, LEFT, SHIFT);
+        let _ = t.move_with(8, 3, SHIFT);
+        let _ = t.move_with(13, 3, SHIFT);
+        assert_ne!(t.ed.doc().pixels(), &before[..]);
+        let r = t.down(13, 3, RIGHT);
+        assert!(r.redraw_all);
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 4, 4)));
+        assert_eq!(t.ed.doc().pixels(), &before[..]);
+        assert_eq!(t.ed.history().current(), select_step);
+        let _ = t.up(13, 3, LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 4, 4)));
+        // A plain move, cancelled by Esc.
+        let _ = t.down(3, 3, LEFT);
+        let _ = t.move_to(9, 9);
+        assert!(key(&mut t, Key::Escape).is_some());
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 4, 4)));
+        assert_eq!(t.ed.history().current(), select_step);
+        // A stretch.
+        let (sx, sy) = handle_point(&t, Rect::new(2, 2, 4, 4), Handle::BottomRight);
+        let _ = t.down(sx, sy, LEFT);
+        let _ = t.move_to(sx + 5, sy + 5);
+        let _ = t.down(sx + 5, sy + 5, RIGHT);
+        let _ = t.up(sx + 5, sy + 5, LEFT);
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 4, 4)));
+        assert!(!t.ed.marks().iter().any(|m| matches!(m, Mark::Outline { style: MarkStyle::Invert, .. })));
+        assert!(matches!(t.ed.select.action, Action::None));
+    }
+
+    #[test]
+    fn paste_floats_at_the_views_top_left() {
+        let mut t = numbered(40, 40);
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        let view = t.view;
+        let _ = t.ed.paste(&view, 2, 2, vec![RED, BLACK, BLACK, RED]);
+        assert_eq!(t.ed.tool(), ToolId::Select);
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 2, 2)));
+        assert_eq!((name(&t), soft(&t)), ("Paste", true));
+        assert_eq!((t.px(0, 0), t.shown(0, 0), t.shown(1, 0)), (px(0, 0), RED, BLACK), "no hole");
+        // Scrolled at 200%: the first image column wholly in view.
+        let mut view = t.view;
+        view.zoom_pct = 200;
+        view.scroll_x = 10;
+        view.scroll_y = 11;
+        let _ = t.ed.paste(&view, 1, 1, vec![RED]);
+        assert_eq!(floating(&t), Some(Rect::new(5, 6, 1, 1)));
+        assert_eq!((t.px(0, 0), t.px(1, 0)), (RED, BLACK), "the first paste was put down");
+    }
+
+    #[test]
+    fn select_all_lifts_the_whole_image() {
+        let mut t = numbered(10, 10);
+        let _ = t.ed.select_tool(ToolId::Brush);
+        let _ = t.ed.select_all();
+        assert_eq!(t.ed.tool(), ToolId::Select);
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 10, 10)));
+        assert_eq!(t.ed.doc().pixels(), &[WHITE; 100][..]);
+        shows(&t, Rect::new(0, 0, 10, 10), px);
+        let layer = t.ed.selection_layer().unwrap();
+        assert_eq!((layer.rect(), layer.get(9, 9)), (Rect::new(0, 0, 10, 10), Some(px(9, 9))));
+    }
 }

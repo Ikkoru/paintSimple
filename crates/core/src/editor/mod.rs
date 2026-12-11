@@ -525,6 +525,7 @@ impl Editor {
         }
         r.merge(self.cancel_press());
         r.merge(self.end_tool());
+        r.merge(select::tool_changing(self, tool));
         r.merge(text::tool_changing(self, tool));
         if tool.returns_after_use() && !self.tool.returns_after_use() {
             self.return_to = self.tool;
@@ -954,9 +955,12 @@ impl Editor {
         self.finish(r)
     }
 
-    /// Edit > Undo: puts down a floating selection or text box first.
+    /// Edit > Undo: puts down a text box first; a floating selection is
+    /// dropped, since the step undo reaches shows what floated there.
     pub fn undo(&mut self) -> Response {
-        let mut r = self.commit_pending();
+        let moves = self.history.can_undo();
+        let mut r = select::before_history_move(self, moves);
+        r.merge(self.commit_pending());
         if let Some(m) = self.history.undo(&mut self.doc) {
             r.merge(self.after_move(m));
         }
@@ -965,7 +969,9 @@ impl Editor {
 
     /// Edit > Repeat.
     pub fn redo(&mut self) -> Response {
-        let mut r = self.commit_pending();
+        let moves = self.history.can_redo();
+        let mut r = select::before_history_move(self, moves);
+        r.merge(self.commit_pending());
         if let Some(m) = self.history.redo(&mut self.doc) {
             r.merge(self.after_move(m));
         }

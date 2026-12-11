@@ -1,22 +1,47 @@
-//! Placeholder Windows 98 chrome around the canvas (tool box, colour box,
-//! status bar), drawn with GDI. Every size is in pixels at 100% and is
-//! multiplied by the integer UI scale, so bevels stay crisp at any DPI.
+//! The Windows 98 chrome around the canvas: the tool box with the options
+//! box under its buttons, the colour box and the status bar. Every size is
+//! in pixels at 100% and is multiplied by the integer UI scale. The chrome
+//! is drawn with the CPU into a DIB section, the art enlarged with
+//! nearest-neighbour so it stays crisp at any DPI; only the status bar's
+//! text goes through GDI.
+//!
+//! The tool buttons, the options box and its choosers follow jspaint's
+//! `classic.css`, `$ToolBox.js` and `tool-options.js` (MIT; see
+//! THIRD-PARTY-NOTICES.md): each option's place is where Chrome draws it
+//! at 100%, and each chooser draws its items as jspaint does. The bevels'
+//! corners follow Paint 98's, which CSS borders cannot express.
 
+use paint_core::ToolId;
+use paint_core::brush::{AIRBRUSH_SIZES, BRUSH_OPTIONS, Brush, ERASER_SIZES};
+use paint_core::editor::{FillStyle, MAGNIFIER_ZOOMS, Options, STROKE_WIDTHS};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DC_BRUSH, DeleteDC, DeleteObject, FillRect, GetStockObject,
-    HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, SRCCOPY, SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GdiFlush, HBITMAP, HDC, HFONT, HGDIOBJ, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     TextOutW,
 };
 
+use crate::art::{self, Sprite};
 use crate::shared::{PALETTE, Theme, colorref};
 
 /// Tool buttons; the Zoom To Window button follows them.
 pub const TOOLS: usize = 16;
+/// The status bar's text while the pointer is over the Zoom To Window
+/// button (jspaint's View > Zoom > Zoom To Window).
+pub const FIT_DESCRIPTION: &str = "Zooms the picture to fit within the view.";
 const TOOLBOX_W: i32 = 56;
 const COLORBOX_H: i32 = 48;
 const STATUS_H: i32 = 20;
 const BUTTON: i32 = 25;
+/// The first tool button's top-left corner in the tool box.
+const TOOLS_X: i32 = 3;
+const TOOLS_Y: i32 = 3;
+/// jspaint's `.tool-options`: 41 x 66 with a one-pixel border, 3 pixels
+/// under the buttons; Paint 98 puts it 4 pixels in from their left edge.
+const OPTIONS_W: i32 = 41;
+const OPTIONS_H: i32 = 66;
+const OPTIONS_GAP: i32 = 3;
+const OPTIONS_INDENT: i32 = 4;
 const SWATCH: i32 = 16;
 
 fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -31,6 +56,133 @@ fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+fn intersects(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// What the options box shows for the chosen tool (jspaint's `$options`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Chooser {
+    /// The pencil, Fill With Color, and Pick Color while no button is
+    /// held.
+    #[default]
+    Empty,
+    /// Opaque or transparent: the selections and Text.
+    Transparency,
+    Eraser,
+    Magnifier,
+    Brush,
+    Airbrush,
+    /// Line widths: Line and Curve.
+    Stroke,
+    /// The box shapes and Polygon.
+    FillStyle,
+    /// Pick Color while a button is held: the colour it would take, over
+    /// the whole box.
+    Picked(u32),
+}
+
+/// The Magnifier's choices in percent: `MAGNIFIER_ZOOMS`, then 1000% in
+/// two invisible rows under them, the hidden option jspaint and Paint
+/// both have.
+pub const MAGNIFIER_CHOICES: [u32; 5] =
+    [MAGNIFIER_ZOOMS[0], MAGNIFIER_ZOOMS[1], MAGNIFIER_ZOOMS[2], MAGNIFIER_ZOOMS[3], 1000];
+const FILL_STYLES: [FillStyle; 3] = [FillStyle::Outline, FillStyle::OutlineFill, FillStyle::Fill];
+
+/// An item's rectangle `(x, y, w, h)` in pixels at 100%, from the options
+/// box's inside top-left corner. The highlight of a chosen item covers
+/// it, and a click inside it chooses it.
+type Item = (i32, i32, i32, i32);
+
+const TRANSPARENCY_ITEMS: [Item; 2] = [(0, 3, 39, 27), (0, 35, 39, 27)];
+const ERASER_ITEMS: [Item; 4] = [(0, 0, 39, 16), (0, 16, 39, 16), (0, 32, 39, 16), (0, 48, 39, 16)];
+/// The last reaches one row past the box, as jspaint's does.
+const MAGNIFIER_ITEMS: [Item; 5] = [(0, 2, 39, 13), (0, 18, 39, 13), (0, 34, 39, 13), (0, 50, 39, 13), (0, 64, 39, 2)];
+/// `BRUSH_OPTIONS` in rows of three.
+const BRUSH_ITEMS: [Item; 12] = [
+    (1, 3, 10, 10),
+    (14, 3, 10, 10),
+    (27, 3, 10, 10),
+    (1, 19, 10, 10),
+    (14, 19, 10, 10),
+    (27, 19, 10, 10),
+    (1, 35, 10, 10),
+    (14, 35, 10, 10),
+    (27, 35, 10, 10),
+    (1, 51, 10, 10),
+    (14, 51, 10, 10),
+    (27, 51, 10, 10),
+];
+const AIRBRUSH_ITEMS: [Item; 3] = [(1, 5, 16, 23), (21, 5, 16, 23), (7, 37, 24, 23)];
+/// Where each airbrush item comes from in its sprite: jspaint trims four
+/// columns off each side of the two upper ones.
+const AIRBRUSH_SOURCE_X: [i32; 3] = [4, 28, 48];
+const STROKE_ITEMS: [Item; 5] = [(0, 0, 39, 12), (0, 13, 39, 12), (0, 26, 39, 12), (0, 39, 39, 12), (0, 52, 39, 12)];
+const FILL_STYLE_ITEMS: [Item; 3] = [(0, 0, 39, 21), (0, 21, 39, 21), (0, 42, 39, 21)];
+
+impl Chooser {
+    /// The chooser for `tool`; `picked` is the colour Pick Color holds
+    /// while a button is down.
+    pub fn for_tool(tool: ToolId, picked: Option<u32>) -> Self {
+        match tool {
+            ToolId::FreeFormSelect | ToolId::Select | ToolId::Text => Chooser::Transparency,
+            ToolId::Eraser => Chooser::Eraser,
+            ToolId::Magnifier => Chooser::Magnifier,
+            ToolId::Brush => Chooser::Brush,
+            ToolId::Airbrush => Chooser::Airbrush,
+            ToolId::Line | ToolId::Curve => Chooser::Stroke,
+            ToolId::Rectangle | ToolId::Polygon | ToolId::Ellipse | ToolId::RoundedRectangle => Chooser::FillStyle,
+            ToolId::PickColor => picked.map_or(Chooser::Empty, Chooser::Picked),
+            ToolId::Pencil | ToolId::Fill => Chooser::Empty,
+        }
+    }
+
+    fn items(self) -> &'static [Item] {
+        match self {
+            Chooser::Empty | Chooser::Picked(_) => &[],
+            Chooser::Transparency => &TRANSPARENCY_ITEMS,
+            Chooser::Eraser => &ERASER_ITEMS,
+            Chooser::Magnifier => &MAGNIFIER_ITEMS,
+            Chooser::Brush => &BRUSH_ITEMS,
+            Chooser::Airbrush => &AIRBRUSH_ITEMS,
+            Chooser::Stroke => &STROKE_ITEMS,
+            Chooser::FillStyle => &FILL_STYLE_ITEMS,
+        }
+    }
+
+    /// The item showing the current setting, if one does: a size set with
+    /// `+` or `-`, or a zoom that is not a choice, shows none. The
+    /// magnifier's items show the view's zoom, as jspaint's do.
+    pub fn chosen(self, o: &Options, zoom_pct: u32) -> Option<usize> {
+        match self {
+            Chooser::Empty | Chooser::Picked(_) => None,
+            Chooser::Transparency => Some(usize::from(!o.draw_opaque)),
+            Chooser::Eraser => ERASER_SIZES.iter().position(|&n| n == o.eraser_size),
+            Chooser::Magnifier => MAGNIFIER_CHOICES.iter().position(|&z| z == zoom_pct),
+            Chooser::Brush => BRUSH_OPTIONS.iter().position(|&b| b == (o.brush_shape, o.brush_size)),
+            Chooser::Airbrush => AIRBRUSH_SIZES.iter().position(|&n| n == o.airbrush_size),
+            Chooser::Stroke => STROKE_WIDTHS.iter().position(|&n| n == o.stroke),
+            Chooser::FillStyle => FILL_STYLES.iter().position(|&f| f == o.fill_style),
+        }
+    }
+
+    /// `o` with item `i` chosen. The magnifier's items set the view's
+    /// zoom instead, which the caller does.
+    pub fn choose(self, i: usize, o: Options) -> Options {
+        let mut o = o;
+        match self {
+            Chooser::Transparency => o.draw_opaque = i == 0,
+            Chooser::Eraser => o.eraser_size = ERASER_SIZES[i],
+            Chooser::Brush => (o.brush_shape, o.brush_size) = BRUSH_OPTIONS[i],
+            Chooser::Airbrush => o.airbrush_size = AIRBRUSH_SIZES[i],
+            Chooser::Stroke => o.stroke = STROKE_WIDTHS[i],
+            Chooser::FillStyle => o.fill_style = FILL_STYLES[i],
+            Chooser::Empty | Chooser::Picked(_) | Chooser::Magnifier => {}
+        }
+        o
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Layout {
     pub scale: i32,
@@ -43,10 +195,13 @@ pub struct Layout {
     pub area: RECT,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     /// Tool button `i`, in `ToolId::ALL`'s order.
     Tool(usize),
     Fit,
+    /// Item `i` of the options box's chooser.
+    Option(usize),
     Swatch(usize),
     Nothing,
 }
@@ -73,9 +228,26 @@ impl Layout {
     /// Tool button `i`; `i == TOOLS` is the Zoom To Window button.
     pub fn tool(&self, i: usize) -> RECT {
         let s = self.scale;
-        let x = self.toolbox.left + 3 * s + (i % 2) as i32 * BUTTON * s;
-        let y = self.toolbox.top + 3 * s + (i / 2) as i32 * BUTTON * s;
+        let x = self.toolbox.left + TOOLS_X * s + (i % 2) as i32 * BUTTON * s;
+        let y = self.toolbox.top + TOOLS_Y * s + (i / 2) as i32 * BUTTON * s;
         rc(x, y, x + BUTTON * s, y + BUTTON * s)
+    }
+
+    /// The options box, border included.
+    pub fn options_box(&self) -> RECT {
+        let s = self.scale;
+        let x = self.toolbox.left + (TOOLS_X + OPTIONS_INDENT) * s;
+        let y = self.tool(TOOLS).bottom + OPTIONS_GAP * s;
+        rc(x, y, x + OPTIONS_W * s, y + OPTIONS_H * s)
+    }
+
+    /// Item `i` of `chooser` in the options box.
+    pub fn option(&self, chooser: Chooser, i: usize) -> RECT {
+        let s = self.scale;
+        let inside = inset(self.options_box(), s);
+        let (x, y, w, h) = chooser.items()[i];
+        let (x, y) = (inside.left + x * s, inside.top + y * s);
+        rc(x, y, x + w * s, y + h * s)
     }
 
     pub fn current_colors(&self) -> RECT {
@@ -103,11 +275,18 @@ impl Layout {
         [msg, pos, size, zoom]
     }
 
-    pub fn hit(&self, x: i32, y: i32) -> Hit {
+    /// What is at client point `(x, y)`, with `chooser` in the options
+    /// box.
+    pub fn hit(&self, x: i32, y: i32, chooser: Chooser) -> Hit {
         if contains(&self.toolbox, x, y) {
             for i in 0..=TOOLS {
                 if contains(&self.tool(i), x, y) {
                     return if i == TOOLS { Hit::Fit } else { Hit::Tool(i) };
+                }
+            }
+            for i in 0..chooser.items().len() {
+                if contains(&self.option(chooser, i), x, y) {
+                    return Hit::Option(i);
                 }
             }
         }
@@ -122,12 +301,15 @@ impl Layout {
     }
 }
 
-/// What the chrome shows that changes: the chosen tool, the status bar's
-/// text and the current colours.
+/// What the chrome shows that changes: the chosen tool and its options,
+/// the status bar's text and the current colours.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// The chosen tool's button.
     pub tool: usize,
+    pub chooser: Chooser,
+    /// The chooser's item that is highlighted.
+    pub chosen: Option<usize>,
     pub message: String,
     pub position: String,
     pub size: String,
@@ -136,26 +318,71 @@ pub struct State {
     pub secondary: u32,
 }
 
-struct Painter<'a> {
-    hdc: HDC,
+/// The Zoom To Window button's glyph, drawn here in the tool icons' style
+/// (not from jspaint): four arrows from a small picture out to the
+/// corners. `k` black, `w` white, `.` transparent.
+const FIT_GLYPH: [&str; 16] = [
+    "................",
+    ".kkkk......kkkk.",
+    ".kkk........kkk.",
+    ".kk.k......k.kk.",
+    ".k...k....k...k.",
+    "................",
+    "......kkkk......",
+    "......kwwk......",
+    "......kwwk......",
+    "......kkkk......",
+    "................",
+    ".k...k....k...k.",
+    ".kk.k......k.kk.",
+    ".kkk........kkk.",
+    ".kkkk......kkkk.",
+    "................",
+];
+
+/// The backbuffer's pixels for drawing with the CPU: rows of `0xAARRGGBB`
+/// (the blit ignores alpha), `w` apart.
+pub struct Canvas<'a> {
+    px: &'a mut [u32],
+    w: i32,
+    h: i32,
+}
+
+impl Canvas<'_> {
+    fn fill(&mut self, r: RECT, c: u32) {
+        let (x0, x1) = (r.left.max(0), r.right.min(self.w));
+        let (y0, y1) = (r.top.max(0), r.bottom.min(self.h));
+        if x0 >= x1 {
+            return;
+        }
+        for y in y0..y1 {
+            let row = (y * self.w) as usize;
+            self.px[row + x0 as usize..row + x1 as usize].fill(c);
+        }
+    }
+}
+
+struct Painter<'a, 'b> {
+    c: &'a mut Canvas<'b>,
     s: i32,
     t: &'a Theme,
 }
 
-impl Painter<'_> {
-    fn fill(&self, r: RECT, c: u32) {
-        // SAFETY: `hdc` is a valid DC for the duration of the paint; the
-        // DC brush is a stock object and needs no freeing.
-        unsafe {
-            SetDCBrushColor(self.hdc, colorref(c));
-            FillRect(self.hdc, &r, HBRUSH(GetStockObject(DC_BRUSH).0));
-        }
+impl Painter<'_, '_> {
+    fn fill(&mut self, r: RECT, c: u32) {
+        self.c.fill(r, c);
     }
 
-    /// One ring of a Windows 98 bevel, `s` pixels thick: the top-left
-    /// colour on the top and left edges, which stop one step short of
-    /// the far corners, and the bottom-right colour on the rest.
-    fn ring(&self, r: RECT, tl: u32, br: u32) {
+    /// A rectangle `(x, y, w, h)` in pixels at 100% from `(ox, oy)`.
+    fn fill_at(&mut self, ox: i32, oy: i32, (x, y, w, h): Item, c: u32) {
+        let s = self.s;
+        self.fill(rc(ox + x * s, oy + y * s, ox + (x + w) * s, oy + (y + h) * s), c);
+    }
+
+    /// One ring of a bevel, `s` pixels thick, as Windows draws one: the
+    /// top-left colour on the top and left edges, which stop one step
+    /// short of the far corners, and the bottom-right colour on the rest.
+    fn ring(&mut self, r: RECT, tl: u32, br: u32) {
         let s = self.s;
         self.fill(rc(r.left, r.top, r.right - s, r.top + s), tl);
         self.fill(rc(r.left, r.top, r.left + s, r.bottom - s), tl);
@@ -163,88 +390,258 @@ impl Painter<'_> {
         self.fill(rc(r.right - s, r.top, r.right, r.bottom), br);
     }
 
-    fn raised(&self, r: RECT) {
+    /// As [`ring`](Self::ring), but the top-left colour runs the full
+    /// length of its edges: a raised tool button's inner ring in Paint 98.
+    fn ring_tl_over(&mut self, r: RECT, tl: u32, br: u32) {
+        let s = self.s;
+        self.fill(rc(r.left + s, r.bottom - s, r.right, r.bottom), br);
+        self.fill(rc(r.right - s, r.top + s, r.right, r.bottom), br);
+        self.fill(rc(r.left, r.top, r.right, r.top + s), tl);
+        self.fill(rc(r.left, r.top, r.left + s, r.bottom), tl);
+    }
+
+    fn raised(&mut self, r: RECT) {
         let t = self.t;
         self.ring(r, t.hilight, t.dk_shadow);
         self.ring(inset(r, self.s), t.light, t.shadow);
     }
 
-    fn sunken(&self, r: RECT) {
+    fn sunken(&mut self, r: RECT) {
         let t = self.t;
         self.ring(r, t.shadow, t.hilight);
         self.ring(inset(r, self.s), t.dk_shadow, t.light);
     }
 
-    fn text(&self, x: i32, y: i32, s: &str) {
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        // SAFETY: valid DC; the string outlives the call.
-        unsafe {
-            let _ = TextOutW(self.hdc, x, y, &wide);
+    /// A tool button (jspaint's `.tool`): raised with a dark outer bottom
+    /// and right edge; pressed, sunken over a dither of the face and the
+    /// highlight. Returns where its 16 x 16 icon goes, one pixel lower and
+    /// further right when pressed.
+    fn tool_button(&mut self, r: RECT, pressed: bool) -> (i32, i32) {
+        let (s, t) = (self.s, self.t);
+        if pressed {
+            self.ring(r, t.dk_shadow, t.hilight);
+            self.ring(inset(r, s), t.shadow, t.face);
+            // jspaint's `--checker` behind the button's padding box: its
+            // corner pixel is the highlight.
+            let inside = inset(r, 2 * s);
+            let (ox, oy) = (r.left + s, r.top + s);
+            for y in (inside.top..inside.bottom).step_by(s as usize) {
+                for x in (inside.left..inside.right).step_by(s as usize) {
+                    let even = ((x - ox) / s + (y - oy) / s) % 2 == 0;
+                    self.fill(rc(x, y, x + s, y + s), if even { t.hilight } else { t.face });
+                }
+            }
+            (r.left + 5 * s, r.top + 5 * s)
+        } else {
+            self.fill(r, t.face);
+            self.ring(r, t.face, t.dk_shadow);
+            self.ring_tl_over(rc(r.left, r.top, r.right - s, r.bottom - s), t.hilight, t.shadow);
+            (r.left + 4 * s, r.top + 4 * s)
+        }
+    }
+
+    /// Part `(sx, sy, w, h)` of `sprite` with its top-left at `(x, y)`,
+    /// each pixel an `s` x `s` block; `map` gives the colour drawn for
+    /// each opaque one.
+    fn sprite(&mut self, sprite: &Sprite, (sx, sy, w, h): Item, x: i32, y: i32, map: impl Fn(u32) -> u32) {
+        let s = self.s;
+        for j in 0..h.min(sprite.h - sy) {
+            for i in 0..w.min(sprite.w - sx) {
+                let c = sprite.at(sx + i, sy + j);
+                if c != 0 {
+                    let (px, py) = (x + i * s, y + j * s);
+                    self.fill(rc(px, py, px + s, py + s), map(c));
+                }
+            }
+        }
+    }
+
+    fn glyph(&mut self, rows: &[&str], x: i32, y: i32) {
+        let s = self.s;
+        for (j, row) in rows.iter().enumerate() {
+            for (i, ch) in row.bytes().enumerate() {
+                let c = match ch {
+                    b'k' => 0xFF00_0000,
+                    b'w' => 0xFFFF_FFFF,
+                    _ => continue,
+                };
+                let (px, py) = (x + i as i32 * s, y + j as i32 * s);
+                self.fill(rc(px, py, px + s, py + s), c);
+            }
+        }
+    }
+
+    fn toolbox(&mut self, l: &Layout, st: &State) {
+        let t = self.t;
+        self.fill(l.toolbox, t.face);
+        for i in 0..TOOLS {
+            let (x, y) = self.tool_button(l.tool(i), i == st.tool);
+            self.sprite(&art::TOOLS, (16 * i as i32, 0, 16, 16), x, y, |c| c);
+        }
+        let (x, y) = self.tool_button(l.tool(TOOLS), false);
+        self.glyph(&FIT_GLYPH, x, y);
+        self.options(l, st);
+    }
+
+    /// The options box and what its chooser shows (jspaint's
+    /// `tool-options.js`): a chosen item gets the selection colour behind
+    /// it, its drawn shapes the selection's text colour, and its sprites
+    /// inverted, except the transparency pictures, which jspaint never
+    /// inverts.
+    fn options(&mut self, l: &Layout, st: &State) {
+        let (s, t) = (self.s, self.t);
+        let b = l.options_box();
+        self.ring(b, t.shadow, t.hilight);
+        let ch = st.chooser;
+        if let Chooser::Picked(c) = ch {
+            self.fill(inset(b, s), over(c, t.face));
+            return;
+        }
+        for i in 0..ch.items().len() {
+            if ch == Chooser::Magnifier && i >= MAGNIFIER_ZOOMS.len() {
+                // The hidden item: clickable, never drawn, even chosen.
+                continue;
+            }
+            let r = l.option(ch, i);
+            let on = st.chosen == Some(i);
+            let (bg, fg) = if on { (t.selection, t.selection_text) } else { (t.face, t.text) };
+            let invert = move |c: u32| if on { c ^ 0x00FF_FFFF } else { c };
+            self.fill(r, bg);
+            let (x, y) = (r.left, r.top);
+            match ch {
+                Chooser::Transparency => {
+                    let sy = if i == 0 { 0 } else { 22 };
+                    self.sprite(&art::TRANSPARENCY, (0, sy, 35, 23), x + 2 * s, y + 2 * s, |c| c);
+                }
+                Chooser::Eraser => {
+                    // jspaint's `render_brush` of a square in a 39 x 16
+                    // canvas, centred on (20, 8).
+                    let n = ERASER_SIZES[i] as i32;
+                    self.fill_at(x, y, (20 - n / 2, 8 - n / 2, n, n), fg);
+                }
+                Chooser::Magnifier => {
+                    self.sprite(&art::MAGNIFICATION, (23 * i as i32, 0, 23, 9), x + 8 * s, y + 2 * s, invert);
+                }
+                Chooser::Brush => {
+                    // The brush stamped at (5, 5) of a 10 x 10 canvas.
+                    let (shape, size) = BRUSH_OPTIONS[i];
+                    for &(dy, x0, x1) in Brush::new(shape, size).runs() {
+                        let row = 5 + dy;
+                        let (x0, x1) = ((5 + x0).max(0), (5 + x1).min(10));
+                        if (0..10).contains(&row) && x0 < x1 {
+                            self.fill_at(x, y, (x0, row, x1 - x0, 1), fg);
+                        }
+                    }
+                }
+                Chooser::Airbrush => {
+                    let (_, _, w, h) = AIRBRUSH_ITEMS[i];
+                    self.sprite(&art::AIRBRUSH_SIZES, (AIRBRUSH_SOURCE_X[i], 0, w, h), x, y, invert);
+                }
+                Chooser::Stroke => {
+                    let n = STROKE_WIDTHS[i] as i32;
+                    self.fill_at(x, y, (5, (12 - n) / 2, 29, n), fg);
+                }
+                Chooser::FillStyle => {
+                    let style = FILL_STYLES[i];
+                    if style != FillStyle::Fill {
+                        self.fill_at(x, y, (5, 5, 29, 11), fg);
+                    }
+                    let inside = if style == FillStyle::Outline { bg } else { t.shadow };
+                    self.fill_at(x, y, (6, 6, 27, 9), inside);
+                }
+                Chooser::Empty | Chooser::Picked(_) => {}
+            }
+        }
+    }
+
+    fn colorbox(&mut self, l: &Layout, st: &State) {
+        let (s, t) = (self.s, self.t);
+        self.fill(l.colorbox, t.face);
+        let cc = l.current_colors();
+        self.sunken(cc);
+        let sec = rc(cc.left + 13 * s, cc.top + 13 * s, cc.left + 28 * s, cc.top + 28 * s);
+        self.raised(sec);
+        self.fill(inset(sec, 2 * s), st.secondary);
+        let pri = rc(cc.left + 5 * s, cc.top + 5 * s, cc.left + 20 * s, cc.top + 20 * s);
+        self.raised(pri);
+        self.fill(inset(pri, 2 * s), st.primary);
+        for (i, &c) in PALETTE.iter().enumerate() {
+            let r = l.swatch(i);
+            self.sunken(r);
+            self.fill(inset(r, 2 * s), c);
         }
     }
 }
 
-/// Draws all of the chrome into `hdc`, which covers `client`.
-pub fn paint(hdc: HDC, l: &Layout, t: &Theme, font: HFONT, font_h: i32, st: &State, client: RECT) {
-    let p = Painter { hdc, s: l.scale, t };
-    let s = l.scale;
-    p.fill(client, t.face);
+/// `c` drawn over `under` with its alpha.
+fn over(c: u32, under: u32) -> u32 {
+    let a = c >> 24;
+    let mix = |shift: u32| {
+        let (f, b) = ((c >> shift) & 0xFF, (under >> shift) & 0xFF);
+        ((f * a + b * (255 - a) + 127) / 255) << shift
+    };
+    0xFF00_0000 | mix(16) | mix(8) | mix(0)
+}
 
-    for i in 0..=TOOLS {
-        if i == st.tool {
-            p.sunken(l.tool(i));
-        } else {
-            p.raised(l.tool(i));
+/// Draws the parts of the chrome that `dirty` touches into `buf`, which
+/// must cover the layout. What `dirty` misses keeps what the buffer
+/// held, so a change to the status bar redraws only the status bar.
+pub fn paint(buf: &mut Backbuffer, l: &Layout, t: &Theme, font: HFONT, font_h: i32, st: &State, dirty: RECT) {
+    let s = l.scale;
+    let panels = l.status_panels();
+    if let Some(mut canvas) = buf.canvas() {
+        let mut p = Painter { c: &mut canvas, s, t };
+        if intersects(&l.toolbox, &dirty) {
+            p.toolbox(l, st);
+        }
+        if intersects(&l.frame, &dirty) {
+            p.sunken(l.frame);
+        }
+        if intersects(&l.colorbox, &dirty) {
+            p.colorbox(l, st);
+        }
+        if intersects(&l.status, &dirty) {
+            p.fill(l.status, t.face);
+            for r in &panels {
+                if r.right - r.left > 2 * s {
+                    p.ring(*r, t.shadow, t.hilight);
+                }
+            }
         }
     }
-    // Zoom To Window glyph: a frame with a smaller frame inside.
-    let g = inset(l.tool(TOOLS), 6 * s);
-    p.ring(g, t.text, t.text);
-    p.ring(inset(g, 3 * s), t.shadow, t.shadow);
-    // Tool options box below the buttons.
-    let below = l.tool(TOOLS + 2);
-    p.sunken(rc(l.toolbox.left + 6 * s, below.top + 4 * s, l.toolbox.right - 6 * s, below.top + 70 * s));
-
-    p.sunken(l.frame);
-
-    let cc = l.current_colors();
-    p.sunken(cc);
-    let sec = rc(cc.left + 13 * s, cc.top + 13 * s, cc.left + 28 * s, cc.top + 28 * s);
-    p.raised(sec);
-    p.fill(inset(sec, 2 * s), st.secondary);
-    let pri = rc(cc.left + 5 * s, cc.top + 5 * s, cc.left + 20 * s, cc.top + 20 * s);
-    p.raised(pri);
-    p.fill(inset(pri, 2 * s), st.primary);
-    for (i, &c) in PALETTE.iter().enumerate() {
-        let r = l.swatch(i);
-        p.sunken(r);
-        p.fill(inset(r, 2 * s), c);
+    if !intersects(&l.status, &dirty) {
+        return;
     }
-
-    // SAFETY: valid DC; the font outlives the paint and stays selected
-    // only until the caller's DC is released or reselected.
+    let hdc = buf.dc();
+    // SAFETY: our memory DC; the font outlives the paint and stays
+    // selected only until the next paint selects it again or the buffer
+    // is dropped, which deletes the DC first.
     unsafe {
         SelectObject(hdc, font.into());
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, colorref(t.text));
     }
-    let panels = l.status_panels();
     for (r, text) in panels.iter().zip([&st.message, &st.position, &st.size, &st.zoom]) {
         if r.right - r.left <= 2 * s {
             continue;
         }
-        p.ring(*r, t.shadow, t.hilight);
         let y = r.top + (r.bottom - r.top - font_h) / 2;
-        p.text(r.left + 3 * s, y, text);
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: our memory DC; the string outlives the call.
+        unsafe {
+            let _ = TextOutW(hdc, r.left + 3 * s, y, &wide);
+        }
     }
 }
 
-/// An off-screen bitmap the chrome is drawn into before one blit, so a
-/// repaint never shows half-drawn chrome.
+/// An off-screen 32-bit DIB section the chrome is drawn into before one
+/// blit, so a repaint never shows half-drawn chrome. The CPU draws into
+/// its memory and GDI writes the text.
 pub struct Backbuffer {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
+    bits: *mut u32,
     w: i32,
     h: i32,
 }
@@ -253,23 +650,66 @@ impl Backbuffer {
     pub fn new() -> Self {
         // SAFETY: a screen-compatible memory DC; freed in drop.
         let dc = unsafe { CreateCompatibleDC(None) };
-        Self { dc, bmp: HBITMAP::default(), old: HGDIOBJ::default(), w: 0, h: 0 }
+        Self { dc, bmp: HBITMAP::default(), old: HGDIOBJ::default(), bits: std::ptr::null_mut(), w: 0, h: 0 }
     }
 
-    /// A DC of at least `w` x `h` pixels compatible with `like`.
-    pub fn dc(&mut self, like: HDC, w: i32, h: i32) -> HDC {
-        if w > self.w || h > self.h || self.bmp.is_invalid() {
-            self.free();
-            // SAFETY: `like` is a valid DC; the new bitmap is selected
-            // into our DC and freed in `free`.
-            unsafe {
-                self.bmp = CreateCompatibleBitmap(like, w.max(1), h.max(1));
-                self.old = SelectObject(self.dc, self.bmp.into());
-            }
-            self.w = w;
-            self.h = h;
+    /// Makes the buffer at least `w` x `h`; a new one starts black, so
+    /// the caller repaints all of it.
+    pub fn reserve(&mut self, w: i32, h: i32) {
+        if w <= self.w && h <= self.h && !self.bmp.is_invalid() {
+            return;
         }
+        self.free();
+        let (w, h) = (w.max(1), h.max(1));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        // SAFETY: `info` describes a top-down 32-bit DIB; its memory,
+        // returned in `bits`, lives until the bitmap is deleted in `free`.
+        // The bitmap is selected into our DC, which `free` undoes first.
+        unsafe {
+            if let Ok(bmp) = CreateDIBSection(Some(self.dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+                && !bits.is_null()
+            {
+                self.bmp = bmp;
+                self.old = SelectObject(self.dc, bmp.into());
+                self.bits = bits.cast();
+                self.w = w;
+                self.h = h;
+            }
+        }
+    }
+
+    pub fn dc(&self) -> HDC {
         self.dc
+    }
+
+    /// The pixels, for drawing with the CPU; `None` if the buffer could
+    /// not be made. No GDI call may draw into [`dc`](Self::dc) while the
+    /// canvas lives.
+    pub fn canvas(&mut self) -> Option<Canvas<'_>> {
+        if self.bits.is_null() {
+            return None;
+        }
+        // SAFETY: GdiFlush finishes GDI's queued drawing into the bitmap
+        // before the CPU touches it. The DIB section holds w x h pixels at
+        // `bits` until `free`, which needs `&mut self`, as does this
+        // borrow.
+        unsafe {
+            let _ = GdiFlush();
+            let px = std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize);
+            Some(Canvas { px, w: self.w, h: self.h })
+        }
     }
 
     pub fn blit(&self, to: HDC, r: RECT) {
@@ -287,6 +727,9 @@ impl Backbuffer {
                 let _ = DeleteObject(self.bmp.into());
             }
             self.bmp = HBITMAP::default();
+            self.bits = std::ptr::null_mut();
+            self.w = 0;
+            self.h = 0;
         }
     }
 }
@@ -296,5 +739,91 @@ impl Drop for Backbuffer {
         self.free();
         // SAFETY: created in new, deleted once.
         let _ = unsafe { DeleteDC(self.dc) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paint_core::brush::Shape;
+
+    use super::*;
+
+    /// Every chooser's items lie inside the options box (the magnifier's
+    /// hidden one apart), one per choice, and none overlap.
+    #[test]
+    fn items_fit_the_box() {
+        let counts = [
+            (Chooser::Transparency, 2),
+            (Chooser::Eraser, ERASER_SIZES.len()),
+            (Chooser::Magnifier, MAGNIFIER_CHOICES.len()),
+            (Chooser::Brush, BRUSH_OPTIONS.len()),
+            (Chooser::Airbrush, AIRBRUSH_SIZES.len()),
+            (Chooser::Stroke, STROKE_WIDTHS.len()),
+            (Chooser::FillStyle, FILL_STYLES.len()),
+        ];
+        for (ch, n) in counts {
+            let items = ch.items();
+            assert_eq!(items.len(), n, "{ch:?}");
+            for (i, &(x, y, w, h)) in items.iter().enumerate() {
+                let hidden = ch == Chooser::Magnifier && i == 4;
+                if !hidden {
+                    assert!(x >= 0 && y >= 0 && x + w <= OPTIONS_W - 2 && y + h <= OPTIONS_H - 2, "{ch:?} {i}");
+                }
+                for &(x2, y2, w2, h2) in &items[i + 1..] {
+                    assert!(x + w <= x2 || x2 + w2 <= x || y + h <= y2 || y2 + h2 <= y, "{ch:?} {i} overlaps");
+                }
+            }
+        }
+    }
+
+    /// A click on an item finds it, at every scale, and choosing it makes
+    /// it the chosen one.
+    #[test]
+    fn options_hit_and_choose() {
+        for s in [1, 2, 3] {
+            let l = Layout::new(800 * s, 600 * s, s);
+            for ch in [
+                Chooser::Transparency,
+                Chooser::Eraser,
+                Chooser::Brush,
+                Chooser::Airbrush,
+                Chooser::Stroke,
+                Chooser::FillStyle,
+            ] {
+                for i in 0..ch.items().len() {
+                    let r = l.option(ch, i);
+                    assert_eq!(l.hit(r.left, r.top, ch), Hit::Option(i));
+                    assert_eq!(l.hit(r.right - 1, r.bottom - 1, ch), Hit::Option(i));
+                    let o = ch.choose(i, Options::default());
+                    assert_eq!(ch.chosen(&o, 100), Some(i), "{ch:?} {i}");
+                }
+            }
+            for (i, &z) in MAGNIFIER_CHOICES.iter().enumerate() {
+                let r = l.option(Chooser::Magnifier, i);
+                assert_eq!(l.hit(r.left, r.bottom - 1, Chooser::Magnifier), Hit::Option(i));
+                assert_eq!(Chooser::Magnifier.chosen(&Options::default(), z), Some(i));
+            }
+            // The tool buttons still win where they are.
+            let r = l.tool(3);
+            assert_eq!(l.hit(r.left, r.top, Chooser::Brush), Hit::Tool(3));
+            assert_eq!(l.hit(l.tool(TOOLS).left, l.tool(TOOLS).top, Chooser::Brush), Hit::Fit);
+        }
+    }
+
+    /// Options set another way (`+` and `-`) highlight nothing.
+    #[test]
+    fn off_list_sizes_choose_nothing() {
+        let o = Options { brush_shape: Shape::Circle, brush_size: 9, eraser_size: 7, stroke: 6, ..Options::default() };
+        assert_eq!(Chooser::Brush.chosen(&o, 100), None);
+        assert_eq!(Chooser::Eraser.chosen(&o, 100), None);
+        assert_eq!(Chooser::Stroke.chosen(&o, 100), None);
+        assert_eq!(Chooser::Magnifier.chosen(&o, 400), None);
+    }
+
+    #[test]
+    fn picked_colour_blends_over_the_face() {
+        assert_eq!(over(0xFF12_3456, 0xFFC0_C0C0), 0xFF12_3456);
+        assert_eq!(over(0x0012_3456, 0xFFC0_C0C0), 0xFFC0_C0C0);
+        assert_eq!(over(0x80FF_FFFF, 0xFF00_0000), 0xFF80_8080);
     }
 }

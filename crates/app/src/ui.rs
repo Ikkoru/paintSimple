@@ -38,22 +38,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, GetScrollInfo, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-    IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SB_BOTTOM,
-    SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT,
-    SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SPI_GETWHEELSCROLLCHARS,
-    SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    GetMessageW, GetScrollInfo, HTCLIENT, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS,
+    SIF_RANGE, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOCOPYBITS, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
 
 use crate::args::{Args, Presenter};
-use crate::chrome::{self, Backbuffer, Hit, Layout};
+use crate::chrome::{self, Backbuffer, Chooser, Hit, Layout};
+use crate::cursor;
 use crate::flip::Target;
 use crate::gdi::GdiPresenter;
 use crate::shared::{PALETTE, PresentMode, Shared};
@@ -72,6 +72,7 @@ const AREA_CLASS: PCWSTR = w!("paintSimple.CanvasArea");
 const VIEW_CLASS: PCWSTR = w!("paintSimple.View");
 
 // Key-state bits of a mouse message's wParam.
+const MK_LBUTTON: usize = 0x0001;
 const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 /// Pixels per wheel "line", at 100%.
@@ -111,6 +112,13 @@ struct App {
     /// description instead of the presenter's state.
     over_view: bool,
     tracking_leave: bool,
+    /// The tool button (`chrome::TOOLS` for Zoom To Window) under the
+    /// pointer: the status bar shows what it does.
+    hover_button: Option<usize>,
+    tracking_main_leave: bool,
+    /// A press in the options box is held: moving over other items
+    /// chooses them, as jspaint's choosers let the pointer glide.
+    option_glide: bool,
     /// What the status bar last showed, to repaint it only on change.
     shown_status: chrome::State,
     /// The clock of `Pointer::time` and `Editor::tick`.
@@ -171,27 +179,11 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
 
-/// Shows `c` as the pointer. Called over the view or while it has the
-/// capture, where no `WM_SETCURSOR` arrives.
+/// Shows `c` as the pointer: jspaint's cursors at the UI scale (see
+/// `cursor`). Called over the view or while it has the capture, where no
+/// `WM_SETCURSOR` arrives.
 fn set_cursor(c: Cursor) {
-    let id = match c {
-        Cursor::Arrow => IDC_ARROW,
-        Cursor::IBeam => IDC_IBEAM,
-        Cursor::Move => IDC_SIZEALL,
-        Cursor::SizeNS => IDC_SIZENS,
-        Cursor::SizeWE => IDC_SIZEWE,
-        Cursor::SizeNWSE => IDC_SIZENWSE,
-        Cursor::SizeNESW => IDC_SIZENESW,
-        Cursor::Cross | Cursor::Pencil | Cursor::Fill | Cursor::Picker | Cursor::Magnifier | Cursor::Airbrush => {
-            IDC_CROSS
-        }
-    };
-    // SAFETY: system cursors are shared and need no freeing.
-    unsafe {
-        if let Ok(h) = LoadCursorW(None, id) {
-            SetCursor(Some(h));
-        }
-    }
+    cursor::show(c);
 }
 
 /// The status-bar font: 8 pt at the window's real DPI, so text is sized
@@ -229,6 +221,7 @@ impl App {
         (self.font, self.font_h) = make_font(dpi);
         self.view.set_pad(4 * self.scale);
         self.view.ui_scale = self.scale;
+        cursor::set_scale(self.scale);
     }
 
     /// Hands the view to the render thread and repaints whatever shows it.
@@ -301,7 +294,9 @@ impl App {
 
     fn chrome_state(&self) -> chrome::State {
         let ed = self.shared.editor.lock().unwrap();
-        let message = if self.over_view {
+        let message = if let Some(i) = self.hover_button {
+            ToolId::ALL.get(i).map_or(chrome::FIT_DESCRIPTION, |t| t.description()).to_string()
+        } else if self.over_view {
             ed.status().to_string()
         } else {
             match self.flip {
@@ -330,8 +325,26 @@ impl App {
         };
         let zoom = format!("{}%", self.view.zoom_pct);
         let tool = ToolId::ALL.iter().position(|&t| t == ed.tool()).unwrap_or(0);
+        let chooser = Chooser::for_tool(ed.tool(), ed.picked_color());
+        let chosen = chooser.chosen(&ed.options(), self.view.zoom_pct);
         let c = ed.colors();
-        chrome::State { tool, message, position, size, zoom, primary: c.primary, secondary: c.secondary }
+        chrome::State {
+            tool,
+            chooser,
+            chosen,
+            message,
+            position,
+            size,
+            zoom,
+            primary: c.primary,
+            secondary: c.secondary,
+        }
+    }
+
+    /// The chooser the options box shows.
+    fn chooser(&self) -> Chooser {
+        let ed = self.shared.editor.lock().unwrap();
+        Chooser::for_tool(ed.tool(), ed.picked_color())
     }
 }
 
@@ -593,8 +606,8 @@ fn paint_main(hwnd: HWND) {
         // SAFETY: `c` is a local.
         let _ = unsafe { GetClientRect(hwnd, &mut c) };
         let state = a.chrome_state();
-        let dc = a.chrome_buf.dc(hdc, c.right, c.bottom);
-        chrome::paint(dc, &a.layout, &a.shared.theme, a.font, a.font_h, &state, c);
+        a.chrome_buf.reserve(c.right, c.bottom);
+        chrome::paint(&mut a.chrome_buf, &a.layout, &a.shared.theme, a.font, a.font_h, &state, ps.rcPaint);
         a.chrome_buf.blit(hdc, ps.rcPaint);
         a.shown_status = state;
     });
@@ -655,13 +668,44 @@ fn on_flip_done(failed: Option<i32>) {
     }
 }
 
+/// What a click in the chrome leads to, once the app state is released.
+enum Then {
+    /// The view's zoom changed.
+    Zoomed,
+    Apply(Response),
+}
+
+/// Chooses item `i` of the options box's chooser, unless it is chosen
+/// already. The magnifier's items zoom the view, as jspaint's
+/// `set_magnification` does: about the view's top-left corner.
+fn choose_option(a: &mut App, chooser: Chooser, i: usize) -> Option<Then> {
+    let mut ed = a.shared.editor.lock().unwrap();
+    if chooser.chosen(&ed.options(), a.view.zoom_pct) == Some(i) {
+        return None;
+    }
+    if chooser == Chooser::Magnifier {
+        a.view.zoom_at(chrome::MAGNIFIER_CHOICES[i], 0, 0);
+        return Some(Then::Zoomed);
+    }
+    let o = chooser.choose(i, ed.options());
+    Some(Then::Apply(ed.set_options(o)))
+}
+
+fn after_chrome(then: Option<Then>) {
+    match then {
+        Some(Then::Zoomed) => zoomed(),
+        Some(Then::Apply(r)) => apply(r),
+        None => {}
+    }
+}
+
 fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
     let ctrl = wp.0 & MK_CONTROL != 0;
-    enum Then {
-        Fit,
-        Apply(Response),
-    }
-    let then = with_app(|a| match a.layout.hit(x, y) {
+    let then = with_app(|a| match a.layout.hit(x, y, a.chooser()) {
+        Hit::Option(i) => {
+            a.option_glide = !right;
+            choose_option(a, a.chooser(), i)
+        }
         Hit::Swatch(i) => {
             let mut ed = a.shared.editor.lock().unwrap();
             let c = ed.colors();
@@ -679,16 +723,54 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
             a.view.scroll_x = 0;
             a.view.scroll_y = 0;
             a.view.clamp_scroll();
-            Some(Then::Fit)
+            Some(Then::Zoomed)
         }
         Hit::Nothing => None,
     })
     .flatten();
-    match then {
-        Some(Then::Fit) => zoomed(),
-        Some(Then::Apply(r)) => apply(r),
-        None => {}
-    }
+    after_chrome(then);
+}
+
+/// The pointer moved over the chrome: the status bar describes the tool
+/// button under it, and a press held in the options box chooses what it
+/// glides over.
+fn on_chrome_move(hwnd: HWND, x: i32, y: i32, wp: WPARAM) {
+    let then = with_app(|a| {
+        if !a.tracking_main_leave {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: `tme` is a local; the call only posts.
+            a.tracking_main_leave = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+        }
+        a.option_glide &= wp.0 & MK_LBUTTON != 0;
+        let chooser = a.chooser();
+        let hit = a.layout.hit(x, y, chooser);
+        a.hover_button = match hit {
+            Hit::Tool(i) => Some(i),
+            Hit::Fit => Some(chrome::TOOLS),
+            _ => None,
+        };
+        a.refresh_status();
+        match hit {
+            Hit::Option(i) if a.option_glide => choose_option(a, chooser, i),
+            _ => None,
+        }
+    })
+    .flatten();
+    after_chrome(then);
+}
+
+/// The pointer left the chrome, for the canvas or another window.
+fn on_chrome_leave() {
+    with_app(|a| {
+        a.tracking_main_leave = false;
+        a.hover_button = None;
+        a.refresh_status();
+    });
 }
 
 /// A key for the editor, or Ctrl+Z / Ctrl+Y; returns whether it was used.
@@ -764,6 +846,14 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let (x, y) = point_from(lp);
             on_chrome_click(x, y, msg == WM_RBUTTONDOWN, wp);
         }
+        WM_LBUTTONUP => {
+            with_app(|a| a.option_glide = false);
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = point_from(lp);
+            on_chrome_move(hwnd, x, y, wp);
+        }
+        WM_MOUSELEAVE => on_chrome_leave(),
         WM_KEYDOWN => {
             if !on_key(wp) {
                 // SAFETY: the default handler, with the message as received.
@@ -1028,6 +1118,9 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         cursor: None,
         over_view: false,
         tracking_leave: false,
+        hover_button: None,
+        tracking_main_leave: false,
+        option_glide: false,
         shown_status: chrome::State::default(),
         start: Instant::now(),
         high_surrogate: None,
@@ -1041,6 +1134,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         a.scale = scale_for(dpi);
         a.view.set_pad(4 * a.scale);
         a.view.ui_scale = a.scale;
+        cursor::set_scale(a.scale);
     });
     layout();
     area_resized();
@@ -1068,4 +1162,5 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         }
     }
     APP.with(|cell| cell.borrow_mut().take());
+    cursor::free_all();
 }

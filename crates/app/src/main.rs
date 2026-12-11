@@ -8,7 +8,9 @@
 #![windows_subsystem = "windows"]
 
 mod args;
+mod art;
 mod chrome;
+mod cursor;
 mod flip;
 mod gdi;
 mod shared;

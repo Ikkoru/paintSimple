@@ -18,8 +18,9 @@ As a module (run with `py -3`; needs Pillow):
     app.close()
 
 Stroke points are image pixels as the app opens: 100% zoom, not
-scrolled. The colour box and tool box positions mirror `Layout::swatch`
-and `Layout::tool` in crates/app/src/chrome.rs, and the image's offset
+scrolled. The colour box, tool box and options box positions mirror
+`Layout::swatch`, `Layout::tool` and `Layout::option` in
+crates/app/src/chrome.rs, and the image's offset
 mirrors the view's pad in crates/app/src/ui.rs; change them here when
 those change. Keys cannot be driven this way: the app reads Ctrl and
 Shift with `GetKeyState`, which posted messages do not change.
@@ -73,6 +74,19 @@ TOOLS = [
 ]
 # crates/app/src/ui.rs: the view's pad around the image, at 100%.
 PAD = 4
+# crates/app/src/chrome.rs: the options box's inside top-left corner
+# (`Layout::options_box` plus its border), and each chooser's items as
+# (x, y, w, h) from that corner (`*_ITEMS`), at 100%.
+OPTIONS_INSIDE = (TOOL_MARGIN + 4 + 1, TOOL_MARGIN + 9 * TOOL_BUTTON + 3 + 1)
+OPTION_ITEMS = {
+    "transparency": [(0, 3, 39, 27), (0, 35, 39, 27)],
+    "eraser": [(0, 0, 39, 16), (0, 16, 39, 16), (0, 32, 39, 16), (0, 48, 39, 16)],
+    "magnifier": [(0, 2, 39, 13), (0, 18, 39, 13), (0, 34, 39, 13), (0, 50, 39, 13), (0, 64, 39, 2)],
+    "brush": [(x, y, 10, 10) for y in (3, 19, 35, 51) for x in (1, 14, 27)],
+    "airbrush": [(1, 5, 16, 23), (21, 5, 16, 23), (7, 37, 24, 23)],
+    "stroke": [(0, 0, 39, 12), (0, 13, 39, 12), (0, 26, 39, 12), (0, 39, 39, 12), (0, 52, 39, 12)],
+    "fill-style": [(0, 0, 39, 21), (0, 21, 39, 21), (0, 42, 39, 21)],
+}
 
 
 def monitors():
@@ -157,6 +171,39 @@ class App:
         y = (TOOL_MARGIN + (i // 2) * TOOL_BUTTON + TOOL_BUTTON // 2) * s
         u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
         u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
+
+    def pick_option(self, chooser, index, settle=0.1):
+        """Click item `index` of a chooser in the options box (a key of
+        OPTION_ITEMS); the chosen tool must be one that shows it."""
+        s = self.scale
+        ix, iy, w, h = OPTION_ITEMS[chooser][index]
+        x = (OPTIONS_INSIDE[0] + ix) * s + w * s // 2
+        y = (OPTIONS_INSIDE[1] + iy) * s + h * s // 2
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def hover_chrome(self, x, y, settle=0.1):
+        """Move the pointer over main-window client point x, y (physical
+        pixels) with no button held, as over a tool button.
+
+        The status bar's tool description is gone before a capture runs,
+        for the reason `hover` gives: Windows answers the app's
+        WM_MOUSELEAVE request at once while the real pointer is elsewhere.
+        """
+        u32.PostMessageW(self.main, WM_MOUSEMOVE, 0, lparam(x, y))
+        time.sleep(settle)
+
+    def capture_client(self):
+        """The main window's client area, as DWM composes it."""
+        img = self.capture()
+        r = wt.RECT()
+        u32.GetWindowRect(self.main, ctypes.byref(r))
+        p = wt.POINT(0, 0)
+        u32.ClientToScreen(self.main, ctypes.byref(p))
+        w, h = client_size(self.main)
+        x, y = p.x - r.left, p.y - r.top
+        return img.crop((x, y, x + w, y + h))
 
     def hover(self, x, y, settle=0.2):
         """Move the pointer over image point x, y with no button held.

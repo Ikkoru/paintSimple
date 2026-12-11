@@ -107,6 +107,10 @@ pub struct Theme {
     pub dk_shadow: u32,
     pub text: u32,
     pub workspace: u32,
+    /// Hilight and HilightText: a chosen item's background (the options
+    /// box) and what is drawn over it.
+    pub selection: u32,
+    pub selection_text: u32,
 }
 
 pub const CLASSIC_LIGHT: Theme = Theme {
@@ -117,6 +121,8 @@ pub const CLASSIC_LIGHT: Theme = Theme {
     dk_shadow: 0xFF00_0000,
     text: 0xFF00_0000,
     workspace: 0xFF80_8080,
+    selection: 0xFF00_0080,
+    selection_text: 0xFFFF_FFFF,
 };
 
 /// jspaint's default palette (`color-data.js`), two rows of 14.

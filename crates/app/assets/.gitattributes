@@ -1,0 +1,2 @@
+# Palette-and-index arrays the app embeds byte for byte (see MANIFEST.md).
+*.idx binary

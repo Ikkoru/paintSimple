@@ -126,7 +126,7 @@ Middle-drag (or Space+drag) panning; Image > Resize with smooth (bilinear/bicubi
 - Rust stable, `x86_64-pc-windows-msvc`. The manifest is embedded through a `.rc` file, which works from any path (an absolute `/MANIFESTINPUT:` linker argument breaks at a comma in the path, LNK1117).
 - `.cargo/config.toml` pins the MSVC v143 linker (`[env] VCToolsVersion = "14.44.35207"`); unpinned, cargo links with the Build Tools' default v145.
 - Static CRT (`+crt-static`), so the exe is one file without the VC++ redistributable.
-- Few, stable dependencies: `windows`/`windows-sys`, `lz4_flex`, `embed-resource`. No GUI framework.
+- Few, stable dependencies: `windows`, `lz4_flex`, `embed-resource`, and for the formats Windows has no codec for, `exr` (OpenEXR) and `miniz_oxide` (SVGZ's gzip), both loaded only when such a file opens ([codecs.md](research/codecs.md)). No GUI framework.
 - Checks: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (includes the GDI differential tests).
 - The start-up probes and timing scripts are kept in [research/probes/](research/probes/).
 

@@ -57,7 +57,7 @@ The probe must lie outside any dialog: closing a dialog changes the pixels under
 
 `psh selfcheck [--dump <dir>]` compares each monitor's Desktop Duplication image with a GDI screen copy under each of the four rotation mappings and fails unless the mapping for the monitor's rotation matches. Run it after a display change.
 
-## How the screen is read
+## Reading the screen
 
 Each output gets its own D3D11 device on its adapter. Duplication asks for FP16 first and 8-bit BGRA second. An HDR output must be read in FP16: its 8-bit duplication is the SDR content brightened by the SDR white level and clipped (C0C0C0 reads as FFFFFF on the portrait monitor here). FP16 values are divided by SDR white / 80 nits and encoded to sRGB, which gives back the exact GDI colours. A frame is copied to a GPU slot, released, and a single pixel is then copied to a 1×1 staging texture and read. A point on a rotated output is mapped to the texture as follows (w×h is the output in desktop pixels): identity (x, y); 90° (y, w−1−x); 180° (w−1−x, h−1−y); 270° (h−1−y, x). Pointer-only frames (`LastPresentTime` 0) are skipped; a lost duplication is re-created and counted.
 

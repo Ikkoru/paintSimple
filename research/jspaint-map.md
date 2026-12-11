@@ -4,6 +4,8 @@ Reference for the native rewrite described in [../PLAN.md](../PLAN.md). Source: 
 
 Status labels used below: **Core** = a Windows 98 MS Paint feature that the rewrite keeps; **Remove** = on PLAN.md's removal list; **Decide** = a jspaint addition that is not on the list and needs a keep/drop call (collected in section 3.2).
 
+Sections: 1 Architecture, 2 Feature inventory (menus, tools, keys, mouse modifiers, formats, colours), 3 Removal mapping, 4 Requested changes, 5 Themes, 6 Assets and licensing, 7 Performance and pixel output, 8 Size estimate.
+
 ## 1. Architecture
 
 ### 1.1 Module layout and global state

@@ -18,6 +18,10 @@ $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $psh = Join-Path $PSScriptRoot 'target\release\psh.exe'
 $app = Join-Path $root 'target\release\paintSimple.exe'
 $dir = Split-Path $Out
+# Settings of the sessions' own, so the owner's theme or window place
+# changes nothing; --unattended lets the close after each session discard
+# its strokes instead of waiting on "Save changes?".
+$data = (New-Item -ItemType Directory -Force (Join-Path $dir 'paintSimple-data')).FullName
 $monitors = @{
   DISPLAY2 = '100,100,1000,700'
   DISPLAY1 = '2100,200,1600,1200'
@@ -36,7 +40,7 @@ foreach ($m in $Monitor) {
     $log = Join-Path $dir "lat-$m-$name.timing"
     Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
     if ($configs[$name]) {
-      $p = Start-Process -FilePath $app -ArgumentList "--noactivate --topmost --pos $pos $($configs[$name]) --timing-log `"$log`"" -PassThru
+      $p = Start-Process -FilePath $app -ArgumentList "--noactivate --topmost --pos $pos $($configs[$name]) --unattended --data-dir `"$data`" --timing-log `"$log`"" -PassThru
       $class = 'paintSimple.View'
     } else {
       $p = Start-Process -FilePath $psh -ArgumentList "target --pos $pos --seconds 600 --no-transitions" -PassThru -WindowStyle Hidden

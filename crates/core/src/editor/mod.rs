@@ -22,6 +22,7 @@ mod colors;
 mod fill;
 mod freehand;
 mod ops;
+mod saved;
 mod select;
 mod shapes;
 mod text;

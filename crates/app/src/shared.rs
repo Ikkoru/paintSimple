@@ -121,7 +121,6 @@ pub enum ThemeId {
     Occult = 2,
 }
 
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 impl ThemeId {
     pub const ALL: [ThemeId; 3] = [ThemeId::ClassicLight, ThemeId::ClassicDark, ThemeId::Occult];
 

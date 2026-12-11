@@ -31,13 +31,24 @@ wParam; for keys the app reads Ctrl and Shift with `GetKeyState`, which
 `key` sets in the app's own input state for the moment of the key.
 `compare.py` beside this file runs one scenario in both presenters and
 compares the captures.
+
+The app runs `--unattended` with a `--data-dir` of its own (a fresh
+temporary folder unless one is given), so the owner's settings and crash
+recovery are not touched and no message box or file dialog shows: each
+message box is logged (`messages`) and answered from a queue (`answer`),
+No or OK when it is empty, so `close` discards unsaved changes; file
+dialogs take paths queued with `file`. `command` runs a menu command and
+`drop` drops a file on the window, both through `WM_COPYDATA`
+(`files::test_command` in crates/app/src/files.rs).
 """
 import argparse
 import ctypes
 import ctypes.wintypes as wt
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import time
 
 from PIL import Image
@@ -84,7 +95,16 @@ gdi.DeleteDC.argtypes = [wt.HDC]
 k32 = ctypes.WinDLL("kernel32")
 u32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
 
-WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL = 0x0010, 0x0200, 0x020A
+u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.SendMessageW.restype = ctypes.c_ssize_t
+
+WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_COPYDATA = 0x0010, 0x0200, 0x020A, 0x004A
+# `files::TEST_COMMAND` in crates/app/src/files.rs.
+TEST_COMMAND = 0x7053_5443
+
+
+class COPYDATASTRUCT(ctypes.Structure):
+    _fields_ = [("dwData", ctypes.c_size_t), ("cbData", wt.DWORD), ("lpData", ctypes.c_void_p)]
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
 WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0104, 0x0105
 VK_SHIFT, VK_CONTROL, VK_MENU, VK_ESCAPE, VK_PRIOR, VK_NEXT = 0x10, 0x11, 0x12, 0x1B, 0x21, 0x22
@@ -249,14 +269,17 @@ def client_size(hwnd):
 
 
 class App:
-    def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8):
+    def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8, data_dir=None):
         l, t, _, _, dpi = monitors()[monitor]
         # The app's UI scale: max(1, round(dpi / 96)).
         self.scale = max(1, (dpi + 48) // 96)
         s = self.scale
         pos = f"{l + 60 * s},{t + 60 * s},{size[0] * s},{size[1] * s}"
+        self.own_data_dir = data_dir is None
+        self.data_dir = tempfile.mkdtemp(prefix="paintSimple-appdrive-") if data_dir is None else data_dir
         # CreateProcess does not resolve a relative path with forward slashes.
-        cmd = [os.path.abspath(exe), "--presenter", presenter, "--noactivate", "--pos", pos, *args]
+        cmd = [os.path.abspath(exe), "--presenter", presenter, "--noactivate", "--pos", pos]
+        cmd += ["--unattended", "--data-dir", self.data_dir, *args]
         self.image = DEFAULT_IMAGE
         if "--size" in args:
             w, h = args[list(args).index("--size") + 1].split("x")
@@ -616,12 +639,53 @@ class App:
         x, y = p.x - r.left, p.y - r.top
         return img.crop((x, y, x + vw, y + vh))
 
+    def send(self, line, settle=0.3):
+        """Sends a test command line (`verb argument`) through WM_COPYDATA;
+        returns whether the app took it."""
+        data = ctypes.create_unicode_buffer(line)
+        cds = COPYDATASTRUCT(TEST_COMMAND, len(line) * 2, ctypes.cast(data, ctypes.c_void_p))
+        taken = u32.SendMessageW(self.main, WM_COPYDATA, 0, ctypes.addressof(cds))
+        time.sleep(settle)
+        return bool(taken)
+
+    def answer(self, a):
+        """Queues the answer to the next message box: yes, no, cancel or ok."""
+        return self.send(f"answer {a}", settle=0)
+
+    def file(self, path=None):
+        """Queues the path the next file dialog returns; None cancels it."""
+        return self.send(f"file {path or ''}".rstrip(), settle=0)
+
+    def command(self, name, settle=0.8):
+        """Runs a menu command: new, open, save, save-as, exit, cut, copy,
+        paste, copy-to, paste-from, get-colors, save-colors, select-all."""
+        return self.send(f"command {name}", settle=settle)
+
+    def drop(self, path, settle=0.8):
+        """Drops a file on the window, as Explorer does."""
+        return self.send(f"drop {os.path.abspath(path)}", settle=settle)
+
+    def messages(self):
+        """The message boxes shown so far: (text, answer) pairs."""
+        try:
+            with open(os.path.join(self.data_dir, "messages.log"), encoding="utf-8") as f:
+                return [tuple(line.rstrip("\n").split("\t")) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def title(self):
+        buf = ctypes.create_unicode_buffer(512)
+        u32.GetWindowTextW(self.main, buf, 512)
+        return buf.value
+
     def close(self):
         u32.PostMessageW(self.main, WM_CLOSE, 0, 0)
         try:
             self.proc.wait(5)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        if self.own_data_dir:
+            shutil.rmtree(self.data_dir, ignore_errors=True)
 
 
 def main():

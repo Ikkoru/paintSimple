@@ -23,9 +23,11 @@ scrolled. The colour box, tool box and options box positions mirror
 crates/app/src/chrome.rs, and the image's offset
 mirrors the view's pad in crates/app/src/ui.rs; change them here when
 those change. Typing goes in as posted WM_CHAR, Enter as a posted
-WM_KEYDOWN (`type_text`). Keys with Ctrl or Shift cannot be driven this
-way: the app reads them with `GetKeyState`, which posted messages do not
-change.
+WM_KEYDOWN (`type_text`). Mouse modifiers travel in the messages'
+wParam; for keys the app reads Ctrl and Shift with `GetKeyState`, which
+`key` sets in the app's own input state for the moment of the key.
+`compare.py` beside this file runs one scenario in both presenters and
+compares the captures.
 """
 import argparse
 import ctypes
@@ -60,15 +62,20 @@ gdi.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
 gdi.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
 gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
 gdi.DeleteDC.argtypes = [wt.HDC]
+k32 = ctypes.WinDLL("kernel32")
+u32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
 
 WM_CLOSE, WM_MOUSEMOVE, WM_MOUSEWHEEL = 0x0010, 0x0200, 0x020A
 WM_KEYDOWN, WM_KEYUP, WM_CHAR, VK_RETURN = 0x0100, 0x0101, 0x0102, 0x0D
+VK_SHIFT, VK_CONTROL, VK_ESCAPE, VK_PRIOR, VK_NEXT = 0x10, 0x11, 0x1B, 0x21, 0x22
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0201, 0x0202, 0x0204, 0x0205
-MK_LBUTTON, MK_RBUTTON, MK_CONTROL = 0x0001, 0x0002, 0x0008
+MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MK_CONTROL = 0x0001, 0x0002, 0x0004, 0x0008
 PW_RENDERFULLCONTENT = 2
 
 # crates/app/src/chrome.rs, in pixels at 100%.
 STATUS_H, COLORBOX_H, SWATCH, SWATCH_LEFT, SWATCH_TOP, SWATCH_COLUMNS = 20, 48, 16, 40, 8, 14
+# `Layout::current_colors`: 32 x 32 at (4, 8) in the colour box.
+CURRENT_COLORS_CENTRE = (4 + 16, 8 + 16)
 TOOL_BUTTON, TOOL_MARGIN = 25, 3
 # The tool box's order: `ToolId::ALL` in crates/core/src/editor/mod.rs.
 TOOLS = [
@@ -223,16 +230,72 @@ class App:
         pad = PAD * self.scale
         return pad + x, pad + y
 
-    def stroke(self, points, right=False, settle=0.3):
-        """Press at the first point, move through the rest, release."""
-        down, up = (WM_RBUTTONDOWN, WM_RBUTTONUP) if right else (WM_LBUTTONDOWN, WM_LBUTTONUP)
-        held = MK_RBUTTON if right else MK_LBUTTON
-        vx, vy = self.image_to_view(*points[0])
-        u32.PostMessageW(self.view, down, held, lparam(vx, vy))
+    def stroke(self, points, right=False, ctrl=False, shift=False, settle=0.3):
+        """Press at the first point, move through the rest, release; Ctrl
+        and Shift held throughout as the messages report them."""
+        self.press(*points[0], right=right, ctrl=ctrl, shift=shift)
         for p in points[1:]:
-            vx, vy = self.image_to_view(*p)
-            u32.PostMessageW(self.view, WM_MOUSEMOVE, held, lparam(vx, vy))
-        u32.PostMessageW(self.view, up, 0, lparam(vx, vy))
+            self.move(*p)
+        self.release(*points[-1], settle=settle)
+
+    def press(self, x, y, right=False, ctrl=False, shift=False, settle=0.0):
+        """Press at image point x, y and keep the button held, so a capture
+        can show a drag in progress; `move` and `release` go on from it."""
+        held = (MK_RBUTTON if right else MK_LBUTTON) | (MK_CONTROL if ctrl else 0) | (MK_SHIFT if shift else 0)
+        self._held = (right, held)
+        u32.PostMessageW(self.view, WM_RBUTTONDOWN if right else WM_LBUTTONDOWN, held, lparam(*self.image_to_view(x, y)))
+        time.sleep(settle)
+
+    def move(self, x, y, settle=0.0):
+        """Move the pointer to image point x, y with the pressed button held."""
+        u32.PostMessageW(self.view, WM_MOUSEMOVE, self._held[1], lparam(*self.image_to_view(x, y)))
+        time.sleep(settle)
+
+    def release(self, x, y, settle=0.3):
+        right, held = self._held
+        # The release's wParam no longer has the button, but has the keys.
+        keys = held & (MK_CONTROL | MK_SHIFT)
+        u32.PostMessageW(self.view, WM_RBUTTONUP if right else WM_LBUTTONUP, keys, lparam(*self.image_to_view(x, y)))
+        time.sleep(settle)
+
+    def key(self, vk, ctrl=False, shift=False, settle=0.3):
+        """Press and release virtual key `vk` in the main window, with Ctrl
+        and Shift down as the app's GetKeyState sees them.
+
+        This thread joins the app's input state (AttachThreadInput), marks
+        the modifiers down there (SetKeyboardState), posts the key, waits
+        for the app to take it, and puts the state back. The real keyboard,
+        the cursor and the focus are left alone.
+        """
+        tid = u32.GetWindowThreadProcessId(self.main, None)
+        me = k32.GetCurrentThreadId()
+        if not u32.AttachThreadInput(me, tid, True):
+            raise RuntimeError("AttachThreadInput failed")
+        try:
+            state = (ctypes.c_ubyte * 256)()
+            u32.GetKeyboardState(state)
+            saved = bytes(state)
+            state[VK_CONTROL] = 0x80 if ctrl else 0
+            state[VK_SHIFT] = 0x80 if shift else 0
+            u32.SetKeyboardState(state)
+            u32.PostMessageW(self.main, WM_KEYDOWN, vk, 1)
+            u32.PostMessageW(self.main, WM_KEYUP, vk, 1 | (3 << 30))
+            # The app reads the state when it takes the message, so the
+            # state stays until then.
+            time.sleep(settle)
+            u32.SetKeyboardState((ctypes.c_ubyte * 256).from_buffer_copy(saved))
+        finally:
+            u32.AttachThreadInput(me, tid, False)
+
+    def swap_colors(self, settle=0.1):
+        """Click the current-colours area left of the palette, which swaps
+        the foreground and background colours."""
+        s = self.scale
+        _, ch = client_size(self.main)
+        top = ch - STATUS_H * s - COLORBOX_H * s
+        x, y = CURRENT_COLORS_CENTRE
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x * s, top + y * s))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x * s, top + y * s))
         time.sleep(settle)
 
     def type_text(self, text, settle=0.3):

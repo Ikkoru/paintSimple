@@ -9,6 +9,7 @@
 
 mod args;
 mod art;
+mod canvas_gpu;
 mod chrome;
 mod cursor;
 mod flip;

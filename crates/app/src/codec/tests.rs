@@ -400,6 +400,37 @@ fn gif_frames_sit_on_their_screen() {
     assert!(got.translucent);
 }
 
+/// 3 x 2, lossless with alpha: red, green, blue; clear, white, black at
+/// alpha 128. Written by libjxl 0.12 (ImageMagick, `-quality 100
+/// -define jxl:effort=9`).
+const TINY_JXL: [u8; 36] = [
+    0xff, 0x0a, 0x08, 0x40, 0xb0, 0x12, 0x08, 0x00, 0x10, 0x00, 0x60, 0x00, 0x4b, 0x18, 0x8b, 0x15, 0xc2, 0x49, 0x83,
+    0x61, 0xba, 0x40, 0x00, 0x00, 0x21, 0x04, 0x81, 0x3c, 0x31, 0xfe, 0xd9, 0x1f, 0xee, 0x9f, 0xa7, 0x3e,
+];
+
+/// JPEG XL opens through the Store's codec where it is installed;
+/// where it is not, or WIC cannot read a picture whose codec is a Store
+/// extension, the message names the format.
+#[test]
+fn store_codec_formats() {
+    let installed = wic::decoders().unwrap().iter().any(|c| c.extensions.iter().any(|e| e == "jxl"));
+    match decode_bytes(&TINY_JXL) {
+        Ok(d) => {
+            assert!(installed);
+            assert_eq!(d.image.pixels, [0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0, 0xFFFF_FFFF, 0x8000_0000]);
+        }
+        Err(e) => assert!(!installed && e.contains("JPEG XL"), "{e}"),
+    }
+    let message = |b: &[u8]| decode_bytes(b).unwrap_err();
+    assert!(message(&TINY_JXL[..20]).contains("this JPEG XL picture"));
+    let mut avif = b"\0\0\0\x1Cftypmif1\0\0\0\0mif1avifmiaf".to_vec();
+    avif.extend_from_slice(&[0; 32]);
+    assert!(message(&avif).contains("this AVIF picture"), "{}", message(&avif));
+    avif[20..24].copy_from_slice(b"heic");
+    assert!(message(&avif).contains("this HEIF picture"));
+    assert_eq!(message(b"\0\0\0\x10ftypisom\0\0\0\0junkjunk"), NOT_A_PICTURE);
+}
+
 /// A JPEG whose EXIF orientation says "rotate 90 degrees clockwise to
 /// view" opens rotated.
 #[test]

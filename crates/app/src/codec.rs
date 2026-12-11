@@ -6,7 +6,9 @@
 //! read alpha as jspaint does and open an icon's largest image), with
 //! WIC as the fallback; anything else WIC recognises goes to WIC, which
 //! applies the EXIF orientation; what neither recognises goes to the
-//! reader its extension names. Every fully transparent pixel opens as
+//! reader its extension names. JPEG XL, WebP, HEIF and AVIF open only
+//! through WIC codecs that come from Microsoft Store extensions; where
+//! one is missing, the message says so. Every fully transparent pixel opens as
 //! 0x00000000, whatever colour the file stores under it.
 //!
 //! Writing encodes in memory, then writes the file in one call, in
@@ -27,7 +29,6 @@ mod exr;
 mod hdr;
 mod icns;
 mod ico;
-mod jxl;
 mod pcx;
 mod pnm;
 mod psd;
@@ -218,7 +219,6 @@ const OWN_TYPES: &[(&str, &[&str])] = &[
     ("QOI", &["qoi"]),
     ("OpenEXR", &["exr"]),
     ("Radiance HDR", &["hdr", "pic"]),
-    ("JPEG XL", &["jxl"]),
     ("Photoshop", &["psd", "psb"]),
     ("SVG", &["svg", "svgz"]),
 ];
@@ -284,7 +284,6 @@ enum Kind {
     Icns,
     Psd,
     Exr,
-    Jxl,
     Qoi,
     Hdr,
     Dcx,
@@ -297,14 +296,13 @@ enum Kind {
 
 fn sniff(b: &[u8]) -> Option<Kind> {
     type Test = fn(&[u8]) -> bool;
-    let tests: [(Test, Kind); 15] = [
+    let tests: [(Test, Kind); 14] = [
         (bmp::sniff, Kind::Bmp),
         (ico::sniff, Kind::Ico),
         (ico::sniff_ani, Kind::Ani),
         (icns::sniff, Kind::Icns),
         (psd::sniff, Kind::Psd),
         (exr::sniff, Kind::Exr),
-        (jxl::sniff, Kind::Jxl),
         (qoi::sniff, Kind::Qoi),
         (hdr::sniff, Kind::Hdr),
         (pcx::sniff_dcx, Kind::Dcx),
@@ -326,7 +324,6 @@ fn kind_for_extension(ext: &str) -> Option<Kind> {
         "icns" => Kind::Icns,
         "psd" | "psb" => Kind::Psd,
         "exr" => Kind::Exr,
-        "jxl" => Kind::Jxl,
         "qoi" => Kind::Qoi,
         "hdr" | "pic" => Kind::Hdr,
         "dcx" => Kind::Dcx,
@@ -347,7 +344,6 @@ fn decode_kind(kind: Kind, b: &[u8]) -> Result<Pixels, Error> {
         Kind::Icns => icns::decode(b),
         Kind::Psd => psd::decode(b),
         Kind::Exr => exr::decode(b),
-        Kind::Jxl => jxl::decode(b),
         Kind::Qoi => qoi::decode(b),
         Kind::Hdr => hdr::decode(b),
         Kind::Dcx => pcx::decode_dcx(b),
@@ -362,15 +358,44 @@ fn decode_kind(kind: Kind, b: &[u8]) -> Result<Pixels, Error> {
 /// The pixels of `bytes`, by the order in the module documentation.
 fn decode_any(bytes: &[u8], ext: Option<&str>) -> Result<Pixels, Error> {
     match sniff(bytes) {
-        // A Store codec for JPEG XL, when installed, knows more of the
-        // format (colour profiles) than jxl-oxide reads.
-        Some(Kind::Jxl) => wic::decode(bytes).or_else(|_| jxl::decode(bytes)),
         Some(kind) => decode_kind(kind, bytes).or_else(|own| wic::decode(bytes).map_err(|_| own)),
         None => wic::decode(bytes).or_else(|e| match ext.and_then(kind_for_extension) {
             Some(kind) => decode_kind(kind, bytes),
-            None => Err(e),
+            None => Err(store_format(bytes).map_or(e, |name| {
+                Error::Message(format!(
+                    "Windows could not open this {name} picture. Opening {name} pictures needs an extension from the Microsoft Store."
+                ))
+            })),
         }),
     }
+}
+
+/// The name of a format whose WIC codec comes from a Store extension
+/// rather than with Windows, told by content: what to tell the user
+/// when WIC cannot read it.
+fn store_format(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0xFF, 0x0A]) || b.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n") {
+        return Some("JPEG XL");
+    }
+    if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        return Some("WebP");
+    }
+    if b.len() >= 16 && &b[4..8] == b"ftyp" {
+        // The major brand, then the compatible brands to the box's end.
+        let end = (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).clamp(16, b.len());
+        let brands: Vec<[u8; 4]> =
+            std::iter::once([b[8], b[9], b[10], b[11]]).chain(b[16..end].as_chunks::<4>().0.iter().copied()).collect();
+        if brands.iter().any(|x| x == b"avif" || x == b"avis") {
+            return Some("AVIF");
+        }
+        if brands
+            .iter()
+            .any(|x| matches!(x, b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"))
+        {
+            return Some("HEIF");
+        }
+    }
+    None
 }
 
 /// Alpha-0 pixels made 0x00000000, and the translucency measured.

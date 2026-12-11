@@ -829,6 +829,10 @@ fn item_colors(t: &Theme, enabled: bool, hot: bool) -> (u32, Option<u32>) {
 
 /// `text` at `r` in `dc`'s font, with `flags`.
 fn draw_text(dc: HDC, text: &str, mut r: RECT, flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT) {
+    // DrawTextW reads an empty slice's dangling pointer (draw.rs `text`).
+    if text.is_empty() {
+        return;
+    }
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     // SAFETY: a memory DC of ours; the buffer and rectangle outlive the
     // call.
@@ -974,6 +978,10 @@ impl Env for Live {
     }
 
     fn measure(&self, text: &str) -> i32 {
+        // DrawTextW reads an empty slice's dangling pointer (draw.rs `text`).
+        if text.is_empty() {
+            return 0;
+        }
         let mut r = RECT::default();
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: our memory DC with the menu font; buffer and rectangle

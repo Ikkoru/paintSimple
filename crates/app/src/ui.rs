@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use paint_core::editor::{Colors, Cursor, FlipRotate, MARK_MARGIN};
+use paint_core::editor::{ColorSlot, Colors, Cursor, FlipRotate, MARK_MARGIN};
 use paint_core::{Button, Editor, Key, Mods, Pointer, Rect, Response, ToolId, Turn, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
@@ -368,9 +368,11 @@ impl App {
             position,
             size,
             zoom,
-            primary: c.primary,
-            secondary: c.secondary,
-            palette: ed.palette().to_vec(),
+            // A dithered black-and-white swatch shows as its colour at
+            // the origin until the colour box draws patterns.
+            primary: c.primary.color(),
+            secondary: c.secondary.color(),
+            palette: ed.palette_colors(),
         }
     }
 
@@ -741,15 +743,8 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
         }
         Hit::Swatch(i) => {
             let mut ed = a.shared.editor.lock().unwrap();
-            let c = ed.colors();
-            let p = ed.palette().get(i).copied()?;
-            // jspaint: Ctrl+click sets the ternary colour.
-            let c = match (ctrl, right) {
-                (true, _) => Colors { ternary: Some(p), ..c },
-                (false, false) => Colors { primary: p, ..c },
-                (false, true) => Colors { secondary: p, ..c },
-            };
-            Some(Then::Apply(ed.set_colors(c)))
+            let button = if right { Button::Right } else { Button::Left };
+            Some(Then::Apply(ed.pick_swatch(i, button, ctrl)))
         }
         Hit::Colors => {
             let mut ed = a.shared.editor.lock().unwrap();
@@ -1088,12 +1083,9 @@ pub(crate) fn run_command(c: Command) {
             ed.set_options(paint_core::editor::Options { draw_opaque: !o.draw_opaque, ..o })
         }),
         Command::EditColors => {
-            let Some(initial) = with_editor(|ed, _| ed.colors().primary) else { return };
+            let Some(initial) = with_editor(|ed, _| ed.colors().primary.color()) else { return };
             if let Some(c) = dialogs::edit_colors(owner, initial) {
-                editor_do(|ed, _| {
-                    let colors = ed.colors();
-                    ed.set_colors(Colors { primary: c, ..colors })
-                });
+                editor_do(|ed, _| ed.edit_color(ed.edited_swatch(), ColorSlot::Primary, c));
             }
         }
         Command::GetColors => files::get_colors(),

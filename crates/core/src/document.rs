@@ -113,7 +113,8 @@ impl Anchor {
 /// An operation on the whole image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageOp {
-    /// XOR every pixel with `0x00FFFFFF`: colour inverted, alpha untouched.
+    /// XOR every pixel but the fully transparent with `0x00FFFFFF`:
+    /// colour inverted, alpha untouched. See [`Document::invert`].
     Invert,
     /// Mirror left to right.
     FlipHorizontal,
@@ -399,10 +400,14 @@ impl Document {
         self.rec.is_some()
     }
 
-    /// Inverts the colours: XOR with `0x00FFFFFF`, alpha untouched.
+    /// Inverts the colours: XOR with `0x00FFFFFF`, alpha untouched. A
+    /// pixel of alpha 0 stays as it is, as in a browser canvas, which keeps
+    /// no colour under alpha 0: transparent pixels stay `0x00000000`, the
+    /// value the eraser writes and fills compare. Its own inverse, since
+    /// alpha does not change.
     pub fn invert(&mut self) {
         self.save_rect(self.bounds());
-        for p in &mut self.pixels {
+        for p in self.pixels.iter_mut().filter(|p| **p >> 24 != 0) {
             *p ^= 0x00FF_FFFF;
         }
         self.dirty.mark_all();
@@ -742,8 +747,13 @@ mod tests {
     #[test]
     fn invert_keeps_alpha() {
         let mut d = Document::new(3, 3, 0x80FF_0010);
+        d.put(0, 0, 0);
+        d.put(1, 0, 0x00FF_FFFF);
         d.invert();
         assert_eq!(d.get(1, 1), Some(0x8000_FFEF));
+        assert_eq!((d.get(0, 0), d.get(1, 0)), (Some(0), Some(0x00FF_FFFF)), "alpha 0 stays");
+        d.invert();
+        assert_eq!(d.get(1, 1), Some(0x80FF_0010));
     }
 
     #[test]

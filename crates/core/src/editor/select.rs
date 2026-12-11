@@ -12,18 +12,21 @@
 //! holds it, so moving through the history shows the selection floating
 //! wherever it floated at the step reached. The steps are jspaint's:
 //! "Select", "Free-Form Select", "Move Selection", "Smear Selection",
-//! "Stamp Selection", "Resize Selection", "Select All" and "Paste" are
-//! soft (undo and redo pass over them); "Deselect" (putting it down),
-//! "Clear Selection" and "Crop" are not.
+//! "Stamp Selection", "Resize Selection", "Select All", "Paste" and the
+//! Image menu's steps on it, named "... (Selection)", are soft (undo and
+//! redo pass over them); "Deselect" (putting it down), "Clear Selection",
+//! "Cut" and "Crop" are not.
 
 use std::sync::Arc;
 
+use super::transform::{self, Mono, Raster};
 use super::{
     Button, Cursor, Editor, Handle, HandleKind, Key, Layer, MAX_PIXELS, Mark, MarkStyle, Mods, Pointer, Press,
     Response, ToolId, View, union,
 };
+use crate::paint::{Painter, Swatch};
 use crate::render::handle_rects;
-use crate::{ImageOp, NodeId, Rect};
+use crate::{ImageOp, NodeId, Rect, Sink};
 
 const MOVE: &str = "Move Selection";
 const SMEAR: &str = "Smear Selection";
@@ -34,13 +37,15 @@ const CLEAR: &str = "Clear Selection";
 const CROP: &str = "Crop";
 const SELECT_ALL: &str = "Select All";
 const PASTE: &str = "Paste";
+const CUT: &str = "Cut";
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
     floating: Option<Floating>,
     /// The floating selection as shown: see [`shown`].
     layer: Layer,
-    /// Draw Opaque and the secondary colour `layer` was made with.
+    /// Draw Opaque and the secondary colour `layer` was made with (a
+    /// pattern's at its origin, the colour jspaint leaves out).
     shown_with: (bool, u32),
     action: Action,
 }
@@ -67,7 +72,7 @@ impl Floating {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Image {
     w: i32,
     h: i32,
@@ -355,7 +360,7 @@ pub(crate) fn before_history_move(ed: &mut Editor, moves: bool) -> Response {
 /// hides the pixels of the secondary colour.
 pub(crate) fn options_changed(ed: &mut Editor) -> Response {
     let mut r = Response::default();
-    if ed.select.floating.is_some() && ed.select.shown_with != (ed.options.draw_opaque, ed.colors.secondary) {
+    if ed.select.floating.is_some() && ed.select.shown_with != (ed.options.draw_opaque, ed.colors.secondary.color()) {
         reshow(ed, &mut r);
     }
     r
@@ -534,7 +539,7 @@ impl Editor {
 fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Response) {
     ed.begin();
     let pixels = ed.doc.copy_rect(rect);
-    let hole = hole_color(ed);
+    let hole = hole_swatch(ed);
     for (dy, row) in mask.chunks_exact(rect.w as usize).enumerate() {
         let y = rect.y + dy as i32;
         let mut x = 0;
@@ -547,7 +552,7 @@ fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Respon
             while x < row.len() && row[x] {
                 x += 1;
             }
-            ed.doc.hline(y, rect.x + a as i32, rect.x + x as i32, hole);
+            Painter::new(&mut ed.doc, hole).span(y, rect.x + a as i32, rect.x + x as i32);
         }
     }
     let image = Image { w: rect.w, h: rect.h, pixels, mask };
@@ -560,8 +565,8 @@ fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Respon
 /// in a transparent document with Draw Opaque on, where the hole is
 /// transparent (jspaint's `cut_out_background`; drawing transparent there
 /// is how jspaint lets a hole keep the background colour).
-fn hole_color(ed: &Editor) -> u32 {
-    if ed.transparent && ed.options.draw_opaque { 0 } else { ed.colors.secondary }
+fn hole_swatch(ed: &Editor) -> Swatch {
+    if ed.transparent && ed.options.draw_opaque { Swatch::Color(0) } else { ed.colors.secondary }
 }
 
 /// The floating selection as shown, and as placed when put down, stamped
@@ -580,7 +585,7 @@ fn shown(f: &Floating, opaque: bool, background: u32) -> Layer {
 fn reshow(ed: &mut Editor, r: &mut Response) {
     let old = std::mem::take(&mut ed.select.layer);
     ed.touch(old.rect(), r);
-    let key = (ed.options.draw_opaque, ed.colors.secondary);
+    let key = (ed.options.draw_opaque, ed.colors.secondary.color());
     if let Some(f) = &ed.select.floating {
         ed.select.layer = shown(f, key.0, key.1);
     }
@@ -632,9 +637,14 @@ fn drop_floating(ed: &mut Editor, r: &mut Response) {
 
 /// Delete: the selection goes as the step "Clear Selection".
 fn clear(ed: &mut Editor, r: &mut Response) {
+    clear_as(ed, CLEAR, r);
+}
+
+/// The selection goes as the step `name`, as jspaint's `delete_selection`.
+fn clear_as(ed: &mut Editor, name: &str, r: &mut Response) {
     ed.begin();
     drop_floating(ed, r);
-    ed.commit(CLEAR);
+    ed.commit(name);
 }
 
 /// Replaces the selection by its pixels stretched to `to`'s size, nearest
@@ -656,11 +666,80 @@ fn scale(ed: &mut Editor, up: bool, r: &mut Response) {
     if (nw, nh) == (w, h) || i64::from(nw) * i64::from(nh) > MAX_PIXELS {
         return;
     }
-    // jspaint: `~~(centre - new_size / 2)`, which truncates toward zero.
-    let at = |pos: i32, old: i32, new: i32| ((2 * i64::from(pos) + i64::from(old) - i64::from(new)) / 2) as i32;
-    let to = Rect::new(at(f.x, w, nw), at(f.y, h, nh), nw, nh);
+    let to = Rect::new(centred(f.x, w, nw), centred(f.y, h, nh), nw, nh);
     stretch_to(ed, to, r);
     record(ed, RESIZE, |_| false);
+}
+
+/// Where a selection at `pos`, `old` long, starts once `new` long about the
+/// same centre: jspaint's `~~(centre - new_size / 2)`, which truncates
+/// toward zero.
+fn centred(pos: i32, old: i32, new: i32) -> i32 {
+    ((2 * i64::from(pos) + i64::from(old) - i64::from(new)) / 2) as i32
+}
+
+// ---- The Image and Colors menus on the floating selection.
+
+/// The floating selection's own pixels and mask, whatever Draw Opaque
+/// hides: what jspaint's Image menu changes (`source_canvas`).
+pub(crate) fn raster(ed: &Editor) -> Option<Raster> {
+    let f = ed.select.floating.as_ref()?;
+    Some(Raster::new(f.image.w, f.image.h, f.image.pixels.clone(), Some(f.image.mask.clone())))
+}
+
+/// Puts `img` in place of the floating selection's image about the same
+/// centre (jspaint's `replace_source_canvas`), as the soft step `name`.
+pub(crate) fn replace(ed: &mut Editor, img: Raster, name: &str, r: &mut Response) {
+    let Some(f) = &ed.select.floating else { return };
+    let (x, y) = (centred(f.x, f.image.w, img.w), centred(f.y, f.image.h, img.h));
+    let mask = img.mask.unwrap_or_else(|| vec![true; img.pixels.len()]);
+    let image = Image { w: img.w, h: img.h, pixels: img.pixels, mask };
+    ed.select.floating = Some(Floating { image: Arc::new(image), x, y });
+    reshow(ed, r);
+    record(ed, name, |_| false);
+    r.status = true;
+}
+
+/// Edit > Cut's second half: the selection goes as the step "Cut".
+pub(crate) fn cut(ed: &mut Editor, r: &mut Response) {
+    if ed.select.floating.is_some() {
+        clear_as(ed, CUT, r);
+    }
+}
+
+/// jspaint's `detect_monochrome` on the floating selection's own pixels:
+/// `None` without a selection, `Some(None)` when it has more than two
+/// colours. Its own pixels rather than as shown, so that a recolour
+/// reaches the pixels drawing transparent hides.
+pub(crate) fn monochrome_info(ed: &Editor) -> Option<Option<Mono>> {
+    let f = ed.select.floating.as_ref()?;
+    Some(transform::monochrome_info(&f.image.pixels, Some(&f.image.mask)))
+}
+
+/// Black-and-white Edit Colors' recolour of the floating selection: the
+/// colour `from` picks among the selection's colours becomes `to`.
+pub(crate) fn recolor(ed: &mut Editor, from: &dyn Fn(&[u32]) -> u32, to: u32, r: &mut Response) {
+    let Some(f) = &ed.select.floating else { return };
+    let Some(info) = transform::monochrome_info(&f.image.pixels, Some(&f.image.mask)) else { return };
+    let old = from(&info.colors);
+    let mut img = Image::clone(&f.image);
+    for (p, &m) in img.pixels.iter_mut().zip(&img.mask) {
+        if m && *p == old {
+            *p = to;
+        }
+    }
+    let (x, y) = (f.x, f.y);
+    ed.select.floating = Some(Floating { image: Arc::new(img), x, y });
+    reshow(ed, r);
+}
+
+/// File > New and Open: the floating selection, the press and any drag go
+/// without writing anything.
+pub(crate) fn reset(ed: &mut Editor, r: &mut Response) {
+    ed.select.action = Action::None;
+    if ed.select.floating.is_some() {
+        drop_floating(ed, r);
+    }
 }
 
 fn crop(ed: &mut Editor, rect: Rect, r: &mut Response) {
@@ -1249,7 +1328,7 @@ mod tests {
         assert_eq!((t.shown(10, 10), t.shown(11, 11)), (RED, BLACK));
         // A new secondary colour shows through instead.
         let colors = t.ed.colors();
-        let _ = t.ed.set_colors(Colors { secondary: BLACK, ..colors });
+        let _ = t.ed.set_colors(Colors { secondary: Swatch::Color(BLACK), ..colors });
         assert_eq!((t.shown(10, 10), t.shown(11, 11)), (WHITE, RED));
         let _ = t.ed.set_colors(colors);
         let _ = key(&mut t, Key::Enter);

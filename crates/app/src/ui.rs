@@ -174,7 +174,13 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     /// `--noactivate` and `--topmost`, for windows opened later.
     static WINDOW_FLAGS: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// A history compression job is on a worker (`compress_history`).
+    static COMPRESSING: Cell<bool> = const { Cell::new(false) };
 }
+
+/// The most uncompressed bytes one history compression job takes, so a
+/// job's result comes back while the user is still drawing.
+const COMPRESS_JOB_BYTES: usize = 64 << 20;
 
 /// The shared state, for reads that must work while the app state is
 /// borrowed (the theme, from a frame repaint inside a window call).
@@ -441,6 +447,30 @@ fn apply(r: Response) {
         let _ = unsafe { UpdateWindow(view_hwnd) };
     }
     crate::toolwin::after_response(&r);
+    compress_history();
+}
+
+/// Hands the history's uncompressed deltas to a worker, one job at a
+/// time, so past steps are held as LZ4 blocks rather than raw pixels
+/// (`History::take_compress_job`). Each finished job starts the next.
+fn compress_history() {
+    if COMPRESSING.get() {
+        return;
+    }
+    let Some(shared) = SHARED.get().cloned() else { return };
+    let Some(job) = shared.editor.lock().unwrap().history_mut().take_compress_job(COMPRESS_JOB_BYTES) else {
+        return;
+    };
+    COMPRESSING.set(true);
+    jobs::spawn(
+        jobs::Com::No,
+        move || job.run(),
+        move |done| {
+            COMPRESSING.set(false);
+            shared.editor.lock().unwrap().history_mut().finish_compress_job(done);
+            compress_history();
+        },
+    );
 }
 
 /// Lays out the chrome and moves the canvas area into it.

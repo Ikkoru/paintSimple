@@ -13,6 +13,8 @@
 //! aside (copy-on-first-write): commit turns those copies into the undo
 //! delta, cancel writes them back.
 
+use crate::par;
+
 /// Side of a dirty-tracking tile, in image pixels.
 pub const TILE: u32 = 64;
 
@@ -407,17 +409,22 @@ impl Document {
     /// alpha does not change.
     pub fn invert(&mut self) {
         self.save_rect(self.bounds());
-        for p in self.pixels.iter_mut().filter(|p| **p >> 24 != 0) {
-            *p ^= 0x00FF_FFFF;
-        }
+        par::rows(&mut self.pixels, self.width as usize, |_, band| {
+            for p in band.iter_mut().filter(|p| **p >> 24 != 0) {
+                *p ^= 0x00FF_FFFF;
+            }
+        });
         self.dirty.mark_all();
     }
 
     pub fn flip_horizontal(&mut self) {
         self.save_rect(self.bounds());
-        for row in self.pixels.chunks_exact_mut(self.width as usize) {
-            row.reverse();
-        }
+        let w = self.width as usize;
+        par::rows(&mut self.pixels, w, |_, band| {
+            for row in band.chunks_exact_mut(w) {
+                row.reverse();
+            }
+        });
         self.dirty.mark_all();
     }
 
@@ -627,24 +634,36 @@ impl Document {
 }
 
 /// `src` (`w` x `h`) turned a quarter clockwise or counter-clockwise, so
-/// `h` x `w`. Walks the source in 64x64 blocks so that both the reads and
-/// the column-wise writes stay within a few dozen cache lines; a plain
-/// row-by-row transpose of a large image misses the cache on every write.
+/// `h` x `w`. Fills the result in 64x64 blocks, so that both the row-wise
+/// writes and the column-wise reads stay within a few dozen cache lines
+/// (a plain row-by-row transpose of a large image misses the cache on
+/// every read), in bands of rows on several threads (`par`).
 fn rotate_quarter(src: &[u32], w: usize, h: usize, clockwise: bool) -> Vec<u32> {
     const B: usize = 64;
-    let mut dst = vec![0u32; w * h];
     let nw = h;
-    for by in (0..h).step_by(B) {
-        for bx in (0..w).step_by(B) {
-            for y in by..(by + B).min(h) {
-                let row = &src[y * w..(y + 1) * w];
-                for (x, &p) in row.iter().enumerate().take((bx + B).min(w)).skip(bx) {
-                    let (nx, ny) = if clockwise { (h - 1 - y, x) } else { (y, w - 1 - x) };
-                    dst[ny * nw + nx] = p;
+    let mut dst = vec![0u32; w * h];
+    par::rows(&mut dst, nw, |first, band| {
+        let rows = band.len() / nw;
+        for by in (0..rows).step_by(B) {
+            for bx in (0..nw).step_by(B) {
+                for j in by..(by + B).min(rows) {
+                    // Result row `ny` is source column `ny` read upwards
+                    // (clockwise) or column `w - 1 - ny` read downwards.
+                    let ny = first + j;
+                    let out = &mut band[j * nw + bx..j * nw + (bx + B).min(nw)];
+                    if clockwise {
+                        for (k, p) in out.iter_mut().enumerate() {
+                            *p = src[(h - 1 - (bx + k)) * w + ny];
+                        }
+                    } else {
+                        for (k, p) in out.iter_mut().enumerate() {
+                            *p = src[(bx + k) * w + (w - 1 - ny)];
+                        }
+                    }
                 }
             }
         }
-    }
+    });
     dst
 }
 
@@ -711,7 +730,8 @@ mod tests {
 
     #[test]
     fn rotations_and_flips_move_pixels_where_expected() {
-        for (w, h) in [(1, 1), (1, 7), (7, 1), (3, 2), (65, 130), (130, 65)] {
+        // The last two are large enough for `par` to cut them into bands.
+        for (w, h) in [(1, 1), (1, 7), (7, 1), (3, 2), (65, 130), (130, 65), (700, 520), (521, 700)] {
             let src = numbered(w, h);
             let at = |d: &Document, x: u32, y: u32| d.get(x as i32, y as i32).unwrap();
             let mut d = src.clone();
@@ -754,6 +774,24 @@ mod tests {
         assert_eq!((d.get(0, 0), d.get(1, 0)), (Some(0), Some(0x00FF_FFFF)), "alpha 0 stays");
         d.invert();
         assert_eq!(d.get(1, 1), Some(0x80FF_0010));
+
+        // Large enough for `par` to cut it into bands: every row inverted
+        // once, odd columns opaque, even ones transparent.
+        let (w, h) = (700, 520);
+        let px = |x: u32, y: u32| (y * 1000 + x) | if x % 2 == 1 { 0xFF00_0000 } else { 0 };
+        let mut d = Document::new(w, h, 0);
+        for y in 0..h {
+            for x in 0..w {
+                d.put(x as i32, y as i32, px(x, y));
+            }
+        }
+        d.invert();
+        for y in 0..h {
+            for x in 0..w {
+                let want = if x % 2 == 1 { px(x, y) ^ 0x00FF_FFFF } else { px(x, y) };
+                assert_eq!(d.get(x as i32, y as i32), Some(want), "({x}, {y})");
+            }
+        }
     }
 
     #[test]

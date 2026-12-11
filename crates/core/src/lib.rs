@@ -14,6 +14,7 @@ pub mod history;
 pub mod mask;
 pub mod paint;
 pub mod palette;
+mod par;
 pub mod quantize;
 pub mod raster;
 pub mod render;

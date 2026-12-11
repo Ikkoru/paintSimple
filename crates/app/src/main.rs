@@ -52,6 +52,7 @@ fn main() {
     let settings = files::start(&args);
     let (w, h) = args.size;
     let mut editor = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::GdiText::new()));
+    editor.history_mut().set_budget(history_budget());
     if let Some(p) = settings.palette.clone() {
         let _ = editor.set_palette(p);
     }
@@ -68,4 +69,16 @@ fn main() {
         flip::spawn(shared.clone(), hwnd_rx, opts);
     }
     ui::run(shared, args, settings.parts, hwnd_tx);
+}
+
+/// The undo history's cap in bytes: a quarter of the physical memory, or
+/// 1 GiB if Windows does not say. Past it the oldest steps go first.
+fn history_budget() -> usize {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: `m` is a local with its length set, as the call requires.
+    match unsafe { GlobalMemoryStatusEx(&mut m) } {
+        Ok(()) => usize::try_from(m.ullTotalPhys / 4).unwrap_or(usize::MAX),
+        Err(_) => 1 << 30,
+    }
 }

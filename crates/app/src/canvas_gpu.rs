@@ -57,6 +57,26 @@ fn made<T>(o: Option<T>) -> Result<T> {
     o.ok_or_else(|| Error::from(E_OUTOFMEMORY))
 }
 
+/// `dirty` with each rectangle joined to the one of the same columns
+/// that ends where it starts. The document reports a change one tile row
+/// at a time; joined, a change over many rows is composed and sent in
+/// whole strips of `STRIP_PIXELS` rather than a call per tile row.
+fn merge_rows(dirty: &[Rect]) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::with_capacity(dirty.len());
+    // The last rectangle of each column span, by (x, width).
+    let mut open = std::collections::HashMap::<(i32, i32), usize>::new();
+    for r in dirty {
+        match open.get(&(r.x, r.w)) {
+            Some(&i) if out[i].bottom() == r.y => out[i].h += r.h,
+            _ => {
+                open.insert((r.x, r.w), out.len());
+                out.push(*r);
+            }
+        }
+    }
+    out
+}
+
 /// A D3D11 device of a feature level the canvas shader runs on, and its
 /// immediate context.
 pub unsafe fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
@@ -138,6 +158,11 @@ pub struct CanvasRenderer {
     /// `rects` when `uploaded` is set.
     instances: Option<(ID3D11Buffer, usize)>,
     uploaded: bool,
+    /// The rows of one upload strip. Kept between uploads: a buffer of a
+    /// few MiB allocated afresh for each write is fresh memory from the
+    /// system each time, page-faulted in again, which on a whole large
+    /// image costs about as much as sending it.
+    strip: Vec<u32>,
 }
 
 impl CanvasRenderer {
@@ -220,6 +245,7 @@ impl CanvasRenderer {
                 rects_for: None,
                 instances: None,
                 uploaded: false,
+                strip: Vec::new(),
             })
         }
     }
@@ -238,7 +264,7 @@ impl CanvasRenderer {
         let (w, h) = scene.size();
         let bounds = Rect::new(0, 0, w as i32, h as i32);
         if self.image.as_ref().is_some_and(|i| i.size == (w, h) && i.epoch == epoch) {
-            for r in dirty {
+            for r in merge_rows(dirty) {
                 // SAFETY: the caller's contract.
                 unsafe { self.write(ctx, scene, r.intersect(&bounds)) };
             }
@@ -296,14 +322,19 @@ impl CanvasRenderer {
     }
 
     /// Sends image rectangle `r` (inside the image) as `scene` shows it.
-    unsafe fn write(&self, ctx: &ID3D11DeviceContext, scene: &impl Scene, r: Rect) {
+    unsafe fn write(&mut self, ctx: &ID3D11DeviceContext, scene: &impl Scene, r: Rect) {
         let Some(img) = &self.image else { return };
         if r.is_empty() {
             return;
         }
         let w = r.w as usize;
         let rows = (STRIP_PIXELS / w).clamp(1, r.h as usize);
-        let mut buf = vec![0u32; w * rows];
+        // Every pixel of the part sent is composed first, so the old
+        // contents need no clearing.
+        if self.strip.len() < w * rows {
+            self.strip.resize(w * rows, 0);
+        }
+        let buf = &mut self.strip[..w * rows];
         let (tw, th) = (img.slice.0 as i32, img.slice.1 as i32);
         let mut y = r.y;
         while y < r.bottom() {
@@ -496,6 +527,16 @@ mod tests {
         D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    #[test]
+    fn dirty_rows_join_by_column_span() {
+        let r = Rect::new;
+        let dirty = [r(0, 0, 130, 64), r(0, 64, 130, 64), r(0, 128, 64, 2), r(64, 128, 66, 2), r(0, 130, 64, 5)];
+        // The third row splits; its left part joins the fourth row's.
+        assert_eq!(merge_rows(&dirty), vec![r(0, 0, 130, 128), r(0, 128, 64, 7), r(64, 128, 66, 2)]);
+        // A gap breaks a column.
+        assert_eq!(merge_rows(&[r(0, 0, 8, 4), r(0, 8, 8, 4)]), vec![r(0, 0, 8, 4), r(0, 8, 8, 4)]);
+    }
 
     const WORKSPACE: u32 = 0xFF80_8080;
     const ZOOMS: [u32; 21] =

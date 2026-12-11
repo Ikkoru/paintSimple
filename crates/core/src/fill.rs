@@ -15,9 +15,9 @@
 //! from are pushed back towards the row it came from, which is how the
 //! fill turns around corners. Each run is written with one call.
 //!
-//! A large region takes long enough to belong on a worker thread: the
-//! `fill_timings` test measures a whole 10000 x 10000 image and a maze of
-//! 1-pixel corridors as large.
+//! The fill runs on the UI thread (PLAN.md, Threads); the ignored
+//! `fill_timings` test measures how long it takes on a whole 10000 x 10000
+//! image and on a maze of 1-pixel corridors as large.
 //!
 //! [`flood_fill`] writes the colour as it goes: filled pixels stop
 //! matching, so no record of visited pixels is needed. [`flood_region`]

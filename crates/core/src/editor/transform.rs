@@ -25,6 +25,7 @@ use std::f64::consts::TAU;
 use super::{MAX_PIXELS, StretchSkew};
 use crate::Turn;
 use crate::paint::Swatch;
+use crate::par;
 
 /// An image the Image menu changes: the picture, or a floating selection
 /// with the mask of the pixels that belong to it.
@@ -55,30 +56,45 @@ impl Raster {
 /// Where `from` gives nothing, or a pixel outside `src`'s mask, the result
 /// takes `fill` at `(x, y)`, which then belongs to it; without a fill it
 /// does not belong to it, or for a picture, which has no mask, is
-/// `0x00000000`.
+/// `0x00000000`. Large results are made in bands of rows on several
+/// threads (`par`).
 fn resample(
     src: &Raster,
     w: i32,
     h: i32,
     fill: Option<Swatch>,
-    from: impl Fn(i32, i32) -> Option<(i32, i32)>,
+    from: impl Fn(i32, i32) -> Option<(i32, i32)> + Sync,
 ) -> Raster {
     let n = (w * h) as usize;
-    let mut pixels = Vec::with_capacity(n);
-    let mut mask = src.mask.as_ref().map(|_| Vec::with_capacity(n));
-    for y in 0..h {
-        for x in 0..w {
-            let at = from(x, y).map(|(sx, sy)| (sy * src.w + sx) as usize).filter(|&i| src.covered(i));
-            let (p, covered) = match (at, fill) {
-                (Some(i), _) => (src.pixels[i], true),
-                (None, Some(f)) => (f.at(x, y), true),
-                (None, None) => (0, false),
-            };
-            pixels.push(p);
-            if let Some(m) = &mut mask {
-                m.push(covered);
-            }
+    let sample = |x: i32, y: i32| {
+        let at = from(x, y).map(|(sx, sy)| (sy * src.w + sx) as usize).filter(|&i| src.covered(i));
+        match (at, fill) {
+            (Some(i), _) => (src.pixels[i], true),
+            (None, Some(f)) => (f.at(x, y), true),
+            (None, None) => (0, false),
         }
+    };
+    let mut pixels = vec![0u32; n];
+    let mut mask = src.mask.as_ref().map(|_| vec![false; n]);
+    let row = w as usize;
+    match &mut mask {
+        None => par::rows(&mut pixels, row, |first, band| {
+            for (j, out) in band.chunks_exact_mut(row).enumerate() {
+                let y = (first + j) as i32;
+                for (x, p) in out.iter_mut().enumerate() {
+                    *p = sample(x as i32, y).0;
+                }
+            }
+        }),
+        Some(mask) => par::rows2(&mut pixels, row, mask, row, |first, band, band_mask| {
+            let rows = band.chunks_exact_mut(row).zip(band_mask.chunks_exact_mut(row));
+            for (j, (out, out_mask)) in rows.enumerate() {
+                let y = (first + j) as i32;
+                for (x, (p, m)) in out.iter_mut().zip(out_mask).enumerate() {
+                    (*p, *m) = sample(x as i32, y);
+                }
+            }
+        }),
     }
     Raster { w, h, pixels, mask }
 }
@@ -149,6 +165,14 @@ impl Warp {
 
     pub fn apply(&self, src: &Raster, fill: Option<Swatch>) -> Raster {
         debug_assert_eq!((src.w, src.h), (self.src_w, self.src_h));
+        if self.stretch.is_some() {
+            // A stretch maps each axis on its own: the source column of
+            // every result column, and row of every row, looked up once
+            // rather than divided out per pixel.
+            let xs: Vec<Option<i32>> = (0..self.w).map(|x| self.source(x, 0).map(|(sx, _)| sx)).collect();
+            let ys: Vec<Option<i32>> = (0..self.h).map(|y| self.source(0, y).map(|(_, sy)| sy)).collect();
+            return resample(src, self.w, self.h, fill, |x, y| Some((xs[x as usize]?, ys[y as usize]?)));
+        }
         resample(src, self.w, self.h, fill, |x, y| self.source(x, y))
     }
 }
@@ -446,6 +470,36 @@ mod tests {
         // The 1% floor: never less than a pixel.
         let warp = stretch_skew(3, 1, s(1, 1, 0, 0)).unwrap();
         assert_eq!((warp.w, warp.h), (1, 1));
+    }
+
+    #[test]
+    fn large_results_match_the_per_pixel_mapping() {
+        // Large enough for `par` to make the result in bands, with and
+        // without a mask, through the stretch's lookup tables and the
+        // general mapping.
+        let (w, h) = (640, 480);
+        let src = numbered(w, h);
+        let mut masked = src.clone();
+        masked.mask = Some((0..w * h).map(|i| i % 3 != 0).collect());
+        let s = |sx, sy, kx, ky| StretchSkew { stretch_x: sx, stretch_y: sy, skew_x: kx, skew_y: ky };
+        for st in [s(150, 70, 0, 0), s(100, 100, 20, -10)] {
+            let warp = stretch_skew(w, h, st).unwrap();
+            for (img, fill) in [(&src, Some(Swatch::Color(7))), (&masked, None)] {
+                let out = warp.apply(img, fill);
+                for y in 0..warp.h {
+                    for x in 0..warp.w {
+                        let i = (y * warp.w + x) as usize;
+                        let from = warp.source(x, y).map(|(sx, sy)| (sy * w + sx) as usize).filter(|&k| img.covered(k));
+                        let covered = out.mask.as_ref().is_none_or(|m| m[i]);
+                        match (from, fill) {
+                            (Some(k), _) => assert!(out.pixels[i] == img.pixels[k] && covered, "{st:?} ({x}, {y})"),
+                            (None, Some(_)) => assert!(out.pixels[i] == 7 && covered, "{st:?} ({x}, {y})"),
+                            (None, None) => assert!(out.pixels[i] == 0 && !covered, "{st:?} ({x}, {y})"),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

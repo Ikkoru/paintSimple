@@ -339,6 +339,19 @@ impl App {
 /// capture changes, scroll-bar updates and `UpdateWindow` send messages
 /// that re-enter the handlers.
 fn apply(r: Response) {
+    if r.view_changed {
+        // Undo, a crop or a canvas resize may have changed the image's
+        // size.
+        with_app(|a| {
+            let ed = a.shared.editor.lock().unwrap();
+            let (w, h) = (ed.doc().width() as i32, ed.doc().height() as i32);
+            if (a.view.image_w, a.view.image_h) != (w, h) {
+                a.view.image_w = w;
+                a.view.image_h = h;
+                a.view.clamp_scroll();
+            }
+        });
+    }
     let Some((view_hwnd, paint_now)) = with_app(|a| (a.view_hwnd, a.show(&r))) else { return };
     if r.view_changed {
         sync_scrollbars();

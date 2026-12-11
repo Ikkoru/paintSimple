@@ -174,6 +174,48 @@ pub enum HandleKind {
     Canvas,
 }
 
+/// One of the eight handles around a rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Handle {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Handle {
+    /// Row by row, left to right.
+    pub const ALL: [Handle; 8] = [
+        Handle::TopLeft,
+        Handle::Top,
+        Handle::TopRight,
+        Handle::Left,
+        Handle::Right,
+        Handle::BottomLeft,
+        Handle::Bottom,
+        Handle::BottomRight,
+    ];
+
+    /// The handle's column and row in the 3 x 3 grid around the
+    /// rectangle: 0 before it, 1 along it, 2 after it.
+    pub fn grid(self) -> (usize, usize) {
+        match self {
+            Handle::TopLeft => (0, 0),
+            Handle::Top => (1, 0),
+            Handle::TopRight => (2, 0),
+            Handle::Left => (0, 1),
+            Handle::Right => (2, 1),
+            Handle::BottomLeft => (0, 2),
+            Handle::Bottom => (1, 2),
+            Handle::BottomRight => (2, 2),
+        }
+    }
+}
+
 /// Something drawn at screen resolution over the zoomed image, anchored to
 /// image coordinates so it follows zoom and scroll.
 #[derive(Clone, Debug, PartialEq, Eq)]

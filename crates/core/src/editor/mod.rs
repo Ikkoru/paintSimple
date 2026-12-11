@@ -26,7 +26,7 @@ mod text;
 
 use std::time::Duration;
 
-pub use layer::{DASH, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
+pub use layer::{DASH, Handle, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
 pub use text::{Font, TextImage, TextRenderer};
 
 use crate::brush::{MAX_PENCIL_SIZE, MAX_SIZE, Shape};

@@ -5,7 +5,7 @@
 //! layers composed over it), zoomed, with the marks drawn over it at
 //! screen resolution.
 
-use crate::editor::{DASH, HandleKind, Mark, MarkStyle};
+use crate::editor::{DASH, Handle, HandleKind, Mark, MarkStyle};
 use crate::{Document, Editor, Rect, View};
 
 /// What a frame shows: an image, possibly with layers over it, and marks.
@@ -182,29 +182,38 @@ pub fn mark_pixels(mark: &Mark, view: &View, mut f: impl FnMut(i32, i32, MarkSty
             }
         }
         Mark::Handles { rect, kind } => {
-            let sr = view.image_rect_on_screen(*rect);
-            let hs = 3 * s;
-            let mid = |a: i32, len: i32, lo: i32, hi: i32| {
-                // The middle of the part of the edge that is on screen.
-                let (a0, a1) = if *kind == HandleKind::Canvas { (a.max(lo), (a + len).min(hi)) } else { (a, a + len) };
-                if a1 > a0 { (a0 + a1 - hs) / 2 } else { a + (len - hs) / 2 }
-            };
-            let xs = [sr.x - hs, mid(sr.x, sr.w, 0, view.viewport_w), sr.right()];
-            let ys = [sr.y - hs, mid(sr.y, sr.h, 0, view.viewport_h), sr.bottom()];
-            for (j, &y) in ys.iter().enumerate() {
-                for (i, &x) in xs.iter().enumerate() {
-                    if (i, j) == (1, 1) {
-                        continue;
-                    }
-                    for yy in y..y + hs {
-                        for xx in x..x + hs {
-                            f(xx, yy, MarkStyle::Solid(0xFF00_0080));
-                        }
+            for (_, h) in handle_rects(*rect, *kind, view) {
+                for y in h.y..h.bottom() {
+                    for x in h.x..h.right() {
+                        f(x, y, MarkStyle::Solid(0xFF00_0080));
                     }
                 }
             }
         }
     }
+}
+
+/// The side of a handle's square, in screen pixels at a UI scale of 1.
+pub const HANDLE_SIZE: i32 = 3;
+
+/// Where the eight handles around image rectangle `rect` are on screen
+/// (view-client pixels). Drawing and hit tests both use this, so a handle
+/// is grabbed where it shows.
+pub fn handle_rects(rect: Rect, kind: HandleKind, view: &View) -> [(Handle, Rect); 8] {
+    let sr = view.image_rect_on_screen(rect);
+    let hs = HANDLE_SIZE * view.ui_scale.max(1);
+    let mid = |a: i32, len: i32, hi: i32| {
+        // A canvas handle sits at the middle of the part of its edge that
+        // is on screen.
+        let (a0, a1) = if kind == HandleKind::Canvas { (a.max(0), (a + len).min(hi)) } else { (a, a + len) };
+        if a1 > a0 { (a0 + a1 - hs) / 2 } else { a + (len - hs) / 2 }
+    };
+    let xs = [sr.x - hs, mid(sr.x, sr.w, view.viewport_w), sr.right()];
+    let ys = [sr.y - hs, mid(sr.y, sr.h, view.viewport_h), sr.bottom()];
+    Handle::ALL.map(|h| {
+        let (i, j) = h.grid();
+        (h, Rect::new(xs[i], ys[j], hs, hs))
+    })
 }
 
 /// Draws `marks` over the view-sized buffer `out`, within `clip`.

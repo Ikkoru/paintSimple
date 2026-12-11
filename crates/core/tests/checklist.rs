@@ -901,17 +901,21 @@ fn stretch_and_skew() {
     assert_eq!(t.state(), stretched);
     let _ = t.ed.undo();
 
-    // 50% of 3 rows is 1.5, which a canvas truncates to 1.
+    // 50% of 3 rows is 1.5, which a canvas truncates to 1. Each pixel's
+    // centre maps back onto a corner between source pixels and takes the
+    // pixel before it in each direction, as jspaint's do.
     let _ = t.ed.stretch_skew(s(50, 50, 0, 0));
     assert_eq!(t.size(), (2, 1));
-    assert_eq!((t.px(0, 0), t.px(1, 0)), (nb(1, 1), nb(3, 1)), "each pixel the source under its centre");
+    assert_eq!((t.px(0, 0), t.px(1, 0)), (nb(0, 0), nb(2, 0)));
     let _ = t.ed.undo();
 
     let _ = t.ed.stretch_skew(s(100, 100, 45, 0));
     assert_eq!(t.last_step(), "Skew");
     assert_eq!(t.size(), (7, 3), "4 + 3 tan 45 wide");
-    assert_eq!((t.px(0, 0), t.px(6, 0), t.px(0, 2)), (nb(0, 0), GREEN, GREEN));
-    assert_eq!(t.px(2, 2), nb(0, 2), "the bottom row slants right by its centre's height");
+    // Row y slants right by its centre's height, y + 1/2, which puts each
+    // centre on an edge between source pixels: it takes the one before.
+    assert_eq!((t.px(0, 0), t.px(1, 0), t.px(5, 0), t.px(2, 2)), (GREEN, nb(0, 0), GREEN, GREEN));
+    assert_eq!(t.px(3, 2), nb(0, 2));
     let _ = t.ed.undo();
     let _ = t.ed.stretch_skew(s(200, 100, 0, -20));
     assert_eq!(t.last_step(), "Stretch and Skew");
@@ -1215,4 +1219,91 @@ fn new_open_and_the_saved_state() {
     let _ = t.ed.replace_document(numbered(4, 4), false);
     assert!(!t.ed.has_selection(), "the selection went unwritten");
     assert_eq!(t.pixels(), numbered(4, 4).pixels());
+}
+
+/// jspaint's own Flip/Rotate and Stretch/Skew, read back from its canvas
+/// in Chromium by tools/jspaint-oracle (block 3) on numbered pictures
+/// with a green background colour: the same size, and the same pixel
+/// wherever jspaint's is a source pixel or the background. Chromium
+/// antialiases the edges of a turned or skewed image, which the data marks
+/// `**`; this editor keeps them hard, so there it gives a source pixel or
+/// the background, never a blend.
+///
+/// Chromium draws the canvas on the GPU, which samples a texture at
+/// coordinates rounded to a fraction of a texel and, beside an antialiased
+/// edge, away from the pixel's centre: where a turned pixel's centre lies
+/// within that rounding of an edge between source pixels, or the pixel
+/// borders the image's edge, jspaint can show the neighbouring source
+/// pixel. Such a neighbour is let through, a few in a thousand at most;
+/// any other difference fails.
+#[test]
+fn transforms_match_jspaint() {
+    let token = |p: u32| {
+        if p == GREEN || p == 0 {
+            "--".to_string()
+        } else {
+            assert_eq!(p & 0xFFFF_0000, 0xFF80_0000, "a source pixel: {p:08X}");
+            let d = |v: u32| char::from_digit(v, 36).unwrap();
+            format!("{}{}", d(p & 0xFF), d(p >> 8 & 0xFF))
+        }
+    };
+    let (mut compared, mut edges, mut wrong, mut near) = (0, 0, Vec::new(), Vec::new());
+    let source = |t: &str| {
+        let d = |c: char| c.to_digit(36).map(|v| v as i32);
+        let mut c = t.chars();
+        d(c.next().unwrap()).zip(d(c.next().unwrap()))
+    };
+    for line in include_str!("jspaint_transforms.txt").lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        let (w, h): (u32, u32) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+        let mut t = T::on(numbered(w, h));
+        t.colors(BLACK, GREEN, None);
+        let n = |i: usize| f[i].parse::<i32>().unwrap();
+        let rest = match f[0] {
+            "flip_horizontal" => {
+                let _ = t.ed.flip_rotate(FlipRotate::FlipHorizontal);
+                3
+            }
+            "flip_vertical" => {
+                let _ = t.ed.flip_rotate(FlipRotate::FlipVertical);
+                3
+            }
+            "rotate" | "rotate_transparent" => {
+                let _ = t.ed.set_transparent(f[0] == "rotate_transparent");
+                let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(f64::from(n(3))));
+                4
+            }
+            "stretch" => {
+                let s = StretchSkew { stretch_x: n(3) as u32, stretch_y: n(4) as u32, skew_x: n(5), skew_y: n(6) };
+                let _ = t.ed.stretch_skew(s);
+                7
+            }
+            other => panic!("unknown case {other}"),
+        };
+        let case = f[..rest].join(" ");
+        let (size, want) = (f[rest], f[rest + 1]);
+        assert_eq!(format!("{}x{}", t.size().0, t.size().1), size, "{case}");
+        let ours = t.pixels();
+        assert_eq!(want.len(), 2 * ours.len(), "{case}");
+        for (i, (&p, want)) in ours.iter().zip(want.as_bytes().chunks(2)).enumerate() {
+            let (got, want) = (token(p), std::str::from_utf8(want).unwrap());
+            if want == "**" {
+                edges += 1;
+            } else {
+                compared += 1;
+                if got != want {
+                    let line =
+                        format!("{case} ({}, {}): {got}, jspaint {want}", i as u32 % t.size().0, i as u32 / t.size().0);
+                    match source(&got).zip(source(want)) {
+                        Some(((gx, gy), (wx, wy))) if (gx - wx).abs() <= 1 && (gy - wy).abs() <= 1 => near.push(line),
+                        _ => wrong.push(line),
+                    }
+                }
+            }
+        }
+    }
+    let report = format!("{}\nneighbours:\n{}", wrong.join("\n"), near.join("\n"));
+    assert!(wrong.is_empty(), "{} of {compared} pixels differ:\n{report}", wrong.len());
+    assert!(near.len() * 200 <= compared, "{} of {compared} pixels show a neighbour:\n{report}", near.len());
+    assert!(compared > 4 * edges, "{compared} pixels compared, {edges} antialiased edge pixels skipped");
 }

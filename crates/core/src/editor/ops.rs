@@ -565,6 +565,24 @@ mod tests {
         t
     }
 
+    /// A picture of pseudo-random opaque pixels, which the history cannot
+    /// compress: what a step stores shows in its size.
+    fn noise(w: u32, h: u32) -> Rig {
+        let mut t = Rig::new(w, h);
+        let mut doc = Document::new(w, h, 0);
+        let mut s = 0x9E37_79B9_u32;
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                doc.put(x, y, 0xFF00_0000 | s);
+            }
+        }
+        t.ed = Editor::new(doc, Box::new(text::CellText));
+        t
+    }
+
     fn current_bytes(t: &Rig) -> usize {
         let h = t.ed.history();
         h.node_bytes(h.current())
@@ -572,7 +590,7 @@ mod tests {
 
     #[test]
     fn exact_turns_store_no_pixels_and_other_angles_do() {
-        let mut t = numbered(128, 96);
+        let mut t = noise(128, 96);
         let picture = 128 * 96 * 4;
         for op in [FlipRotate::FlipHorizontal, FlipRotate::FlipVertical, FlipRotate::Rotate(Turn::Cw90)] {
             let _ = t.ed.flip_rotate(op);
@@ -652,6 +670,21 @@ mod tests {
         assert_eq!(t.shown(3, 3), BLACK, "white becomes the first swatch");
         let _ = t.ed.invert_colors();
         assert_eq!(t.shown(3, 3), WHITE);
+    }
+
+    #[test]
+    fn a_two_colour_picture_swaps_its_colours_in_black_and_white() {
+        const RED: u32 = 0xFFFF_0000;
+        let mut t = Rig::new(4, 4);
+        let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+        let _ = t.ed.clear_image();
+        t.ed.colors.primary = Swatch::Color(RED);
+        t.drag(&[(1, 1)], Button::Left);
+        let _ = t.ed.invert_colors();
+        assert_eq!((t.px(0, 0), t.px(1, 1)), (RED, WHITE), "not the RGB inverse");
+        assert_eq!(t.ed.history().name(t.ed.history().current()), "Invert Colors");
+        let _ = t.ed.undo();
+        assert_eq!((t.px(0, 0), t.px(1, 1)), (WHITE, RED));
     }
 
     #[test]

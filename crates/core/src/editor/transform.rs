@@ -12,9 +12,13 @@
 //! canvas transform with smoothing off. Here each pixel of the result takes
 //! the source pixel under its centre mapped back through the same
 //! transform, the same bounding box and the same truncated size: the
-//! nearest-neighbour sampling an unsmoothed `drawImage` does. Where the
-//! browser antialiases the edges of a turned image, this keeps them hard: a
-//! pixel is the image's when its centre is.
+//! nearest-neighbour sampling an unsmoothed `drawImage` does. A centre
+//! that maps exactly onto the edge between two source pixels takes the
+//! one before the edge, as jspaint's output in Chromium does for stretches
+//! and skews, whose edges land exactly (tools/jspaint-oracle; the GPU's
+//! rounding decides a rotation's near-ties either way). Where the browser
+//! antialiases the edges of a turned image, this keeps them hard: a pixel
+//! is the image's when its centre is.
 
 use std::f64::consts::TAU;
 
@@ -113,28 +117,34 @@ pub(crate) struct Warp {
     m: Option<[f64; 6]>,
     /// A stretch without skew, by these percentages: mapped in whole
     /// numbers, so that a centre landing exactly on the edge between two
-    /// source pixels takes the second, where floating point could land on
-    /// either side.
+    /// source pixels is seen to, where floating point could land on either
+    /// side.
     stretch: Option<(u32, u32)>,
     src_w: i32,
     src_h: i32,
 }
 
 impl Warp {
-    /// The source pixel under the centre of the result's pixel `(x, y)`.
+    /// The source pixel under the centre of the result's pixel `(x, y)`:
+    /// the pixel `k` whose span `(k, k + 1]` holds the centre mapped back,
+    /// so that an exact edge goes to the pixel before it.
     fn source(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         if let Some((px, py)) = self.stretch {
-            // (x + 1/2) / (pct / 100), floored.
-            let at = |i: i32, pct: u32| ((2 * i64::from(i) + 1) * 100 / (2 * i64::from(pct))) as i32;
+            // (x + 1/2) / (pct / 100), rounded up, less one.
+            let at = |i: i32, pct: u32| (((2 * i64::from(i) + 1) * 100 - 1) / (2 * i64::from(pct))) as i32;
             let (sx, sy) = (at(x, px), at(y, py));
             return (sx < self.src_w && sy < self.src_h).then_some((sx, sy));
         }
         let m = self.m?;
         let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-        let sx = m[0] * cx + m[1] * cy + m[2];
-        let sy = m[3] * cx + m[4] * cy + m[5];
+        // Rounding leaves an exact edge a few ulps either side of where it
+        // is; this much below one counts as on it.
+        const EDGE: f64 = 1e-9;
+        let pixel = |s: f64| (s - EDGE).ceil() - 1.0;
+        let sx = pixel(m[0] * cx + m[1] * cy + m[2]);
+        let sy = pixel(m[3] * cx + m[4] * cy + m[5]);
         let inside = sx >= 0.0 && sy >= 0.0 && sx < f64::from(self.src_w) && sy < f64::from(self.src_h);
-        inside.then(|| (sx.floor() as i32, sy.floor() as i32))
+        inside.then_some((sx as i32, sy as i32))
     }
 
     pub fn apply(&self, src: &Raster, fill: Option<Swatch>) -> Raster {
@@ -428,6 +438,11 @@ mod tests {
         let out = warp.apply(&src, Some(Swatch::Color(0)));
         let want: Vec<u32> = [0, 1, 1, 2].iter().map(|&x| at(&src, x, 0)).collect();
         assert_eq!(out.pixels, want);
+        // At 150% the centre of pixel 1 lands on the edge at 1, and takes
+        // the pixel before it, as jspaint's does.
+        let out = stretch_skew(3, 1, s(150, 100, 0, 0)).unwrap().apply(&src, Some(Swatch::Color(0)));
+        let want: Vec<u32> = [0, 0, 1, 2].iter().map(|&x| at(&src, x, 0)).collect();
+        assert_eq!(out.pixels, want);
         // The 1% floor: never less than a pixel.
         let warp = stretch_skew(3, 1, s(1, 1, 0, 0)).unwrap();
         assert_eq!((warp.w, warp.h), (1, 1));
@@ -440,10 +455,12 @@ mod tests {
         // tan 45 comes out a hair under 1, but 4 + 4 tan 45 rounds to 8.
         assert_eq!((warp.w, warp.h), (8, 4));
         let out = warp.apply(&src, Some(Swatch::Color(0)));
-        // Row y is shifted right by y + 1/2 (its centre's height).
+        // Row y is shifted right by y + 1/2 (its centre's height), so the
+        // centre of the result's pixel x maps onto the edge x - y between
+        // two source pixels, and takes the one before it, as jspaint does.
         for y in 0..4 {
             let first = (0..out.w).find(|&x| at(&out, x, y) != 0).unwrap();
-            assert_eq!(first, y, "row {y}");
+            assert_eq!(first, y + 1, "row {y}");
             assert_eq!(at(&out, first, y), at(&src, 0, y));
         }
         // 90 degrees is a tangent past any size.
@@ -474,6 +491,8 @@ mod tests {
         const W: u32 = 0xFFFF_FFFF;
         const R: u32 = 0xFFFF_0000;
         assert_eq!(monochrome_info(&[B, W, B, 0], None), Some(Mono { colors: vec![B, W], transparency: true }));
+        // jspaint counts a pixel of alpha 1 as transparent, not a colour.
+        assert_eq!(monochrome_info(&[B, 0x01FF_0000], None), Some(Mono { colors: vec![B], transparency: true }));
         assert_eq!(monochrome_info(&[W, B, R], None), None);
         assert_eq!(monochrome_info(&[W, B, R], Some(&[true, true, false])).unwrap().colors, vec![W, B]);
         // Two colours swap.

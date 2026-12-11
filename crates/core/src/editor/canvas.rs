@@ -435,10 +435,12 @@ mod tests {
         assert!(t.ed.resizing_canvas());
         assert_eq!(outline(&t), None, "nothing shows before the pointer moves");
         assert_eq!(t.ed.status_size(), None);
+        assert_eq!(t.ed.shown_size(), (30, 20), "the status bar shows the picture's size");
         let r = t.move_to(sx - 5, sy);
         assert_eq!(outline(&t), Some(Rect::new(-5, 0, 35, 20)));
         assert_eq!(canvas_handles(&t), Some(Rect::new(0, 0, 30, 20)), "the handles stay until the release");
         assert_eq!(t.ed.status_size(), Some((35, 20)));
+        assert_eq!(t.ed.shown_size(), (35, 20), "and the new size while a handle is dragged");
         assert!(r.status);
         let d = r.dirty.expect("the outline is repainted");
         assert!(d.x <= -5 && d.right() >= 30 && d.y <= 0 && d.bottom() >= 20, "{d:?}");
@@ -453,6 +455,7 @@ mod tests {
         assert_eq!((t.view.image_w, t.view.image_h), (35, 20));
         assert_eq!(outline(&t), None);
         assert_eq!(t.ed.status_size(), None);
+        assert_eq!(t.ed.shown_size(), (35, 20), "then the resized picture's");
         assert_eq!(canvas_handles(&t), Some(Rect::new(0, 0, 35, 20)));
     }
 

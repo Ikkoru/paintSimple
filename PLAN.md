@@ -66,6 +66,7 @@ The 16 tools with their options and modifiers; File New/Open/Save/Save As/Exit; 
 - **Ctrl+Mousewheel zooms** at the pointer, one notch per step of a fixed ladder in percent: 3, 4, 5, 6, 8, 9, 11, 13, 16, 19, 23, 28, 33, 40, 50, 58, 69, 83, 100, 119, 142, 170, 200, 245, 300, 346, 400, 500, 600, 700, 800, 1000, 1200, 1400, 1700, 2000, 2400, 2800, 3300, 4000, 4800, 5600, 6600, 8000. These are the owner's IrfanView steps (about 1.19x each, landing on whole multiples where one is near), extended past 4000% by doubling the octave below to keep jspaint's 80x maximum; the steps between 100% and 400% keep the jump small when a large image is already near full screen; precision touchpads add up their small deltas to whole notches. Plain wheel scrolls vertically, Shift+wheel and the tilt wheel horizontally.
 - **Zoom is a whole percent from 3% to 8000%**, for the wheel, Custom Zoom and Zoom To Window alike, so the screen-to-image mapping is exact integer arithmetic. A screen pixel shows the image pixel under its centre; at a zoom that is not a whole multiple some image pixels are one screen pixel wider than others, as in IrfanView.
 - **Transparency editing** (see Decisions).
+- **The picture's size in the status bar.** The size panel shows the size of what is being made or dragged (a shape, a selection, a text box, the canvas under a handle), as Paint 98's does, and the picture's size the rest of the time, where Paint 98's is empty (`Editor::shown_size`).
 
 ### jspaint extras: proposed defaults
 

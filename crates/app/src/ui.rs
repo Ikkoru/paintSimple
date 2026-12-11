@@ -379,9 +379,9 @@ impl App {
             Some((x, y)) if !ed.resizing_canvas() => format!("{x},{y}"),
             _ => String::new(),
         };
-        let size = match ed.status_size() {
-            Some((w, h)) => format!("{w}x{h}"),
-            None => String::new(),
+        let size = {
+            let (w, h) = ed.shown_size();
+            format!("{w}x{h}")
         };
         let zoom = format!("{}%", self.view.zoom_pct);
         let tool = ToolId::ALL.iter().position(|&t| t == ed.tool()).unwrap_or(0);

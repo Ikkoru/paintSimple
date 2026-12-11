@@ -548,6 +548,12 @@ impl Editor {
             .or_else(|| text::status_size(self))
     }
 
+    /// What the status bar's size panel shows: [`Self::status_size`]'s
+    /// while there is one, else the picture's size.
+    pub fn shown_size(&self) -> (i32, i32) {
+        self.status_size().unwrap_or((self.doc.width() as i32, self.doc.height() as i32))
+    }
+
     /// Whether a canvas handle is held. The status bar then shows the new
     /// size alone: the pointer's position would differ from the new edge
     /// by where in its grab area the handle was taken.

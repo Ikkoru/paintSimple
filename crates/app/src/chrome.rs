@@ -278,7 +278,7 @@ impl Layout {
     }
 
     /// Status bar panels, left to right: message, cursor position, the
-    /// size of a selection or shape, zoom.
+    /// size of what is being made or dragged or else of the picture, zoom.
     pub fn status_panels(&self) -> [RECT; 4] {
         let s = self.scale;
         let (t, b) = (self.status.top + 2 * s, self.status.bottom);

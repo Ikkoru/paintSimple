@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use paint_core::{Document, View};
+use paint_core::{Editor, View};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 
@@ -53,7 +53,9 @@ pub enum PresentMode {
 }
 
 pub struct Shared {
-    pub doc: Mutex<Document>,
+    /// The document and everything shown over it. The UI thread locks it
+    /// for each event; the render thread to upload what changed.
+    pub editor: Mutex<Editor>,
     /// The UI thread's view, copied here whenever it changes.
     pub view: Mutex<View>,
     /// Wakes the render thread: something changed.
@@ -67,9 +69,9 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(doc: Document, view: View) -> Self {
+    pub fn new(editor: Editor, view: View) -> Self {
         Self {
-            doc: Mutex::new(doc),
+            editor: Mutex::new(editor),
             view: Mutex::new(view),
             wake: Event::new(),
             flip_active: AtomicBool::new(false),

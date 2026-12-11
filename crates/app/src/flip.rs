@@ -227,7 +227,7 @@ impl Presenter {
             let media = swap.cast::<IDXGISwapChainMedia>().ok();
 
             let doc_bmp = {
-                let mut doc = shared.doc.lock().unwrap();
+                let mut ed = shared.editor.lock().unwrap();
                 let props = D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: pixel_format(),
                     dpiX: 96.0,
@@ -235,14 +235,15 @@ impl Presenter {
                     bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
                     ..Default::default()
                 };
-                let bmp = dev.dc.CreateBitmap(
-                    D2D_SIZE_U { width: doc.width(), height: doc.height() },
-                    Some(doc.pixels().as_ptr().cast()),
-                    doc.width() * 4,
-                    &props,
-                )?;
+                let (w, h) = (ed.doc().width(), ed.doc().height());
+                let mut px = vec![0u32; w as usize * h as usize];
+                for (y, row) in px.chunks_exact_mut(w as usize).enumerate() {
+                    ed.compose_row(y as u32, 0, row);
+                }
+                let bmp =
+                    dev.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 4, &props)?;
                 // The bitmap now holds everything.
-                doc.take_dirty();
+                ed.doc_mut().take_dirty();
                 bmp
             };
 
@@ -303,19 +304,24 @@ impl Presenter {
             WaitForSingleObjectEx(self.waitable, 1000, true);
             let view: View = *shared.view.lock().unwrap();
             {
-                let mut doc = shared.doc.lock().unwrap();
-                let dirty = doc.take_dirty();
-                let w = doc.width() as usize;
-                let px = doc.pixels();
+                let mut ed = shared.editor.lock().unwrap();
+                let dirty = ed.doc_mut().take_dirty();
+                // The image as shown, layers included, a rectangle at a
+                // time.
+                let mut buf = Vec::new();
                 for r in dirty {
+                    let w = r.w as usize;
+                    buf.resize(w * r.h as usize, 0);
+                    for (i, row) in buf.chunks_exact_mut(w).enumerate() {
+                        ed.compose_row((r.y as usize + i) as u32, r.x as u32, row);
+                    }
                     let dst = D2D_RECT_U {
                         left: r.x as u32,
                         top: r.y as u32,
                         right: r.right() as u32,
                         bottom: r.bottom() as u32,
                     };
-                    let src = &px[r.y as usize * w + r.x as usize..];
-                    self.doc_bmp.CopyFromMemory(Some(&dst), src.as_ptr().cast(), w as u32 * 4)?;
+                    self.doc_bmp.CopyFromMemory(Some(&dst), buf.as_ptr().cast(), w as u32 * 4)?;
                 }
             }
             if view.viewport_w <= 0 || view.viewport_h <= 0 {

@@ -44,7 +44,8 @@ pub struct Layout {
 }
 
 pub enum Hit {
-    Tool,
+    /// Tool button `i`, in `ToolId::ALL`'s order.
+    Tool(usize),
     Fit,
     Swatch(usize),
     Nothing,
@@ -90,21 +91,23 @@ impl Layout {
         rc(x, y, x + SWATCH * s, y + SWATCH * s)
     }
 
-    /// Status bar panels, left to right: message, cursor position, zoom.
-    pub fn status_panels(&self) -> [RECT; 3] {
+    /// Status bar panels, left to right: message, cursor position, the
+    /// size of a selection or shape, zoom.
+    pub fn status_panels(&self) -> [RECT; 4] {
         let s = self.scale;
         let (t, b) = (self.status.top + 2 * s, self.status.bottom);
         let zoom = rc(self.status.right - 64 * s, t, self.status.right - 2 * s, b);
-        let pos = rc(zoom.left - 98 * s, t, zoom.left - 2 * s, b);
+        let size = rc(zoom.left - 98 * s, t, zoom.left - 2 * s, b);
+        let pos = rc(size.left - 98 * s, t, size.left - 2 * s, b);
         let msg = rc(self.status.left + 2 * s, t, (pos.left - 2 * s).max(self.status.left + 2 * s), b);
-        [msg, pos, zoom]
+        [msg, pos, size, zoom]
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Hit {
         if contains(&self.toolbox, x, y) {
             for i in 0..=TOOLS {
                 if contains(&self.tool(i), x, y) {
-                    return if i == TOOLS { Hit::Fit } else { Hit::Tool };
+                    return if i == TOOLS { Hit::Fit } else { Hit::Tool(i) };
                 }
             }
         }
@@ -119,11 +122,15 @@ impl Layout {
     }
 }
 
-/// What the chrome shows that changes: the status bar's text and the
-/// current colours.
+/// What the chrome shows that changes: the chosen tool, the status bar's
+/// text and the current colours.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
+    /// The chosen tool's button.
+    pub tool: usize,
     pub message: String,
     pub position: String,
+    pub size: String,
     pub zoom: String,
     pub primary: u32,
     pub secondary: u32,
@@ -184,7 +191,11 @@ pub fn paint(hdc: HDC, l: &Layout, t: &Theme, font: HFONT, font_h: i32, st: &Sta
     p.fill(client, t.face);
 
     for i in 0..=TOOLS {
-        p.raised(l.tool(i));
+        if i == st.tool {
+            p.sunken(l.tool(i));
+        } else {
+            p.raised(l.tool(i));
+        }
     }
     // Zoom To Window glyph: a frame with a smaller frame inside.
     let g = inset(l.tool(TOOLS), 6 * s);
@@ -218,7 +229,7 @@ pub fn paint(hdc: HDC, l: &Layout, t: &Theme, font: HFONT, font_h: i32, st: &Sta
         SetTextColor(hdc, colorref(t.text));
     }
     let panels = l.status_panels();
-    for (r, text) in panels.iter().zip([&st.message, &st.position, &st.zoom]) {
+    for (r, text) in panels.iter().zip([&st.message, &st.position, &st.size, &st.zoom]) {
         if r.right - r.left <= 2 * s {
             continue;
         }

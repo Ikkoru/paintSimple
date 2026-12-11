@@ -12,23 +12,24 @@ mod chrome;
 mod flip;
 mod gdi;
 mod shared;
+mod text;
 mod timing;
 mod ui;
 
 use std::sync::{Arc, mpsc};
 
 use args::Presenter;
-use paint_core::{Document, View};
+use paint_core::{Document, Editor, View};
 use shared::Shared;
 
 fn main() {
     timing::mark("main");
     let args = args::parse();
     let (w, h) = args.size;
-    let doc = Document::new(w, h, 0xFFFF_FFFF);
+    let editor = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::GdiText));
     let mut view = View::new(w as i32, h as i32, 4);
     view.zoom_pct = View::legal_zoom(args.zoom_pct);
-    let shared = Arc::new(Shared::new(doc, view));
+    let shared = Arc::new(Shared::new(editor, view));
 
     // Start the GPU device now so its creation overlaps window creation.
     let (hwnd_tx, hwnd_rx) = mpsc::channel();

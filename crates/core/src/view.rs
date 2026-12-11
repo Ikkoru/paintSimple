@@ -37,11 +37,24 @@ pub struct View {
     pub pad: i32,
     pub image_w: i32,
     pub image_h: i32,
+    /// The app's integer UI scale: marks (outlines, handles) are this many
+    /// screen pixels per pixel of their design.
+    pub ui_scale: i32,
 }
 
 impl View {
     pub fn new(image_w: i32, image_h: i32, pad: i32) -> Self {
-        Self { zoom_pct: 100, scroll_x: 0, scroll_y: 0, viewport_w: 0, viewport_h: 0, pad, image_w, image_h }
+        Self {
+            zoom_pct: 100,
+            scroll_x: 0,
+            scroll_y: 0,
+            viewport_w: 0,
+            viewport_h: 0,
+            pad,
+            image_w,
+            image_h,
+            ui_scale: 1,
+        }
     }
 
     pub fn legal_zoom(pct: u32) -> u32 {
@@ -135,9 +148,14 @@ impl View {
     /// The screen rectangle covering an image rectangle (for invalidation),
     /// clipped to the viewport.
     pub fn image_rect_to_screen(&self, r: Rect) -> Rect {
+        self.image_rect_on_screen(r).intersect(&Rect::new(0, 0, self.viewport_w, self.viewport_h))
+    }
+
+    /// The screen rectangle covering an image rectangle, not clipped.
+    pub fn image_rect_on_screen(&self, r: Rect) -> Rect {
         let (x0, y0) = self.image_to_screen(r.x, r.y);
         let (x1, y1) = self.image_to_screen(r.right(), r.bottom());
-        Rect::new(x0, y0, x1 - x0, y1 - y0).intersect(&Rect::new(0, 0, self.viewport_w, self.viewport_h))
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
 
     /// Where the image itself is on screen, clipped to the viewport.

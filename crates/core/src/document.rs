@@ -17,7 +17,7 @@
 pub const TILE: u32 = 64;
 
 /// A rectangle in image pixels; `w` and `h` may be zero (empty).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,

@@ -18,9 +18,11 @@ As a module (run with `py -3`; needs Pillow):
     app.close()
 
 Stroke points are image pixels as the app opens: 100% zoom, not
-scrolled. The colour box positions mirror `Layout::swatch` in
-crates/app/src/chrome.rs and the image's offset mirrors the view's pad in
-crates/app/src/ui.rs; change them here when those change.
+scrolled. The colour box and tool box positions mirror `Layout::swatch`
+and `Layout::tool` in crates/app/src/chrome.rs, and the image's offset
+mirrors the view's pad in crates/app/src/ui.rs; change them here when
+those change. Keys cannot be driven this way: the app reads Ctrl and
+Shift with `GetKeyState`, which posted messages do not change.
 """
 import argparse
 import ctypes
@@ -63,6 +65,12 @@ PW_RENDERFULLCONTENT = 2
 
 # crates/app/src/chrome.rs, in pixels at 100%.
 STATUS_H, COLORBOX_H, SWATCH, SWATCH_LEFT, SWATCH_TOP, SWATCH_COLUMNS = 20, 48, 16, 40, 8, 14
+TOOL_BUTTON, TOOL_MARGIN = 25, 3
+# The tool box's order: `ToolId::ALL` in crates/core/src/editor/mod.rs.
+TOOLS = [
+    "free-form-select", "select", "eraser", "fill", "pick-color", "magnifier", "pencil", "brush",
+    "airbrush", "text", "line", "curve", "rectangle", "polygon", "ellipse", "rounded-rectangle",
+]
 # crates/app/src/ui.rs: the view's pad around the image, at 100%.
 PAD = 4
 
@@ -141,6 +149,26 @@ class App:
         u32.PostMessageW(self.main, down, MK_RBUTTON if right else MK_LBUTTON, lparam(x, y))
         u32.PostMessageW(self.main, up, 0, lparam(x, y))
 
+    def pick_tool(self, tool):
+        """Click a tool button, by name from TOOLS or by index."""
+        i = TOOLS.index(tool) if isinstance(tool, str) else tool
+        s = self.scale
+        x = (TOOL_MARGIN + (i % 2) * TOOL_BUTTON + TOOL_BUTTON // 2) * s
+        y = (TOOL_MARGIN + (i // 2) * TOOL_BUTTON + TOOL_BUTTON // 2) * s
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
+
+    def hover(self, x, y, settle=0.2):
+        """Move the pointer over image point x, y with no button held.
+
+        What a hover shows (the eraser's frame, a brush's tip) is gone by
+        the time a capture runs: the app asks for WM_MOUSELEAVE on the
+        first move, and Windows posts it at once while the real pointer is
+        elsewhere. Test hover previews in paint-core's editor tests.
+        """
+        u32.PostMessageW(self.view, WM_MOUSEMOVE, 0, lparam(*self.image_to_view(x, y)))
+        time.sleep(settle)
+
     def image_to_view(self, x, y):
         pad = PAD * self.scale
         return pad + x, pad + y
@@ -209,6 +237,7 @@ def main():
     ap.add_argument("--exe", required=True)
     ap.add_argument("--presenter", default="gdi")
     ap.add_argument("--monitor", type=int, default=0, help="index in Windows' monitor enumeration")
+    ap.add_argument("--tool", choices=TOOLS, help="tool to choose first")
     ap.add_argument("--color", type=int, help="palette swatch to pick first")
     ap.add_argument("--stroke", help='image points "x,y x,y ...", drawn as one stroke')
     ap.add_argument("--out", required=True, help="PNG of the capture")
@@ -216,6 +245,8 @@ def main():
     a = ap.parse_args()
     app = App(a.exe, presenter=a.presenter, monitor=a.monitor)
     try:
+        if a.tool:
+            app.pick_tool(a.tool)
         if a.color is not None:
             app.pick_color(a.color)
         if a.stroke:

@@ -6,6 +6,10 @@
 //! because a flip-model swap chain replaces all GDI drawing in its
 //! window's client area.
 //!
+//! Mouse and keyboard input goes to the editor (`paint_core::Editor`),
+//! which holds every tool's behaviour; [`apply`] carries out the
+//! `Response` each event returns.
+//!
 //! State lives in a thread-local `App`. A handler borrows it only for
 //! work that sends no window messages: calls that do (`SetWindowPos`,
 //! `SetScrollInfo`, `SetCapture`, `ReleaseCapture`, `UpdateWindow`) run
@@ -14,8 +18,10 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
-use paint_core::{Rect, View, raster};
+use paint_core::editor::{Colors, Cursor, MARK_MARGIN};
+use paint_core::{Button, Key, Mods, Pointer, Rect, Response, ToolId, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -26,19 +32,22 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, GetScrollInfo, IDC_ARROW, IDC_CROSS, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
-    SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE,
-    SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    GetMessageW, GetScrollInfo, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+    IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SB_BOTTOM,
+    SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT,
+    SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS, SIF_RANGE, SPI_GETWHEELSCROLLCHARS,
+    SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
@@ -62,13 +71,15 @@ const MAIN_CLASS: PCWSTR = w!("paintSimple.Main");
 const AREA_CLASS: PCWSTR = w!("paintSimple.CanvasArea");
 const VIEW_CLASS: PCWSTR = w!("paintSimple.View");
 
-// Key-state bits of a wheel message's wParam.
+// Key-state bits of a mouse message's wParam.
 const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
 /// Pixels per wheel "line", at 100%.
 const WHEEL_LINE: i32 = 32;
 /// Pixels per scroll-bar arrow click, at 100%.
 const ARROW_STEP: i32 = 16;
+/// The view's timer for [`paint_core::Editor::tick`].
+const TICK_TIMER: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flip {
@@ -78,13 +89,6 @@ enum Flip {
     Pending,
     Active,
     Failed(i32),
-}
-
-#[derive(Clone, Copy)]
-struct Stroke {
-    color: u32,
-    last: (i32, i32),
-    right: bool,
 }
 
 struct App {
@@ -101,11 +105,18 @@ struct App {
     gdi: GdiPresenter,
     chrome_buf: Backbuffer,
     flip: Flip,
-    stroke: Option<Stroke>,
-    primary: u32,
-    secondary: u32,
+    /// The image pixel under the pointer, while it is over the image.
     cursor: Option<(i32, i32)>,
+    /// The pointer is over the view: the status bar shows the tool's
+    /// description instead of the presenter's state.
+    over_view: bool,
     tracking_leave: bool,
+    /// What the status bar last showed, to repaint it only on change.
+    shown_status: chrome::State,
+    /// The clock of `Pointer::time` and `Editor::tick`.
+    start: Instant,
+    /// The first half of a character typed as a UTF-16 surrogate pair.
+    high_surrogate: Option<u16>,
     zoom_acc: i32,
     scroll_acc: (i32, i32),
     gdi_frames: u32,
@@ -155,6 +166,34 @@ fn invalidate(hwnd: HWND, r: Option<&RECT>) {
     let _ = unsafe { InvalidateRect(Some(hwnd), r.map(|r| r as *const RECT), false) };
 }
 
+fn key_down(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: reads this thread's keyboard state; no side effects.
+    unsafe { GetKeyState(vk.0 as i32) < 0 }
+}
+
+/// Shows `c` as the pointer. Called over the view or while it has the
+/// capture, where no `WM_SETCURSOR` arrives.
+fn set_cursor(c: Cursor) {
+    let id = match c {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::IBeam => IDC_IBEAM,
+        Cursor::Move => IDC_SIZEALL,
+        Cursor::SizeNS => IDC_SIZENS,
+        Cursor::SizeWE => IDC_SIZEWE,
+        Cursor::SizeNWSE => IDC_SIZENWSE,
+        Cursor::SizeNESW => IDC_SIZENESW,
+        Cursor::Cross | Cursor::Pencil | Cursor::Fill | Cursor::Picker | Cursor::Magnifier | Cursor::Airbrush => {
+            IDC_CROSS
+        }
+    };
+    // SAFETY: system cursors are shared and need no freeing.
+    unsafe {
+        if let Ok(h) = LoadCursorW(None, id) {
+            SetCursor(Some(h));
+        }
+    }
+}
+
 /// The status-bar font: 8 pt at the window's real DPI, so text is sized
 /// like the system's even where the UI scale rounds.
 fn make_font(dpi: u32) -> (HFONT, i32) {
@@ -189,6 +228,7 @@ impl App {
         let _ = unsafe { DeleteObject(self.font.into()) };
         (self.font, self.font_h) = make_font(dpi);
         self.view.set_pad(4 * self.scale);
+        self.view.ui_scale = self.scale;
     }
 
     /// Hands the view to the render thread and repaints whatever shows it.
@@ -205,52 +245,121 @@ impl App {
         invalidate(self.main, Some(&self.layout.status));
     }
 
-    /// Draws the pencil from `(x0, y0)` to `(x1, y1)` (image pixels) and
-    /// puts it on screen at once.
-    fn plot(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
-        let mut doc = self.shared.doc.lock().unwrap();
-        raster::line(x0, y0, x1, y1, |x, y| doc.put(x, y, color));
+    /// The pointer at view-client pixel `(x, y)`, with the modifier keys
+    /// of a mouse message's `wp`.
+    fn pointer(&self, x: i32, y: i32, wp: WPARAM) -> Pointer {
+        let mods = Mods { shift: wp.0 & MK_SHIFT != 0, ctrl: wp.0 & MK_CONTROL != 0, alt: key_down(VK_MENU) };
+        Pointer::at(&self.view, x, y, mods, self.start.elapsed())
+    }
+
+    /// Queues the repaints, timer and status a response asks for; returns
+    /// whether the view should be painted at once.
+    fn show(&mut self, r: &Response) -> bool {
+        if let Some(t) = r.tick {
+            // SAFETY: a timer on our own window; it posts WM_TIMER.
+            unsafe { SetTimer(Some(self.view_hwnd), TICK_TIMER, (t.as_millis() as u32).max(1), None) };
+        }
+        if r.capture == Some(false) {
+            // SAFETY: our own window's timer; failing when none is set is
+            // harmless.
+            let _ = unsafe { KillTimer(Some(self.view_hwnd), TICK_TIMER) };
+        }
+        if r.chrome {
+            invalidate(self.main, Some(&self.layout.toolbox));
+            invalidate(self.main, Some(&self.layout.colorbox));
+        }
+        self.refresh_status();
+        let all = r.redraw_all || r.view_changed;
+        if !all && r.dirty.is_none() {
+            return false;
+        }
         if !self.gdi_draws() {
-            drop(doc);
             self.shared.wake.set();
-            return;
+            return false;
         }
-        let bbox = Rect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs() + 1, (y1 - y0).abs() + 1);
-        let r = self.view.image_rect_to_screen(bbox);
-        if r.is_empty() {
-            return;
-        }
-        // SAFETY: the view window lives as long as the app; the DC is
-        // released right after drawing.
-        unsafe {
-            let hdc = GetDC(Some(self.view_hwnd));
-            self.gdi.draw(hdc, &doc, &self.view, r, self.shared.theme.workspace);
-            ReleaseDC(Some(self.view_hwnd), hdc);
+        let rect = match r.dirty {
+            Some(d) if !all => {
+                // Marks reach past the image rectangle they belong to.
+                let m = MARK_MARGIN * self.scale;
+                let s = self.view.image_rect_on_screen(d);
+                Some(RECT { left: s.x - m, top: s.y - m, right: s.right() + m, bottom: s.bottom() + m })
+            }
+            _ => None,
+        };
+        invalidate(self.view_hwnd, rect.as_ref());
+        true
+    }
+
+    /// Repaints the status bar if what it shows changed.
+    fn refresh_status(&mut self) {
+        let st = self.chrome_state();
+        if st != self.shown_status {
+            self.shown_status = st;
+            self.invalidate_status();
         }
     }
 
     fn chrome_state(&self) -> chrome::State {
-        let message = match self.flip {
-            Flip::Off => "GDI".to_string(),
-            Flip::Pending => "GDI (GPU starting)".to_string(),
-            Flip::Failed(hr) => format!("GDI (GPU failed: 0x{:08X})", hr as u32),
-            Flip::Active => {
-                let how = match self.shared.present_mode() {
-                    PresentMode::Unknown => "",
-                    PresentMode::Composed => ", composed",
-                    PresentMode::Overlay => ", overlay",
-                    PresentMode::Direct => ", independent flip",
-                    PresentMode::Failed => ", composition failed",
-                };
-                format!("GPU flip{how}")
+        let ed = self.shared.editor.lock().unwrap();
+        let message = if self.over_view {
+            ed.status().to_string()
+        } else {
+            match self.flip {
+                Flip::Off => "GDI".to_string(),
+                Flip::Pending => "GDI (GPU starting)".to_string(),
+                Flip::Failed(hr) => format!("GDI (GPU failed: 0x{:08X})", hr as u32),
+                Flip::Active => {
+                    let how = match self.shared.present_mode() {
+                        PresentMode::Unknown => "",
+                        PresentMode::Composed => ", composed",
+                        PresentMode::Overlay => ", overlay",
+                        PresentMode::Direct => ", independent flip",
+                        PresentMode::Failed => ", composition failed",
+                    };
+                    format!("GPU flip{how}")
+                }
             }
         };
         let position = match self.cursor {
             Some((x, y)) => format!("{x},{y}"),
             None => String::new(),
         };
+        let size = match ed.status_size() {
+            Some((w, h)) => format!("{w}x{h}"),
+            None => String::new(),
+        };
         let zoom = format!("{}%", self.view.zoom_pct);
-        chrome::State { message, position, zoom, primary: self.primary, secondary: self.secondary }
+        let tool = ToolId::ALL.iter().position(|&t| t == ed.tool()).unwrap_or(0);
+        let c = ed.colors();
+        chrome::State { tool, message, position, size, zoom, primary: c.primary, secondary: c.secondary }
+    }
+}
+
+/// Carries out what an editor event asked for. Runs outside `with_app`:
+/// capture changes, scroll-bar updates and `UpdateWindow` send messages
+/// that re-enter the handlers.
+fn apply(r: Response) {
+    let Some((view_hwnd, paint_now)) = with_app(|a| (a.view_hwnd, a.show(&r))) else { return };
+    if r.view_changed {
+        sync_scrollbars();
+        with_app(App::view_changed);
+    }
+    match r.capture {
+        // SAFETY: our own window.
+        Some(true) => unsafe {
+            SetCapture(view_hwnd);
+        },
+        // SAFETY: no arguments; sends WM_CAPTURECHANGED, which finds no
+        // press left to cancel.
+        Some(false) => unsafe {
+            let _ = ReleaseCapture();
+        },
+        None => {}
+    }
+    if paint_now {
+        // A stroke shows at once rather than when the queue next idles.
+        // SAFETY: our own window; WM_PAINT is handled between borrows.
+        let _ = unsafe { UpdateWindow(view_hwnd) };
     }
 }
 
@@ -377,12 +486,22 @@ fn on_scrollbar(bar: SCROLLBAR_CONSTANTS, code: i32) {
     if bar == SB_HORZ { scroll_by(new - pos, 0) } else { scroll_by(0, new - pos) }
 }
 
+/// The app changed the zoom: scroll bars, repaint, and the editor's
+/// magnifier and previews.
+fn zoomed() {
+    sync_scrollbars();
+    with_app(App::view_changed);
+    if let Some(r) = with_app(|a| a.shared.editor.lock().unwrap().view_zoomed(&a.view)) {
+        apply(r);
+    }
+}
+
 fn on_wheel(wp: WPARAM, lp: LPARAM, horizontal: bool) {
     let delta = hiword(wp.0) as i16 as i32;
     let keys = wp.0 & 0xFFFF;
     if keys & MK_CONTROL != 0 && !horizontal {
         let (sx, sy) = point_from(lp);
-        let zoomed = with_app(|a| {
+        let zoomed_now = with_app(|a| {
             let mut pt = POINT { x: sx, y: sy };
             // SAFETY: `pt` is a local.
             let _ = unsafe { ScreenToClient(a.view_hwnd, &mut pt) };
@@ -398,9 +517,8 @@ fn on_wheel(wp: WPARAM, lp: LPARAM, horizontal: bool) {
             a.view.zoom_at(View::ladder_step(a.view.zoom_pct, steps), pt.x, pt.y);
             true
         });
-        if zoomed == Some(true) {
-            sync_scrollbars();
-            with_app(App::view_changed);
+        if zoomed_now == Some(true) {
+            zoomed();
         }
         return;
     }
@@ -465,6 +583,7 @@ fn paint_main(hwnd: HWND) {
         let dc = a.chrome_buf.dc(hdc, c.right, c.bottom);
         chrome::paint(dc, &a.layout, &a.shared.theme, a.font, a.font_h, &state, c);
         a.chrome_buf.blit(hdc, ps.rcPaint);
+        a.shown_status = state;
     });
     // SAFETY: pairs the BeginPaint above.
     let _ = unsafe { EndPaint(hwnd, &ps) };
@@ -478,8 +597,8 @@ fn paint_view(hwnd: HWND) {
         if !a.gdi_draws() {
             return None;
         }
-        let doc = a.shared.doc.lock().unwrap();
-        a.gdi.draw(hdc, &doc, &a.view, to_rect(ps.rcPaint), a.shared.theme.workspace);
+        let ed = a.shared.editor.lock().unwrap();
+        a.gdi.draw(hdc, &*ed, &a.view, to_rect(ps.rcPaint), a.shared.theme.workspace);
         a.gdi_frames += 1;
         (a.gdi_frames == 1).then_some((
             a.args.timing_log.is_some(),
@@ -523,29 +642,103 @@ fn on_flip_done(failed: Option<i32>) {
     }
 }
 
-fn on_chrome_click(x: i32, y: i32, right: bool) {
-    let fit = with_app(|a| match a.layout.hit(x, y) {
+fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
+    let ctrl = wp.0 & MK_CONTROL != 0;
+    enum Then {
+        Fit,
+        Apply(Response),
+    }
+    let then = with_app(|a| match a.layout.hit(x, y) {
         Hit::Swatch(i) => {
-            if right {
-                a.secondary = PALETTE[i];
-            } else {
-                a.primary = PALETTE[i];
-            }
-            invalidate(a.main, Some(&a.layout.colorbox));
-            false
+            let mut ed = a.shared.editor.lock().unwrap();
+            let c = ed.colors();
+            // jspaint: Ctrl+click sets the ternary colour.
+            let c = match (ctrl, right) {
+                (true, _) => Colors { ternary: Some(PALETTE[i]), ..c },
+                (false, false) => Colors { primary: PALETTE[i], ..c },
+                (false, true) => Colors { secondary: PALETTE[i], ..c },
+            };
+            Some(Then::Apply(ed.set_colors(c)))
         }
+        Hit::Tool(i) => Some(Then::Apply(a.shared.editor.lock().unwrap().select_tool(ToolId::ALL[i]))),
         Hit::Fit => {
             a.view.zoom_pct = a.view.fit_zoom();
             a.view.scroll_x = 0;
             a.view.scroll_y = 0;
             a.view.clamp_scroll();
+            Some(Then::Fit)
+        }
+        Hit::Nothing => None,
+    })
+    .flatten();
+    match then {
+        Some(Then::Fit) => zoomed(),
+        Some(Then::Apply(r)) => apply(r),
+        None => {}
+    }
+}
+
+/// A key for the editor, or Ctrl+Z / Ctrl+Y; returns whether it was used.
+fn on_key(wp: WPARAM) -> bool {
+    let vk = VIRTUAL_KEY(wp.0 as u16);
+    let mods = Mods { shift: key_down(VK_SHIFT), ctrl: key_down(VK_CONTROL), alt: false };
+    let r = with_app(|a| {
+        let mut ed = a.shared.editor.lock().unwrap();
+        if mods.ctrl && vk.0 == u16::from(b'Z') {
+            return Some(if mods.shift { ed.redo() } else { ed.undo() });
+        }
+        if mods.ctrl && vk.0 == u16::from(b'Y') {
+            return Some(ed.redo());
+        }
+        let key = match vk {
+            VK_ESCAPE => Key::Escape,
+            VK_RETURN => Key::Enter,
+            VK_DELETE => Key::Delete,
+            VK_BACK => Key::Backspace,
+            VK_LEFT => Key::Left,
+            VK_RIGHT => Key::Right,
+            VK_UP => Key::Up,
+            VK_DOWN => Key::Down,
+            VK_HOME => Key::Home,
+            VK_END => Key::End,
+            VK_ADD | VK_OEM_PLUS => Key::Plus,
+            VK_SUBTRACT | VK_OEM_MINUS => Key::Minus,
+            _ => return None,
+        };
+        ed.key(&mut a.view, key, mods)
+    })
+    .flatten();
+    match r {
+        Some(r) => {
+            apply(r);
             true
         }
-        Hit::Tool | Hit::Nothing => false,
-    });
-    if fit == Some(true) {
-        sync_scrollbars();
-        with_app(App::view_changed);
+        None => false,
+    }
+}
+
+/// A typed UTF-16 unit, for the text tool. Control characters arrive as
+/// keys instead (`on_key`).
+fn on_char(unit: u16) {
+    let r = with_app(|a| {
+        let s = match unit {
+            0xD800..=0xDBFF => {
+                a.high_surrogate = Some(unit);
+                return None;
+            }
+            0xDC00..=0xDFFF => {
+                let hi = a.high_surrogate.take()?;
+                String::from_utf16(&[hi, unit]).ok()?
+            }
+            u if u < 0x20 || u == 0x7F => return None,
+            u => char::from_u32(u32::from(u))?.to_string(),
+        };
+        a.high_surrogate = None;
+        Some(a.shared.editor.lock().unwrap().text_input(&s))
+    })
+    .flatten();
+    if let Some(r) = r {
+        apply(r);
     }
 }
 
@@ -556,8 +749,15 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             let (x, y) = point_from(lp);
-            on_chrome_click(x, y, msg == WM_RBUTTONDOWN);
+            on_chrome_click(x, y, msg == WM_RBUTTONDOWN, wp);
         }
+        WM_KEYDOWN => {
+            if !on_key(wp) {
+                // SAFETY: the default handler, with the message as received.
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            }
+        }
+        WM_CHAR => on_char(wp.0 as u16),
         WM_MOUSEWHEEL => on_wheel(wp, lp, false),
         WM_MOUSEHWHEEL => on_wheel(wp, lp, true),
         WM_DPICHANGED => on_dpi_changed(wp, lp),
@@ -601,81 +801,97 @@ extern "system" fn area_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     LRESULT(0)
 }
 
+/// A button pressed or released over the view (or anywhere while it has
+/// the capture).
+fn on_button(msg: u32, wp: WPARAM, lp: LPARAM) {
+    let (x, y) = point_from(lp);
+    let button = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP { Button::Left } else { Button::Right };
+    let down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN;
+    let r = with_app(|a| {
+        let p = a.pointer(x, y, wp);
+        let mut ed = a.shared.editor.lock().unwrap();
+        let r = if down { ed.pointer_down(&mut a.view, p, button) } else { ed.pointer_up(&mut a.view, p, button) };
+        set_cursor(ed.cursor());
+        r
+    });
+    if let Some(r) = r {
+        apply(r);
+    }
+}
+
+fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
+    let (x, y) = point_from(lp);
+    let r = with_app(|a| {
+        let p = a.pointer(x, y, wp);
+        a.over_view = true;
+        let inside = p.x >= 0 && p.y >= 0 && p.x < a.view.image_w && p.y < a.view.image_h;
+        a.cursor = inside.then_some((p.x, p.y));
+        if !a.tracking_leave {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: `tme` is a local; the call only posts.
+            a.tracking_leave = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+        }
+        let mut ed = a.shared.editor.lock().unwrap();
+        let r = ed.pointer_move(&mut a.view, p);
+        set_cursor(ed.cursor());
+        r
+    });
+    if let Some(r) = r {
+        apply(r);
+    }
+}
+
 extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => paint_view(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-            let (x, y) = point_from(lp);
-            let right = msg == WM_RBUTTONDOWN;
-            let started = with_app(|a| {
-                if a.stroke.is_some() {
-                    return false;
-                }
-                let (ix, iy) = a.view.screen_to_image(x, y);
-                let color = if right { a.secondary } else { a.primary };
-                a.stroke = Some(Stroke { color, last: (ix, iy), right });
-                a.plot(ix, iy, ix, iy, color);
-                true
+        WM_SETCURSOR if u32::from(loword(lp.0 as usize)) == HTCLIENT => {
+            if with_app(|a| set_cursor(a.shared.editor.lock().unwrap().cursor())).is_none() {
+                // SAFETY: the default handler, with the message as received.
+                return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            }
+            return LRESULT(1);
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP => on_button(msg, wp, lp),
+        WM_MOUSEMOVE => on_mouse_move(hwnd, wp, lp),
+        WM_MOUSELEAVE => {
+            let r = with_app(|a| {
+                a.tracking_leave = false;
+                a.over_view = false;
+                a.cursor = None;
+                a.shared.editor.lock().unwrap().pointer_leave()
             });
-            if started == Some(true) {
-                // SAFETY: our own window.
-                unsafe { SetCapture(hwnd) };
+            if let Some(r) = r {
+                apply(r);
             }
         }
-        WM_MOUSEMOVE => {
-            let (x, y) = point_from(lp);
-            with_app(|a| {
-                let (ix, iy) = a.view.screen_to_image(x, y);
-                let inside = ix >= 0 && iy >= 0 && ix < a.view.image_w && iy < a.view.image_h;
-                let cursor = inside.then_some((ix, iy));
-                if cursor != a.cursor {
-                    a.cursor = cursor;
-                    a.invalidate_status();
+        WM_TIMER if wp.0 == TICK_TIMER => {
+            let r = with_app(|a| {
+                let r = a.shared.editor.lock().unwrap().tick(a.start.elapsed());
+                if r.tick.is_none() {
+                    // SAFETY: our own window's timer.
+                    let _ = unsafe { KillTimer(Some(hwnd), TICK_TIMER) };
                 }
-                if let Some(s) = a.stroke
-                    && s.last != (ix, iy)
-                {
-                    a.plot(s.last.0, s.last.1, ix, iy, s.color);
-                    a.stroke = Some(Stroke { last: (ix, iy), ..s });
-                }
-                if !a.tracking_leave {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    // SAFETY: `tme` is a local; the call only posts.
-                    a.tracking_leave = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
-                }
+                r
             });
-        }
-        WM_MOUSELEAVE => {
-            with_app(|a| {
-                a.tracking_leave = false;
-                if a.cursor.take().is_some() {
-                    a.invalidate_status();
-                }
-            });
-        }
-        WM_LBUTTONUP | WM_RBUTTONUP => {
-            let right = msg == WM_RBUTTONUP;
-            let ended = with_app(|a| match a.stroke {
-                Some(s) if s.right == right => {
-                    a.stroke = None;
-                    true
-                }
-                _ => false,
-            });
-            if ended == Some(true) {
-                // SAFETY: no arguments; sends WM_CAPTURECHANGED, which
-                // finds no stroke.
-                let _ = unsafe { ReleaseCapture() };
+            if let Some(r) = r {
+                apply(r);
             }
         }
         WM_CAPTURECHANGED => {
-            with_app(|a| a.stroke = None);
+            // Lost to another window, or released after a press ended
+            // (then nothing is left to cancel).
+            if let Some(mut r) = with_app(|a| a.shared.editor.lock().unwrap().cancel()) {
+                r.capture = None;
+                // SAFETY: our own window's timer.
+                let _ = unsafe { KillTimer(Some(hwnd), TICK_TIMER) };
+                apply(r);
+            }
         }
         // SAFETY: the default handler, with the message as received; it
         // passes wheel messages up to the main window.
@@ -796,11 +1012,12 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         gdi: GdiPresenter::new(),
         chrome_buf: Backbuffer::new(),
         flip,
-        stroke: None,
-        primary: PALETTE[0],
-        secondary: PALETTE[14],
         cursor: None,
+        over_view: false,
         tracking_leave: false,
+        shown_status: chrome::State::default(),
+        start: Instant::now(),
+        high_surrogate: None,
         zoom_acc: 0,
         scroll_acc: (0, 0),
         gdi_frames: 0,
@@ -810,6 +1027,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
     with_app(|a| {
         a.scale = scale_for(dpi);
         a.view.set_pad(4 * a.scale);
+        a.view.ui_scale = a.scale;
     });
     layout();
     area_resized();

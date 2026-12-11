@@ -71,7 +71,9 @@ impl T {
     fn new(w: u32, h: u32) -> Self {
         let ed = Editor::new(Document::new(w, h, WHITE), Box::new(CellText));
         let mut view = View::new(w as i32, h as i32, 0);
-        view.set_viewport(w as i32 + 64, h as i32 + 64);
+        // Exactly the image: centred with no room to spare, it sits at the
+        // view's top-left corner.
+        view.set_viewport(w as i32, h as i32);
         Self { ed, view, t: Duration::ZERO }
     }
 

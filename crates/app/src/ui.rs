@@ -317,8 +317,8 @@ impl App {
             }
         };
         let position = match self.cursor {
-            Some((x, y)) => format!("{x},{y}"),
-            None => String::new(),
+            Some((x, y)) if !ed.resizing_canvas() => format!("{x},{y}"),
+            _ => String::new(),
         };
         let size = match ed.status_size() {
             Some((w, h)) => format!("{w}x{h}"),

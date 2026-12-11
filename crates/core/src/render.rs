@@ -459,17 +459,20 @@ mod tests {
         let mut out = vec![0u32; 20 * 12];
         let bg = 0xFF12_3456;
         render_region(&doc, &view, Rect::new(0, 0, 20, 12), bg, &mut out, 20);
-        let at = |x: usize, y: usize| out[y * 20 + x];
-        assert_eq!(at(0, 0), bg, "padding is background");
-        assert_eq!(at(2, 2), 0xFFFF_FFFF, "image starts at the pad");
-        // Image pixel (1,1) covers screen 5..8 x 5..8.
-        for y in 5..8 {
-            for x in 5..8 {
+        // 12 columns of image centred in 20; 9 rows and a pad of 2 do not
+        // fit in 12, so the rows start at the pad.
+        assert_eq!(view.origin(), (4, 2));
+        let at = |x: i32, y: i32| out[(y + 2) as usize * 20 + (x + 4) as usize];
+        assert_eq!(at(-1, -1), bg, "around the image is background");
+        assert_eq!(at(0, 0), 0xFFFF_FFFF, "the image starts at the origin");
+        // Image pixel (1,1) covers screen 3..6 x 3..6 from the origin.
+        for y in 3..6 {
+            for x in 3..6 {
                 assert_eq!(at(x, y), 0xFF00_0000);
             }
         }
-        assert_eq!(at(8, 5), 0xFFFF_FFFF);
-        assert_eq!(at(14, 5), bg, "right of the image (2 + 4*3 = 14)");
+        assert_eq!(at(6, 3), 0xFFFF_FFFF);
+        assert_eq!(at(12, 3), bg, "right of the image (4 * 3 = 12)");
     }
 
     #[test]
@@ -523,15 +526,18 @@ mod tests {
         view.set_viewport(4, 4);
         view.zoom_pct = 50;
         let out = render(&doc, &view);
+        // Two screen pixels by one, centred in four by four.
+        assert_eq!(view.origin(), (1, 1));
+        let row = &out[4..8];
         // Screen pixel 0 shows image pixels 0..2 x 0..2: one black of
         // four, 191.25. Screen pixel 1 shows 2..4: three black, 63.75.
-        assert_eq!(out[0], 0xFFBF_BFBF);
-        assert_eq!(out[1], 0xFF40_4040);
-        assert_eq!(out[2], BG, "the image is two screen pixels wide");
+        assert_eq!(row[1], 0xFFBF_BFBF);
+        assert_eq!(row[2], 0xFF40_4040);
+        assert_eq!((row[0], row[3]), (BG, BG), "the image is two screen pixels wide");
         let mut doc = Document::new(2, 1, 0xFFFF_FFFF);
         doc.put(0, 0, 0xFF00_0000);
         let mut view = View::new(2, 1, 0);
-        view.set_viewport(2, 2);
+        view.set_viewport(1, 1);
         view.zoom_pct = 50;
         let out = render(&doc, &view);
         assert_eq!(out[0], 0xFF80_8080, "127.5 rounds up");
@@ -548,13 +554,16 @@ mod tests {
             view.zoom_pct = zoom;
             view.grid = true;
             let out = render(&doc, &view);
+            // The view centres the 9 x 7 image it holds; the document is 4 x 3.
+            let (ox, oy) = view.origin();
+            let at = |x: i32, y: i32| out[(oy + y) as usize * 80 + (ox + x) as usize];
             // The first screen column (row) whose footprint starts past
             // the image.
-            let end = |n: i32| (0..).find(|&d| view.footprint(d).0 >= n).unwrap() as usize;
+            let end = |n: i32| (0..).find(|&d| view.footprint(d).0 >= n).unwrap();
             let (w, h) = (end(4), end(3));
-            assert_ne!(out[(w - 1) + (h - 1) * 80], BG, "zoom {zoom}");
-            assert_eq!(out[w], BG, "zoom {zoom}");
-            assert_eq!(out[h * 80], BG, "zoom {zoom}");
+            assert_ne!(at(w - 1, h - 1), BG, "zoom {zoom}");
+            assert_eq!(at(w, 0), BG, "zoom {zoom}");
+            assert_eq!(at(0, h), BG, "zoom {zoom}");
         }
     }
 
@@ -566,7 +575,9 @@ mod tests {
         view.zoom_pct = 400;
         view.grid = true;
         let out = render(&doc, &view);
-        let at = |x: usize, y: usize| out[y * 20 + x];
+        // 12 x 12 of image centred in 20 x 20; `at` counts from its corner.
+        assert_eq!(view.origin(), (4, 4));
+        let at = |x: usize, y: usize| out[(y + 4) * 20 + x + 4];
         assert_eq!(
             (at(0, 0), at(1, 0), at(2, 0), at(3, 0), at(4, 0)),
             (GRID_DARK, GRID_LIGHT, GRID_DARK, GRID_LIGHT, GRID_DARK)
@@ -575,13 +586,15 @@ mod tests {
         assert_eq!((at(1, 1), at(3, 3)), (0xFF00_0000, 0xFF00_0000), "inside a cell");
         assert_eq!(at(12, 0), BG, "no line past the right edge");
         view.zoom_pct = 300;
-        assert_eq!(render(&doc, &view)[0], 0xFF00_0000, "no grid below 400%");
+        let (ox, oy) = view.origin();
+        assert_eq!(render(&doc, &view)[(oy * 20 + ox) as usize], 0xFF00_0000, "no grid below 400%");
     }
 
     #[test]
     fn outline_marks_change_each_pixel_once() {
         let mut view = View::new(10, 10, 0);
-        view.set_viewport(30, 30);
+        // Exactly the image at 200%, so it sits at the corner.
+        view.set_viewport(20, 20);
         view.zoom_pct = 200;
         let mut seen = std::collections::HashMap::new();
         let m = Mark::Outline { rect: Rect::new(2, 2, 3, 2), style: MarkStyle::Invert };
@@ -607,7 +620,8 @@ mod tests {
         const B: u32 = 0xFF00_0000;
         const W: u32 = 0xFFFF_FFFF;
         let mut view = View::new(10, 10, 2);
-        view.set_viewport(40, 40);
+        // Exactly the image and its pad, so the image sits at the pad.
+        view.set_viewport(14, 14);
         // Outside the image too: a canvas growing to the left and up.
         let seen = dotted(&view, Rect::new(-1, -1, 5, 4));
         // On screen 1..6 x 1..5: a ring of 2 * 5 + 2 * 2 pixels.

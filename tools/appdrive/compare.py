@@ -134,7 +134,15 @@ def overlays(r):
     app.move(hx + 40, hy + 30, settle=0.3)
     r.shot("canvas-drag")
     app.release(hx + 40, hy + 30)
+    app.image = (W + 40, H + 30)
     at100 = r.shot("canvas-resized")
+    # The new area takes the background colour; beside the edges, away
+    # from the handles at the corners and mid-edges, is the workspace's
+    # grey.
+    grey = (128, 128, 128)
+    r.expect(r.px(at100, W + 39, H + 29) != grey and r.px(at100, W + 40, 100) == grey
+             and r.px(at100, 0, 0) != grey and r.px(at100, 100, -1) == grey,
+             "the canvas grew by the drag and stays centred")
 
     app.key(appdrive.VK_NEXT, ctrl=True)
     r.expect(not same(r.shot("ctrl-pgdn"), at100), "Ctrl+PgDn zooms in")

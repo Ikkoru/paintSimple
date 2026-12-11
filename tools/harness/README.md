@@ -29,11 +29,11 @@ After `--hold-ms` (300) from the window, the harness posts `WM_CLOSE`, waits 5 s
 
 ## latency
 
-`psh latency --class <class> [--runs N] [--origin auto|X,Y] [--zoom Z] [--area W,H] [--settle-ms M] [--timeout-ms M] [--tol T] [--verbose] [--sendinput]`
+`psh latency --class <class> [--runs N] [--origin auto|X,Y] [--image W,H] [--zoom Z] [--area W,H] [--settle-ms M] [--timeout-ms M] [--tol T] [--verbose] [--sendinput]`
 
 It finds the window of class `--class` (top-level or a descendant), lays a grid over its client area, and per run takes the next grid pixel, checks it is white in the latest frame, reads QPC (t0), posts `WM_LBUTTONDOWN` at the pixel's centre, and reads frames until the pixel is black. **click → frame** is that frame's `LastPresentTime` minus t0. Then it posts `WM_LBUTTONUP` and waits `--settle-ms` (50) plus a random part of one refresh period, so clicks fall at random phase to composition.
 
-The grid: image pixel (0,0) is at `--origin`, where `auto` is (4s, 4s) with s = max(1, round(dpi/96)), paintSimple's canvas origin; an image pixel is `--zoom` physical pixels square; every second image pixel of `--area` (200,100 by default, 5000 fresh pixels) is used, clipped to the client area. The area must lie on one monitor.
+The grid: image pixel (0,0) is at `--origin`. `auto` is where paintSimple puts an image of `--image` pixels (683,384 by default, its own default) at 100%, unscrolled: centred on each axis where the image and a pad of 4s either side fit in the client area, else 4s in, with s = max(1, round(dpi/96)); for a `psh.Target` window it is (4s, 4s); an image pixel is `--zoom` physical pixels square; every second image pixel of `--area` (200,100 by default, 5000 fresh pixels) is used, clipped to the client area. The area must lie on one monitor.
 
 A pixel not black within `--timeout-ms` (1000) is a miss. A pixel already black before its click (left by an earlier session) is skipped and counted; a pixel neither white nor black is skipped too, and more than 20 + runs/2 of those stops the session, since the window is covered. A black pixel in a frame presented before the click is counted as an error. The summary gives the statistics in ms and in refresh periods, misses, errors, hits from merged frames (see limits), skipped pixels, re-created duplications, the monitor's refresh rate, and the composition-clock cycle described under limits. `--verbose` prints each run with its click and present times since the session began.
 
@@ -94,8 +94,8 @@ paintSimple's drawing window has class `paintSimple.View`; its measurement optio
 ```powershell
 $app = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\target\release\paintSimple.exe"
 
-# start-up to window and to the first frame showing the grey workspace right of the new image
-& $psh startup --exe $app --args "--noactivate --topmost --pos 100,100,1000,700 --presenter gdi" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '750,100' --expect 808080
+# start-up to window and to the first frame showing the grey workspace above and left of the centred image
+& $psh startup --exe $app --args "--noactivate --topmost --pos 100,100,1000,700 --presenter gdi" --class paintSimple.Main --runs 30 --warmup 3 --probe-child paintSimple.View --probe '2,2' --expect 808080
 
 # click to frame: start paintSimple, measure, close it
 $p = Start-Process $app -ArgumentList '--noactivate --topmost --pos 100,100,1000,700 --presenter flip' -PassThru

@@ -1,9 +1,11 @@
 //! Where the image sits on screen: zoom, scroll and the canvas view's
 //! size, all in physical screen pixels.
 //!
-//! The image's top-left corner sits `pad` pixels in from the content's
-//! top-left; when the content is smaller than the viewport it stays at the
-//! top left, as in classic Paint.
+//! On an axis where the image and a `pad` either side fit in the viewport,
+//! the image is centred, as Windows 11 Paint centres it (classic Paint keeps
+//! it at the top left); centred, every canvas handle has room to be dragged
+//! outwards. On an axis where they do not fit, the image's edge sits `pad`
+//! pixels in from the scrolled content's edge.
 //!
 //! Zoom is a whole percent, so the mapping between screen and image is
 //! exact integer arithmetic. A screen pixel shows the image pixel under its
@@ -152,9 +154,18 @@ impl View {
         self.clamp_scroll();
     }
 
-    /// Screen position, in view-client pixels, of the image's top-left.
+    /// Screen position, in view-client pixels, of the image's top-left:
+    /// centred on an axis where the image and its pad fit (rounded towards
+    /// the top left), scrolled on one where they do not. The two agree
+    /// where the content just fits.
     pub fn origin(&self) -> (i32, i32) {
-        (self.pad - self.scroll_x, self.pad - self.scroll_y)
+        let axis = |viewport: i32, image: i32, scroll: i32| {
+            if image + 2 * self.pad <= viewport { (viewport - image).div_euclid(2) } else { self.pad - scroll }
+        };
+        (
+            axis(self.viewport_w, self.image_screen_w(), self.scroll_x),
+            axis(self.viewport_h, self.image_screen_h(), self.scroll_y),
+        )
     }
 
     /// The image pixel under a view-client point; outside the image the
@@ -361,6 +372,29 @@ mod tests {
             v.zoom_at(a, anchor.0, anchor.1);
             assert_eq!(v.screen_to_image(anchor.0, anchor.1), before, "{a}% -> {b}% -> {a}%");
         }
+    }
+
+    #[test]
+    fn a_fitting_axis_is_centred_and_meets_the_scrolled_one_at_the_edge() {
+        let mut v = View::new(100, 50, 4);
+        v.set_viewport(301, 60);
+        // 301 - 100 = 201 spare columns: 100 left of the image, 101 right.
+        assert_eq!(v.origin(), (100, 5));
+        assert_eq!(v.screen_to_image(100, 5), (0, 0));
+        assert_eq!(v.screen_to_image(99, 4), (-1, -1));
+        // The content exactly fits: centred and scrolled agree.
+        v.set_viewport(108, 58);
+        assert_eq!(v.origin(), (4, 4));
+        // One pixel short: scrolled, pad in from the content's edge.
+        v.set_viewport(107, 57);
+        v.scroll_by(1, 1);
+        assert_eq!(v.origin(), (3, 3));
+        // Zoomed past the viewport on one axis only.
+        let mut v = View::new(100, 10, 4);
+        v.set_viewport(300, 200);
+        v.zoom_pct = 400;
+        v.scroll_by(50, 50);
+        assert_eq!(v.origin(), (4 - 50, (200 - 40) / 2));
     }
 
     #[test]

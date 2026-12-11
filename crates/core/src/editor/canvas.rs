@@ -190,12 +190,12 @@ pub(crate) fn up(ed: &mut Editor, view: &mut View, p: Pointer, r: &mut Response)
     let meta = ed.snapshot();
     ed.history.apply(&mut ed.doc, op, "Resize Canvas", meta);
 
-    // The image pixel under the pointer keeps its screen position; at a
-    // zoom that is no whole multiple, pixels elsewhere may move by one
-    // screen pixel. Where the scroll cannot go that far (growing an image
-    // that still fits in the view, or cropping at the top or left, whose
-    // edge is on screen), the clamp keeps the image at the view's top
-    // left, as Paint does, and the content moves.
+    // Where the image is scrolled, the image pixel under the pointer keeps
+    // its screen position; at a zoom that is no whole multiple, pixels
+    // elsewhere may move by one screen pixel. On an axis where the new
+    // image fits in the view, or where the scroll cannot go that far
+    // (cropping at the top or left, whose edge is on screen), the view
+    // centres or clamps it and the content moves.
     let (ix, iy) = view.screen_to_image(p.sx, p.sy);
     let before = view.image_to_screen(ix, iy);
     view.image_w = d.rect.w;
@@ -274,8 +274,8 @@ mod tests {
     const GREEN: u32 = 0xFF00_FF00;
     const WHITE: u32 = 0xFFFF_FFFF;
 
-    /// A rig whose view has a pad, as the app's has, so the top and left
-    /// handles lie on screen.
+    /// A rig whose view has a pad, as the app's has, and room around the
+    /// image, which it centres: every handle lies on screen.
     fn rig(w: u32, h: u32) -> Rig {
         let mut t = Rig::new(w, h);
         t.view.set_pad(PAD);
@@ -429,8 +429,10 @@ mod tests {
     fn dragging_shows_an_outline_and_the_size_and_leaves_the_image() {
         let mut t = rig(30, 20);
         let (sx, sy) = at(&t, Handle::Left);
+        assert!(!t.ed.resizing_canvas());
         let r = t.down(sx, sy, Button::Left);
         assert_eq!(r.capture, Some(true));
+        assert!(t.ed.resizing_canvas());
         assert_eq!(outline(&t), None, "nothing shows before the pointer moves");
         assert_eq!(t.ed.status_size(), None);
         let r = t.move_to(sx - 5, sy);
@@ -445,6 +447,7 @@ mod tests {
 
         let r = t.up(sx - 5, sy, Button::Left);
         assert_eq!(r.capture, Some(false));
+        assert!(!t.ed.resizing_canvas());
         assert!(r.view_changed && r.redraw_all);
         assert_eq!(size(&t), (35, 20));
         assert_eq!((t.view.image_w, t.view.image_h), (35, 20));
@@ -549,10 +552,11 @@ mod tests {
     fn middle_handles_sit_mid_way_along_the_visible_edge() {
         let mut t = rig(100, 80);
         // Fully on screen: centred on the edges, touching the image.
-        assert_eq!(handle_rect(&t, Handle::Top), Rect::new(PAD + (100 - 3) / 2, PAD - 3, 3, 3));
-        assert_eq!(handle_rect(&t, Handle::Right), Rect::new(PAD + 100, PAD + (80 - 3) / 2, 3, 3));
-        assert_eq!(handle_rect(&t, Handle::TopLeft), Rect::new(PAD - 3, PAD - 3, 3, 3));
-        assert_eq!(handle_rect(&t, Handle::BottomRight), Rect::new(PAD + 100, PAD + 80, 3, 3));
+        let (ox, oy) = t.view.origin();
+        assert_eq!(handle_rect(&t, Handle::Top), Rect::new(ox + (100 - 3) / 2, oy - 3, 3, 3));
+        assert_eq!(handle_rect(&t, Handle::Right), Rect::new(ox + 100, oy + (80 - 3) / 2, 3, 3));
+        assert_eq!(handle_rect(&t, Handle::TopLeft), Rect::new(ox - 3, oy - 3, 3, 3));
+        assert_eq!(handle_rect(&t, Handle::BottomRight), Rect::new(ox + 100, oy + 80, 3, 3));
 
         // At 400% in a small view scrolled to the bottom: 400 x 320 screen
         // pixels, the view shows x 0..150 and y 0..120 of the content.
@@ -571,10 +575,11 @@ mod tests {
         t.view.scroll_by(100, 0);
         assert_eq!(handle_rect(&t, Handle::Bottom).x, (150 - 3) / 2);
 
-        // Zoomed out the whole edge shows again.
+        // Zoomed out the whole edge shows again, the image centred.
         t.view.zoom_pct = 100;
         t.view.clamp_scroll();
-        assert_eq!(handle_rect(&t, Handle::Bottom), Rect::new(PAD + (100 - 3) / 2, PAD + 80, 3, 3));
+        assert_eq!(t.view.origin(), ((150 - 100) / 2, (120 - 80) / 2));
+        assert_eq!(handle_rect(&t, Handle::Bottom), Rect::new(25 + (100 - 3) / 2, 20 + 80, 3, 3));
 
         // The handle drawn there grabs: dragging it 8 screen pixels down
         // at 400% adds two rows and leaves the width.
@@ -641,9 +646,10 @@ mod tests {
             let _ = t.move_to(x, y);
             assert_eq!(t.ed.cursor(), c, "{h:?}");
         }
-        let _ = t.move_to(PAD + 10, PAD + 10);
+        let (ox, oy) = t.view.origin();
+        let _ = t.move_to(ox + 10, oy + 10);
         assert_eq!(t.ed.cursor(), Cursor::Pencil, "the tool's over the image");
-        let _ = t.move_to(PAD + 30 + 40, PAD + 10);
+        let _ = t.move_to(ox + 30 + 20, oy + 10);
         assert_eq!(t.ed.cursor(), Cursor::Arrow, "the workspace's far from a handle");
 
         // The cursor another module set is left alone.
@@ -651,7 +657,7 @@ mod tests {
         let (x, y) = at(&t, Handle::Right);
         let _ = t.move_to(x, y);
         assert_eq!(t.ed.cursor(), Cursor::SizeWE);
-        let _ = t.move_to(PAD + 30 + 40, PAD + 10);
+        let _ = t.move_to(ox + 30 + 20, oy + 10);
         assert_eq!(t.ed.hover_cursor, Some(Cursor::Move));
         t.ed.hover_cursor = None;
 
@@ -692,11 +698,12 @@ mod tests {
         assert_eq!(canvas_handles(&t), Some(Rect::new(0, 0, 30, 20)));
         // The Select and Text tools hide them while dragging a box out,
         // and while the box it leaves is open; Esc puts that down.
+        let (ox, oy) = t.view.origin();
         for tool in [ToolId::Select, ToolId::Text] {
             let _ = t.ed.select_tool(tool);
-            let _ = t.down(PAD + 5, PAD + 5, Button::Left);
+            let _ = t.down(ox + 5, oy + 5, Button::Left);
             assert_eq!(canvas_handles(&t), None, "{tool:?}");
-            let _ = t.up(PAD + 9, PAD + 9, Button::Left);
+            let _ = t.up(ox + 9, oy + 9, Button::Left);
             let open = t.ed.marks().iter().any(|m| matches!(m, Mark::Handles { kind: HandleKind::Selection, .. }));
             assert_eq!(canvas_handles(&t).is_none(), open, "{tool:?}");
             if tool == ToolId::Text {

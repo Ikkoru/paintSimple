@@ -491,6 +491,13 @@ impl Editor {
             .or_else(|| text::status_size(self))
     }
 
+    /// Whether a canvas handle is held. The status bar then shows the new
+    /// size alone: the pointer's position would differ from the new edge
+    /// by where in its grab area the handle was taken.
+    pub fn resizing_canvas(&self) -> bool {
+        canvas::dragging(self)
+    }
+
     /// The pointer shape over the view: the tool's over the image, an
     /// arrow over the workspace around it.
     pub fn cursor(&self) -> Cursor {
@@ -1042,7 +1049,9 @@ pub(crate) mod testing {
         pub fn new(w: u32, h: u32) -> Self {
             let ed = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::CellText));
             let mut view = View::new(w as i32, h as i32, 0);
-            view.set_viewport(w as i32 + 64, h as i32 + 64);
+            // Exactly the image: centred with no room to spare, it sits at
+            // the view's top-left corner.
+            view.set_viewport(w as i32, h as i32);
             Self { ed, view, t: Duration::ZERO }
         }
 

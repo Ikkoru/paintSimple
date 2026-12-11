@@ -20,9 +20,12 @@ As a module (run with `py -3`; needs Pillow):
 Stroke points are image pixels as the app opens: 100% zoom, not
 scrolled. The colour box, tool box and options box positions mirror
 `Layout::swatch`, `Layout::tool` and `Layout::option` in
-crates/app/src/chrome.rs, and the image's offset
-mirrors the view's pad in crates/app/src/ui.rs; change them here when
-those change. Typing goes in as posted WM_CHAR, Enter as a posted
+crates/app/src/chrome.rs, and the image's place in the view mirrors
+`View::origin` in crates/core/src/view.rs (centred on an axis where it
+fits with the pad of crates/app/src/ui.rs, else pad in from the edge);
+change them here when those change. The image's size is the app's
+default or the `--size` passed, and `App.image` must be set after a
+step that changes it. Typing goes in as posted WM_CHAR, Enter as a posted
 WM_KEYDOWN (`type_text`). Mouse modifiers travel in the messages'
 wParam; for keys the app reads Ctrl and Shift with `GetKeyState`, which
 `key` sets in the app's own input state for the moment of the key.
@@ -84,6 +87,8 @@ TOOLS = [
 ]
 # crates/app/src/ui.rs: the view's pad around the image, at 100%.
 PAD = 4
+# crates/app/src/args.rs: the image's size when no --size is given.
+DEFAULT_IMAGE = (683, 384)
 # crates/app/src/chrome.rs: the options box's inside top-left corner
 # (`Layout::options_box` plus its border), and each chooser's items as
 # (x, y, w, h) from that corner (`*_ITEMS`), at 100%.
@@ -133,6 +138,10 @@ class App:
         pos = f"{l + 60 * s},{t + 60 * s},{size[0] * s},{size[1] * s}"
         # CreateProcess does not resolve a relative path with forward slashes.
         cmd = [os.path.abspath(exe), "--presenter", presenter, "--noactivate", "--pos", pos, *args]
+        self.image = DEFAULT_IMAGE
+        if "--size" in args:
+            w, h = args[list(args).index("--size") + 1].split("x")
+            self.image = (int(w), int(h))
         self.proc = subprocess.Popen(cmd)
         self.main = None
         for _ in range(500):
@@ -227,8 +236,14 @@ class App:
         time.sleep(settle)
 
     def image_to_view(self, x, y):
+        """The view-client point of image point x, y at 100%, unscrolled."""
         pad = PAD * self.scale
-        return pad + x, pad + y
+        vw, vh = client_size(self.view)
+
+        def origin(view, image):
+            return (view - image) // 2 if image + 2 * pad <= view else pad
+
+        return origin(vw, self.image[0]) + x, origin(vh, self.image[1]) + y
 
     def stroke(self, points, right=False, ctrl=False, shift=False, settle=0.3):
         """Press at the first point, move through the rest, release; Ctrl

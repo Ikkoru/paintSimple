@@ -1,8 +1,8 @@
 //! `psh target`: the simplest drawing program, the GDI baseline that
 //! `psh latency` is validated against. On `WM_LBUTTONDOWN` it paints a
 //! black Z x Z block at the clicked image pixel straight to the window
-//! DC; the image origin follows paintSimple's convention, (4s, 4s) with
-//! s = max(1, round(dpi / 96)).
+//! DC; the image origin is (4s, 4s) with s = max(1, round(dpi / 96)),
+//! paintSimple's pad.
 
 use crate::args::{Args, parse_ints};
 use crate::win::{self, wide};

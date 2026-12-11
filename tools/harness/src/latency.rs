@@ -60,6 +60,7 @@ pub fn run(argv: &[String]) -> Res<()> {
     let class = a.value("--class")?.ok_or("--class is required")?;
     let runs: usize = a.num("--runs", 200)?;
     let origin = a.value("--origin")?;
+    let image = a.value("--image")?.map(|s| parse_pair("--image", &s)).transpose()?.unwrap_or((683, 384));
     let zoom: i32 = a.num("--zoom", 1)?;
     let area = a.value("--area")?.map(|s| parse_pair("--area", &s)).transpose()?.unwrap_or((200, 100));
     let settle_ms: f64 = a.num("--settle-ms", 50.0)?;
@@ -78,11 +79,21 @@ pub fn run(argv: &[String]) -> Res<()> {
     }
     let dpi = win::dpi_for_window(w);
     let s = ((dpi as f64 / 96.0).round() as i32).max(1);
+    let (cw, ch) = win::client_size(w).ok_or("cannot read the window's client size")?;
+    let pad = 4 * s;
     let (ox, oy) = match origin.as_deref() {
-        None | Some("auto") => (4 * s, 4 * s),
+        // psh target keeps its image at the pad.
+        None | Some("auto") if win::class_name(w) == crate::target::CLASS => (pad, pad),
+        // paintSimple's `View::origin`, unscrolled: centred on an axis
+        // where the image and the pad either side fit, else the pad in.
+        None | Some("auto") => {
+            let axis = |client: i32, image: i32| {
+                if image + 2 * pad <= client { (client - image).div_euclid(2) } else { pad }
+            };
+            (axis(cw, image.0 * zoom), axis(ch, image.1 * zoom))
+        }
         Some(o) => parse_pair("--origin", o)?,
     };
-    let (cw, ch) = win::client_size(w).ok_or("cannot read the window's client size")?;
     let (aw, ah) = (area.0.min((cw - ox) / zoom), area.1.min((ch - oy) / zoom));
     if aw < 1 || ah < 1 {
         return Err(format!("no image pixels fit in the {cw}x{ch} client area from origin ({ox},{oy})"));

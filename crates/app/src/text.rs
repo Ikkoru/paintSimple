@@ -468,7 +468,9 @@ mod tests {
     fn the_editor_wraps_and_writes_gdi_text() {
         let mut ed = Editor::new(Document::new(200, 100, 0xFFFF_FFFF), Box::new(GdiText::new()));
         let mut view = View::new(200, 100, 0);
-        view.set_viewport(264, 164);
+        // Exactly the image: centred with no room to spare, it sits at the
+        // view's top-left corner, so screen and image points agree.
+        view.set_viewport(200, 100);
         let _ = ed.select_tool(ToolId::Text);
         let p = at(&view, 10, 10);
         let _ = ed.pointer_down(&mut view, p, Button::Left);

@@ -14,7 +14,9 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use paint_core::editor::Pixels;
-use windows::Win32::Foundation::{E_OUTOFMEMORY, RPC_E_CHANGED_MODE, VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Foundation::{
+    E_OUTOFMEMORY, RPC_E_CHANGED_MODE, VARIANT_FALSE, VARIANT_TRUE, WINCODEC_ERR_COMPONENTNOTFOUND,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatBmp, GUID_ContainerFormatDds, GUID_ContainerFormatGif,
     GUID_ContainerFormatHeif, GUID_ContainerFormatIco, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
@@ -158,10 +160,11 @@ pub fn decode(bytes: &[u8]) -> Result<Pixels, Error> {
     unsafe {
         let stream = wic.f.CreateStream().map_err(err)?;
         stream.InitializeFromMemory(bytes).map_err(err)?;
-        let decoder = wic
-            .f
-            .CreateDecoderFromStream(&stream, null(), WICDecodeMetadataCacheOnDemand)
-            .map_err(|_| Error::Bad("no WIC decoder"))?;
+        let decoder = wic.f.CreateDecoderFromStream(&stream, null(), WICDecodeMetadataCacheOnDemand).map_err(|e| {
+            // A codec that recognised the file and then failed (as
+            // the AVIF one can) is not a missing codec.
+            if e.code() == WINCODEC_ERR_COMPONENTNOTFOUND { Error::NoDecoder } else { Error::Bad("WIC decoder") }
+        })?;
         let frame = decoder.GetFrame(0).map_err(err)?;
         let mut img = to_bgra(&wic.f, &frame)?;
         if decoder.GetContainerFormat().ok() == Some(GUID_ContainerFormatGif) {

@@ -413,6 +413,13 @@ fn store_codec_formats() {
     avif[20..24].copy_from_slice(b"heic");
     assert!(message(&avif).contains("this HEIF picture"));
     assert_eq!(message(b"\0\0\0\x10ftypisom\0\0\0\0junkjunk"), NOT_A_PICTURE);
+    // WIC tells a file no codec takes from one a codec failed on; only
+    // the first needs the Store extension.
+    assert!(matches!(wic::decode(b"no codec takes these bytes"), Err(Error::NoDecoder)));
+    let missing = unreadable(&avif, Error::NoDecoder).opening();
+    assert!(missing.starts_with("Windows could not open this HEIF picture.") && missing.contains("Microsoft Store"));
+    assert_eq!(unreadable(&avif, Error::Bad("")).opening(), "Windows could not open this HEIF picture.");
+    assert_eq!(unreadable(b"plain", Error::NoDecoder).opening(), NOT_A_PICTURE);
 }
 
 /// A JPEG whose EXIF orientation says "rotate 90 degrees clockwise to

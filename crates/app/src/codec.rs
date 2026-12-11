@@ -54,6 +54,8 @@ enum Error {
     /// Not this format, or damaged; the text is for a developer, who
     /// sees it in a debugger or a failing test.
     Bad(#[expect(dead_code, reason = "read through Debug")] &'static str),
+    /// No installed WIC codec recognises the file.
+    NoDecoder,
     /// Over the pixel cap, or out of memory.
     TooLarge,
     /// A sentence for the message box.
@@ -63,7 +65,7 @@ enum Error {
 impl Error {
     fn opening(self) -> String {
         match self {
-            Self::Bad(_) => NOT_A_PICTURE.to_string(),
+            Self::Bad(_) | Self::NoDecoder => NOT_A_PICTURE.to_string(),
             Self::TooLarge => "This picture is too large to open.".to_string(),
             Self::Message(m) => m,
         }
@@ -71,7 +73,7 @@ impl Error {
 
     fn saving(self) -> String {
         match self {
-            Self::Bad(_) => "The picture could not be saved in this format.".to_string(),
+            Self::Bad(_) | Self::NoDecoder => "The picture could not be saved in this format.".to_string(),
             Self::TooLarge => "There is not enough memory to save this picture.".to_string(),
             Self::Message(m) => m,
         }
@@ -309,12 +311,21 @@ fn decode_any(bytes: &[u8], ext: Option<&str>) -> Result<Pixels, Error> {
         Some(kind) => decode_kind(kind, bytes).or_else(|own| wic::decode(bytes).map_err(|_| own)),
         None => wic::decode(bytes).or_else(|e| match ext.and_then(kind_for_extension) {
             Some(kind) => decode_kind(kind, bytes),
-            None => Err(store_format(bytes).map_or(e, |name| {
-                Error::Message(format!(
-                    "Windows could not open this {name} picture. Opening {name} pictures needs an extension from the Microsoft Store."
-                ))
-            })),
+            None => Err(unreadable(bytes, e)),
         }),
+    }
+}
+
+/// WIC's error `e` for `bytes`, with the format named when its codec is
+/// a Store extension, and said to be missing when no codec took the
+/// file.
+fn unreadable(bytes: &[u8], e: Error) -> Error {
+    match (store_format(bytes), e) {
+        (Some(name), Error::NoDecoder) => Error::Message(format!(
+            "Windows could not open this {name} picture. Opening {name} pictures needs an extension from the Microsoft Store."
+        )),
+        (Some(name), Error::Bad(_)) => Error::Message(format!("Windows could not open this {name} picture.")),
+        (_, e) => e,
     }
 }
 

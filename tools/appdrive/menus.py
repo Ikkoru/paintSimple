@@ -701,8 +701,8 @@ def seed_recent(data_dir):
 
 def run_recent(app, run, paths):
     """The File menu lists the recent files the settings name and opens
-    the one chosen: by mouse the older, by keyboard (its number) the
-    newest."""
+    the one chosen: by mouse the older, which then moves to the top, then
+    by keyboard (its number, now 2) the other."""
     file_menu = [i for i, (t, _) in enumerate(run.tree) if t == "&File"][0]
     entries = run.tree[file_menu][1]
     app.click_title(file_menu)
@@ -719,10 +719,9 @@ def run_recent(app, run, paths):
     run.save(app.capture_with_menus(), "recent-file")
 
     def opened(path, before):
-        """Whether the app tried to open `path`: the title names it, or a
-        message box about it showed (no decoder for it yet)."""
-        name = os.path.basename(path)
-        return name in app.title() or any(name in m[0] for m in app.messages()[before:])
+        """Whether the app opened `path`: the title names it and no
+        message box showed."""
+        return os.path.basename(path) in app.title() and len(app.messages()) == before
 
     before = len(app.messages())
     app.click_item(entries, "Recent(1)", settle=1.0)
@@ -730,9 +729,9 @@ def run_recent(app, run, paths):
     run.expect(opened(paths[1], before), f"mouse Recent(1): opens {paths[1]}")
     before = len(app.messages())
     app.key(ord("F"), alt=True, settle=0.2)
-    app.key(ord("1"), settle=1.0)
-    run.expect(not app.popups(), "keyboard Recent(0): the menus closed")
-    run.expect(opened(paths[0], before), f"keyboard Recent(0): opens {paths[0]}")
+    app.key(ord("2"), settle=1.0)
+    run.expect(not app.popups(), "keyboard Recent(1): the menus closed")
+    run.expect(opened(paths[0], before), f"keyboard Recent(1): opens {paths[0]}")
 
 
 def main():

@@ -1,0 +1,50 @@
+# Image codecs: what WIC reads here, what the own readers cost
+
+Evidence behind PLAN.md's Read formats and Save formats rows. The code is `crates/app/src/codec.rs` and `crates/app/src/codec/`; its module documentation describes the dispatch.
+
+## 1. WIC on this PC
+
+`cargo test -p paintsimple list_decoders -- --ignored --nocapture` lists the installed decoders with their extensions. On Windows 11 build 26300 with the Store's image extensions installed: Bitmap, GIF, Icon, CUR, JPEG, PNG, TIFF, DNG, JPEG XR, DirectDraw Surface, HEIF (its extensions include `.avif`), WebP, Camera RAW, "HEIC Image", JPEG XL. Enumerating them (COM, the factory, a registry walk) took about 10 ms; `open_types` does it once, at the first Open.
+
+What did not work:
+
+- **AVIF**: `CreateDecoderFromStream` fails with `E_OUTOFMEMORY` on AVIF files written by ImageMagick 7.1.2, through WPF's decoder too, so the HEIF extension's AVIF decoder fails here rather than being absent. The message names the format; it mentions the Store only when WIC reports `WINCODEC_ERR_COMPONENTNOTFOUND`.
+- **DDS**: uncompressed DDS is refused ("header corrupted"); DXT1 opens.
+- **HEIC**: no real HEIC file could be made here (ImageMagick wrote a PNG under that name), so HEIC opening is untested.
+
+## 2. Cross-check against other decoders
+
+The ignored test `crosscheck` reads every file in `CODEC_CROSSCHECK_DIR` and compares it with a `<file>.ref.pam` beside it. 60 test files and their references were made with ImageMagick 7.1.2 (the reference is ImageMagick's own decoding): BMP variants, ICO, CUR, TGA, PCX, DCX, Netpbm, QOI, HDR, EXR, PSD, PSB, and through WIC PNG, JPEG, GIF, TIFF, WebP, DDS, AVIF and JPEG XL. Most matched exactly or within 1 per channel. The rest are ImageMagick's own readings or writings, not ours:
+
+| Case | ImageMagick | Ours, and why |
+|---|---|---|
+| EXR, PFM written by ImageMagick | stores sRGB-encoded values, unpremultiplied | linear and premultiplied, as the formats define; the `exr` crate's own writer round-trips exactly in a unit test |
+| BMP ARGB1555 | alpha bit 1 reads as 128 | 255 (Pillow ignores the alpha) |
+| BMP ARGB4444 | scales a 4-bit value by `v << 4` | `v * 17`, as WIC scales |
+| Monochrome PCX | writes 1 as black | 1 is white, as the PCX convention and Pillow have it; a Pillow-written file matched exactly |
+| Indexed PSD | writes index 160 with a 13-colour palette and short rows | not comparable |
+
+## 3. Executable size
+
+LTO removes a codec nothing calls, so a size means something only from a build in which every entry point is reachable (a temporary `main` that calls them). Release builds of commits `a4b48ca` and `0183263`, bytes:
+
+| Build | Size |
+|---|---|
+| before the codec | 726,016 |
+| codec reachable, with `jxl-oxide` and `exr` | 2,956,288 |
+| without `jxl-oxide` | 1,468,416 |
+| without `jxl-oxide` and `exr` | 953,344 |
+| without `jxl-oxide`, `exr` and the SVG reader | 926,720 |
+| `jxl-oxide` kept, its crates and `exr`'s at `opt-level = "s"` / `"z"` | 2,541,056 / 2,439,168 |
+
+So `jxl-oxide` was about 1.49 MB, `exr` about 0.51 MB, the SVG reader (Direct2D, no crate) about 27 kB, and the own readers, the WIC layer and the quantiser together about 0.20 MB. `jxl-oxide` was dropped: the Store's JPEG XL codec reads the format, and the smallest build with it (`opt-level = "z"`) was still 970,752 bytes larger than the build without it. `exr` stays: OpenEXR has no WIC codec at all. Both crates are built without their `rayon` feature, so no thread pool exists until a file is decoded.
+
+Start-up was measured with `psh startup` (GDI presenter, 15 runs after 2 warm-ups, three rounds alternating the builds): the 2,956,288-byte build against the codec-free one gave launch-to-first-frame medians of 54.5, 57.4 and 59.9 ms against 56.5, 56.1 and 59.2 ms. The extra size costs nothing measurable.
+
+## 4. Imports
+
+The codec's COM calls (`CoInitializeEx`, `CoCreateInstance`, `CreateStreamOnHGlobal`, and `PropVariantClear` in `PROPVARIANT`'s `Drop`) import `ole32.dll`, which `crates/app/build.rs` delay-loads, so it loads at the first file operation rather than at start-up. Naming another DLL does not move them: `windows::core::link!("combase.dll" ...)` and `#[link(name = "combase", kind = "raw-dylib")]` both still resolved through the `windows` crate's import library, which files these functions under ole32. `dumpbin /imports` on a release build lists `ole32.dll` among the delay-load imports only.
+
+## 5. A miscompile
+
+`util::scale_to_8` widens an n-bit channel by bit replication. Written as a `while` loop stepping by `bits`, inlined into the BMP reader's pixel loop at opt-level 1 (the dev profile here), rustc 1.100.0 produced code that raised `STATUS_INTEGER_DIVIDE_BY_ZERO` in safe code; `#[inline(never)]` made it disappear, and a standalone copy did not reproduce it. The function uses a doubling loop instead, and `bitmaps_wic_writes_read_as_wic_reads_them` pins it.

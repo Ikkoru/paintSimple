@@ -374,6 +374,11 @@ impl State {
 }
 
 impl Editor {
+    /// Whether a text box is open: keys such as Ctrl+A are its own then.
+    pub fn has_text_box(&self) -> bool {
+        self.text.open.is_some()
+    }
+
     /// The text tool's font, for the Fonts toolbar.
     pub fn font(&self) -> &Font {
         &self.text.font

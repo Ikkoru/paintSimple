@@ -202,6 +202,8 @@ pub enum Hit {
     Fit,
     /// Item `i` of the options box's chooser.
     Option(usize),
+    /// The current colours, left of the palette: a click swaps them.
+    Colors,
     Swatch(usize),
     Nothing,
 }
@@ -291,6 +293,9 @@ impl Layout {
             }
         }
         if contains(&self.colorbox, x, y) {
+            if contains(&self.current_colors(), x, y) {
+                return Hit::Colors;
+            }
             for i in 0..PALETTE.len() {
                 if contains(&self.swatch(i), x, y) {
                     return Hit::Swatch(i);
@@ -807,6 +812,10 @@ mod tests {
             let r = l.tool(3);
             assert_eq!(l.hit(r.left, r.top, Chooser::Brush), Hit::Tool(3));
             assert_eq!(l.hit(l.tool(TOOLS).left, l.tool(TOOLS).top, Chooser::Brush), Hit::Fit);
+            let c = l.current_colors();
+            assert_eq!(l.hit(c.left, c.top, Chooser::Brush), Hit::Colors);
+            assert_eq!(l.hit(c.right - 1, c.bottom - 1, Chooser::Brush), Hit::Colors);
+            assert_eq!(l.hit(l.swatch(0).left, l.swatch(0).top, Chooser::Brush), Hit::Swatch(0));
         }
     }
 

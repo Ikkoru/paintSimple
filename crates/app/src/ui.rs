@@ -33,8 +33,8 @@ use windows::Win32::UI::Controls::{SetScrollInfo, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_OEM_MINUS,
+    VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
@@ -45,8 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOCOPYBITS, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos, ShowWindow,
     SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_VSCROLL, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER,
+    WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WS_VSCROLL,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
@@ -717,6 +718,11 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
             };
             Some(Then::Apply(ed.set_colors(c)))
         }
+        Hit::Colors => {
+            let mut ed = a.shared.editor.lock().unwrap();
+            let c = ed.colors();
+            Some(Then::Apply(ed.set_colors(Colors { primary: c.secondary, secondary: c.primary, ..c })))
+        }
         Hit::Tool(i) => Some(Then::Apply(a.shared.editor.lock().unwrap().select_tool(ToolId::ALL[i]))),
         Hit::Fit => {
             a.view.zoom_pct = a.view.fit_zoom();
@@ -773,10 +779,19 @@ fn on_chrome_leave() {
     });
 }
 
-/// A key for the editor, or Ctrl+Z / Ctrl+Y; returns whether it was used.
+/// A key for the editor or one of jspaint's shortcuts (research/jspaint-map.md
+/// section 2.3); returns whether it was used.
 fn on_key(wp: WPARAM) -> bool {
     let vk = VIRTUAL_KEY(wp.0 as u16);
     let mods = Mods { shift: key_down(VK_SHIFT), ctrl: key_down(VK_CONTROL), alt: false };
+    if mods.ctrl && (vk == VK_NEXT || vk == VK_PRIOR) {
+        // Ctrl+PgDn and Ctrl+PgUp: 400% and 100%, about the view's
+        // top-left corner as jspaint's set_magnification.
+        let pct = if vk == VK_NEXT { 400 } else { 100 };
+        with_app(|a| a.view.zoom_at(pct, 0, 0));
+        zoomed();
+        return true;
+    }
     if mods.ctrl && vk.0 == u16::from(b'G') {
         // View > Zoom > Show Grid, as in MS Paint.
         with_app(|a| {
@@ -790,8 +805,11 @@ fn on_key(wp: WPARAM) -> bool {
         if mods.ctrl && vk.0 == u16::from(b'Z') {
             return Some(if mods.shift { ed.redo() } else { ed.undo() });
         }
-        if mods.ctrl && vk.0 == u16::from(b'Y') {
+        if (mods.ctrl && vk.0 == u16::from(b'Y')) || (vk == VK_F4 && !mods.ctrl) {
             return Some(ed.redo());
+        }
+        if mods.ctrl && vk.0 == u16::from(b'A') && !ed.has_text_box() {
+            return Some(ed.select_all());
         }
         let key = match vk {
             VK_ESCAPE => Key::Escape,
@@ -869,6 +887,14 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_CHAR => on_char(wp.0 as u16),
+        // Alt+Backspace undoes, as in Windows edit controls and jspaint;
+        // its WM_SYSCHAR is swallowed, or the default handler beeps.
+        WM_SYSKEYDOWN if VIRTUAL_KEY(wp.0 as u16) == VK_BACK => {
+            if let Some(r) = with_app(|a| a.shared.editor.lock().unwrap().undo()) {
+                apply(r);
+            }
+        }
+        WM_SYSCHAR if wp.0 == 0x08 => {}
         WM_MOUSEWHEEL => on_wheel(wp, lp, false),
         WM_MOUSEHWHEEL => on_wheel(wp, lp, true),
         WM_DPICHANGED => on_dpi_changed(wp, lp),

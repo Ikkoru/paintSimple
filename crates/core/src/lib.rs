@@ -6,12 +6,14 @@
 #![forbid(unsafe_code)]
 
 pub mod brush;
+pub mod dib;
 pub mod document;
 pub mod editor;
 pub mod fill;
 pub mod history;
 pub mod mask;
 pub mod paint;
+pub mod palette;
 pub mod raster;
 pub mod render;
 pub mod view;

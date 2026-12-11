@@ -41,16 +41,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, GetScrollInfo, HTCLIENT, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE, SIF_POS,
-    SIF_RANGE, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOCOPYBITS, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER,
-    WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    GetMessageW, GetScrollInfo, HTCLIENT, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SB_BOTTOM, SB_HORZ, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
+    SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_CONSTANTS, SCROLLINFO, SIF_ALL, SIF_PAGE,
+    SIF_POS, SIF_RANGE, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetTimer,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_HSCROLL, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WM_VSCROLL, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_ACCEPTFILES, WS_EX_TOPMOST, WS_HSCROLL, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
@@ -63,7 +63,7 @@ use crate::flip::Target;
 use crate::gdi::GdiPresenter;
 use crate::shared::{PresentMode, Shared, ThemeId};
 use crate::timing;
-use crate::{clipboard, dialogs, files, integration};
+use crate::{clipboard, dialogs, files, integration, jobs};
 
 /// From the render thread: the swap chain has presented its first frame.
 pub const WM_APP_FLIP_READY: u32 = WM_APP + 1;
@@ -326,7 +326,9 @@ impl App {
 
     fn chrome_state(&self) -> chrome::State {
         let ed = self.shared.editor.lock().unwrap();
-        let message = if let Some(i) = self.hover_button {
+        let message = if let Some(m) = files::busy_message() {
+            m
+        } else if let Some(i) = self.hover_button {
             ToolId::ALL.get(i).map_or(chrome::FIT_DESCRIPTION, |t| t.description()).to_string()
         } else if self.over_view {
             ed.status().to_string()
@@ -818,7 +820,9 @@ fn on_key(wp: WPARAM, alt: bool) -> bool {
     // The floating selection and the text box take their keys first;
     // Shift+Del and Shift+Ins are Cut and Paste.
     let shortcut_first = m.ctrl || m.alt || (m.shift && (vk == VK_DELETE || vk == VK_INSERT));
-    if !shortcut_first {
+    // While a file is read or written the picture must not change; the
+    // shortcuts are gated in `run_command`.
+    if !shortcut_first && !files::busy() {
         let r = with_app(|a| {
             let mut ed = a.shared.editor.lock().unwrap();
             let key = match vk {
@@ -862,6 +866,9 @@ fn on_key(wp: WPARAM, alt: bool) -> bool {
 /// A typed UTF-16 unit, for the text tool. Control characters arrive as
 /// keys instead (`on_key`).
 fn on_char(unit: u16) {
+    if files::busy() {
+        return;
+    }
     let r = with_app(|a| {
         let s = match unit {
             0xD800..=0xDBFF => {
@@ -924,7 +931,6 @@ pub(crate) fn set_zoom(pct: u32) {
 
 /// The document was replaced (File > New, Open): 100%, unscrolled, and
 /// the title names it.
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub(crate) fn document_replaced() {
     with_app(|a| {
         let ed = a.shared.editor.lock().unwrap();
@@ -941,12 +947,22 @@ pub(crate) fn document_replaced() {
 }
 
 /// Sets the main window's title from `files::title`.
-#[expect(dead_code, reason = "the menu bar, dialogs and file flows call these as they are built")]
 pub(crate) fn update_title() {
     let main = main_window();
     let title = windows::core::HSTRING::from(files::title());
     // SAFETY: our own window; the string lives until the call returns.
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(main, &title) };
+}
+
+/// Repaints the status bar if what it shows changed, as when a file
+/// operation starts or ends.
+pub(crate) fn refresh_status() {
+    with_app(App::refresh_status);
+}
+
+/// Extras > Themes' choice.
+pub(crate) fn theme() -> ThemeId {
+    with_app(|a| a.shared.theme_id()).unwrap_or(ThemeId::ClassicLight)
 }
 
 /// What View shows.
@@ -994,6 +1010,9 @@ pub(crate) fn command_state(c: Command) -> commands::State {
     }) else {
         return commands::State::default();
     };
+    if files::busy() && !files::allowed_while_busy(c) {
+        return commands::State { enabled: false, checked: false };
+    }
     match c {
         Command::Undo => on(can_undo),
         Command::Repeat => on(can_redo),
@@ -1016,6 +1035,9 @@ pub(crate) fn command_state(c: Command) -> commands::State {
 
 /// Runs a menu command, from the menu bar, a shortcut or a button.
 pub(crate) fn run_command(c: Command) {
+    if files::busy() && !files::allowed_while_busy(c) {
+        return;
+    }
     let owner = main_window();
     match c {
         Command::New => files::new_document(),
@@ -1145,6 +1167,19 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_APP_STATUS => {
             with_app(|a| a.invalidate_status());
         }
+        jobs::WM_APP_JOB_DONE => jobs::run_finished(),
+        WM_TIMER if wp.0 == files::TIMER => files::on_timer(),
+        // The close box, Alt+F4 and File > Exit: `files::exit` asks to save
+        // and destroys the window itself.
+        WM_CLOSE => {
+            files::exit();
+        }
+        WM_DROPFILES => files::dropped(windows::Win32::UI::Shell::HDROP(wp.0 as *mut _)),
+        WM_COPYDATA => return LRESULT(isize::from(files::test_command(lp))),
+        WM_SETCURSOR if u32::from(loword(lp.0 as usize)) == HTCLIENT && files::busy() => {
+            busy_cursor();
+            return LRESULT(1);
+        }
         WM_DESTROY => {
             with_app(|a| {
                 a.shared.quit.store(true, std::sync::atomic::Ordering::Release);
@@ -1186,6 +1221,10 @@ fn on_button(msg: u32, wp: WPARAM, lp: LPARAM) {
     let (x, y) = point_from(lp);
     let button = if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP { Button::Left } else { Button::Right };
     let down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN;
+    // While a file is read or written no stroke starts (`files`).
+    if down && files::busy() {
+        return;
+    }
     let r = with_app(|a| {
         let p = a.pointer(x, y, wp);
         let mut ed = a.shared.editor.lock().unwrap();
@@ -1217,7 +1256,11 @@ fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
         }
         let mut ed = a.shared.editor.lock().unwrap();
         let r = ed.pointer_move(&mut a.view, p);
-        set_cursor(ed.cursor());
+        if files::busy() {
+            busy_cursor();
+        } else {
+            set_cursor(ed.cursor());
+        }
         r
     });
     if let Some(r) = r {
@@ -1230,7 +1273,9 @@ extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_PAINT => paint_view(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
         WM_SETCURSOR if u32::from(loword(lp.0 as usize)) == HTCLIENT => {
-            if with_app(|a| set_cursor(a.shared.editor.lock().unwrap().cursor())).is_none() {
+            if files::busy() {
+                busy_cursor();
+            } else if with_app(|a| set_cursor(a.shared.editor.lock().unwrap().cursor())).is_none() {
                 // SAFETY: the default handler, with the message as received.
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             }
@@ -1279,6 +1324,17 @@ extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     LRESULT(0)
 }
 
+/// The arrow with an hourglass: the program works, and still takes the
+/// input `files::allowed_while_busy` lets through.
+fn busy_cursor() {
+    // SAFETY: a shared system cursor, never freed.
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, IDC_APPSTARTING) {
+            SetCursor(Some(c));
+        }
+    }
+}
+
 fn register(class: PCWSTR, proc_: extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, cross: bool, redraw: bool) {
     // SAFETY: the class struct is a local; names are static strings.
     unsafe {
@@ -1297,13 +1353,27 @@ fn register(class: PCWSTR, proc_: extern "system" fn(HWND, u32, WPARAM, LPARAM) 
     }
 }
 
-pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
+pub fn run(shared: Arc<Shared>, args: Args, parts: Parts, hwnd_tx: Sender<Target>) {
     register(MAIN_CLASS, main_proc, false, true);
     register(AREA_CLASS, area_proc, false, false);
     register(VIEW_CLASS, view_proc, true, false);
 
-    let (x, y, w, h) = args.pos.unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT));
-    let ex = if args.topmost { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+    // `--pos`, else where the window was when the program last closed.
+    let saved = if args.pos.is_none() { files::placement() } else { None };
+    let (x, y, w, h) = args.pos.or(saved.map(|p| (p.x, p.y, p.w, p.h))).unwrap_or((
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+    ));
+    let maximized = saved.is_some_and(|p| p.maximized);
+    // Files dropped on the window, or on its children, come to it as
+    // WM_DROPFILES.
+    let mut ex = WS_EX_ACCEPTFILES;
+    if args.topmost {
+        ex |= WS_EX_TOPMOST;
+    }
+    let title = windows::core::HSTRING::from(files::title());
     // SAFETY: registered classes and static strings; the app state does
     // not exist yet, so messages sent during creation take the default
     // paths.
@@ -1312,7 +1382,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         let main = CreateWindowExW(
             ex,
             MAIN_CLASS,
-            w!("untitled - paintSimple"),
+            &title,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             x,
             y,
@@ -1404,7 +1474,7 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
         scroll_acc: (0, 0),
         gdi_frames: 0,
         syncing_scrollbars: false,
-        parts: Parts::default(),
+        parts,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(|a| {
@@ -1424,11 +1494,17 @@ pub fn run(shared: Arc<Shared>, args: Args, hwnd_tx: Sender<Target>) {
     // SAFETY: our own windows; ShowWindow and UpdateWindow send
     // messages, handled between borrows.
     unsafe {
-        let _ = ShowWindow(main, if noactivate { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        let show = match (noactivate, maximized) {
+            (true, _) => SW_SHOWNOACTIVATE,
+            (false, true) => SW_SHOWMAXIMIZED,
+            (false, false) => SW_SHOW,
+        };
+        let _ = ShowWindow(main, show);
         timing::mark("shown");
         let _ = UpdateWindow(main);
         let _ = UpdateWindow(view_hwnd);
     }
+    files::window_started(main);
 
     let mut msg = MSG::default();
     // SAFETY: the standard loop; `msg` is a local.

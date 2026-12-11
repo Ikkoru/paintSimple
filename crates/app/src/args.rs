@@ -1,7 +1,9 @@
-//! Command-line options. Besides a file to open (later), they exist for
-//! the measurement harness: window placement without activation, a fixed
-//! presenter, and a timing log.
+//! Command-line options: a file to open, and options for tests and the
+//! measurement harness: window placement without activation, a fixed
+//! presenter, a timing log, a settings folder of their own and unattended
+//! message boxes.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +42,14 @@ pub struct Args {
     pub size: (u32, u32),
     pub exit_after_first_frame: bool,
     pub timing_log: Option<PathBuf>,
+    /// The picture to open: the first argument that is not an option.
+    pub file: Option<PathBuf>,
+    /// Settings, and crash recovery in its `recovery` folder, live here
+    /// instead of `%APPDATA%\paintSimple` and `%LOCALAPPDATA%\paintSimple`.
+    pub data_dir: Option<PathBuf>,
+    /// No message box or file dialog shows: `files` answers them from
+    /// queues that `WM_COPYDATA` commands fill (see `files::test_command`).
+    pub unattended: bool,
 }
 
 pub fn parse() -> Args {
@@ -56,33 +66,39 @@ pub fn parse() -> Args {
         size: (683, 384),
         exit_after_first_frame: false,
         timing_log: None,
+        file: None,
+        data_dir: None,
+        unattended: false,
     };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
+    // Paths keep what Windows passed, which need not be valid Unicode;
+    // the rest is read as text.
+    let text = |s: Option<OsString>| s.map(|s| s.to_string_lossy().into_owned());
+    let mut it = std::env::args_os().skip(1);
+    while let Some(raw) = it.next() {
+        match raw.to_string_lossy().as_ref() {
             "--presenter" => {
-                a.presenter = match it.next().as_deref() {
+                a.presenter = match text(it.next()).as_deref() {
                     Some("gdi") => Presenter::Gdi,
                     Some("flip") => Presenter::Flip,
                     _ => Presenter::Auto,
                 }
             }
             "--tearing" => a.tearing = true,
-            "--interval" => a.interval = it.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(1),
+            "--interval" => a.interval = text(it.next()).and_then(|s| s.parse().ok()).unwrap_or(0).min(1),
             "--noactivate" => a.noactivate = true,
             "--transitions" => a.transitions = true,
             "--topmost" => a.topmost = true,
             "--exit-after-first-frame" => a.exit_after_first_frame = true,
             "--pos" => {
                 let v: Vec<i32> =
-                    it.next().unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                    text(it.next()).unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 if let [x, y, w, h] = v[..] {
                     a.pos = Some((x, y, w, h));
                 }
             }
-            "--zoom" => a.zoom_pct = it.next().and_then(|s| s.parse().ok()).unwrap_or(100),
+            "--zoom" => a.zoom_pct = text(it.next()).and_then(|s| s.parse().ok()).unwrap_or(100),
             "--size" => {
-                let s = it.next().unwrap_or_default();
+                let s = text(it.next()).unwrap_or_default();
                 if let Some((w, h)) = s.split_once(['x', 'X'])
                     && let (Ok(w), Ok(h)) = (w.parse(), h.parse())
                     && w > 0
@@ -92,6 +108,9 @@ pub fn parse() -> Args {
                 }
             }
             "--timing-log" => a.timing_log = it.next().map(PathBuf::from),
+            "--data-dir" => a.data_dir = it.next().map(PathBuf::from),
+            "--unattended" => a.unattended = true,
+            s if !s.starts_with("--") && a.file.is_none() => a.file = Some(PathBuf::from(&raw)),
             _ => {}
         }
     }

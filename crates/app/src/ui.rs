@@ -384,11 +384,9 @@ impl App {
             position,
             size,
             zoom,
-            // A dithered black-and-white swatch shows as its colour at
-            // the origin until the colour box draws patterns.
-            primary: c.primary.color(),
-            secondary: c.secondary.color(),
-            palette: ed.palette_colors(),
+            primary: c.primary,
+            secondary: c.secondary,
+            palette: ed.palette().to_vec(),
         }
     }
 

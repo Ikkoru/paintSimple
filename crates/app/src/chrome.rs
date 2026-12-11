@@ -14,6 +14,7 @@
 use paint_core::ToolId;
 use paint_core::brush::{AIRBRUSH_SIZES, BRUSH_OPTIONS, Brush, ERASER_SIZES};
 use paint_core::editor::{FillStyle, MAGNIFIER_ZOOMS, Options, STROKE_WIDTHS};
+use paint_core::paint::Swatch;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
@@ -330,10 +331,10 @@ pub struct State {
     pub position: String,
     pub size: String,
     pub zoom: String,
-    pub primary: u32,
-    pub secondary: u32,
+    pub primary: Swatch,
+    pub secondary: Swatch,
     /// The colour box's swatches.
-    pub palette: Vec<u32>,
+    pub palette: Vec<Swatch>,
 }
 
 /// The Zoom To Window button's glyph, drawn here in the tool icons' style
@@ -630,14 +631,31 @@ impl<'a, 'b> Painter<'a, 'b> {
         self.checker(inside, inside.left + s, inside.top, t.hilight, t.face);
         let sec = rc(cc.left + 13 * s, cc.top + 13 * s, cc.left + 28 * s, cc.top + 28 * s);
         self.raised(sec);
-        self.fill(inset(sec, 2 * s), st.secondary);
+        self.swatch(inset(sec, 2 * s), &st.secondary);
         let pri = rc(cc.left + 5 * s, cc.top + 5 * s, cc.left + 20 * s, cc.top + 20 * s);
         self.raised(pri);
-        self.fill(inset(pri, 2 * s), st.primary);
-        for (i, &c) in st.palette.iter().take(SWATCHES).enumerate() {
+        self.swatch(inset(pri, 2 * s), &st.primary);
+        for (i, c) in st.palette.iter().take(SWATCHES).enumerate() {
             let r = l.swatch(i);
             self.sunken(r);
-            self.fill(inset(r, 2 * s), c);
+            self.swatch(inset(r, 2 * s), c);
+        }
+    }
+
+    /// Fills `r` with a colour, or with a pattern from `r`'s top-left
+    /// corner, a pattern pixel `s` x `s` screen pixels, as jspaint fills
+    /// a swatch's canvas with the pattern.
+    fn swatch(&mut self, r: RECT, sw: &Swatch) {
+        let s = self.s;
+        let Swatch::Pattern(_) = sw else {
+            self.fill(r, sw.color());
+            return;
+        };
+        for (j, y) in (r.top..r.bottom).step_by(s as usize).enumerate() {
+            for (i, x) in (r.left..r.right).step_by(s as usize).enumerate() {
+                let c = sw.at(i as i32, j as i32);
+                self.fill(rc(x, y, (x + s).min(r.right), (y + s).min(r.bottom)), c);
+            }
         }
     }
 }
@@ -880,6 +898,31 @@ mod tests {
             assert_eq!(l.hit(c.left, c.top, Chooser::Brush), Hit::Colors);
             assert_eq!(l.hit(c.right - 1, c.bottom - 1, Chooser::Brush), Hit::Colors);
             assert_eq!(l.hit(l.swatch(0).left, l.swatch(0).top, Chooser::Brush), Hit::Swatch(0));
+        }
+    }
+
+    /// A pattern swatch shows its pattern from the swatch's corner, each
+    /// pattern pixel a UI-scale square; a colour fills it.
+    #[test]
+    fn pattern_swatches_show_their_pattern() {
+        use paint_core::paint::Pattern;
+        let p = Pattern::dither(0.5, 0xFF00_0000, 0xFFFF_FFFF);
+        for s in [1, 2, 3] {
+            let (w, h) = (40 * s, 30 * s);
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut canvas = Canvas { px: &mut px, w, h };
+            let r = rc(5, 7, 5 + 13 * s, 7 + 13 * s);
+            Painter::new(&mut canvas, s, &crate::shared::CLASSIC_LIGHT).swatch(r, &Swatch::Pattern(p));
+            for y in r.top..r.bottom {
+                for x in r.left..r.right {
+                    let want = p.at((x - r.left) / s, (y - r.top) / s);
+                    assert_eq!(px[(y * w + x) as usize], want, "s {s} at {x},{y}");
+                }
+            }
+            assert_eq!(px[(6 * w + 5) as usize], 0, "nothing outside");
+            let mut canvas = Canvas { px: &mut px, w, h };
+            Painter::new(&mut canvas, s, &crate::shared::CLASSIC_LIGHT).swatch(r, &Swatch::Color(0xFF12_3456));
+            assert_eq!(px[(r.top * w + r.left) as usize], 0xFF12_3456);
         }
     }
 

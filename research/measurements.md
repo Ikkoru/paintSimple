@@ -108,7 +108,7 @@ What differs between the programs, beyond speed:
 
 ## The optimisation pass
 
-paintSimple before the pass (`9fa23b0`, whose code is milestone 7's `e44f78e`) against after it (`051a68c`): whole-picture passes split across threads, an undo step's tile deltas computed in parallel, the history's compression moved to a worker ([PLAN.md](../PLAN.md), Threads). The paintSimple rows of the comparison above, with its window, pictures and commands ([tools/bench](../tools/bench/README.md)); the two builds alternated in one session, each running every row on a fresh window per round, two rounds. Fill, Invert Colors and the undo row on `white10k`, Rotate on `half10k`, the stretches on `grad4k`; the undo row follows the fill row in the same window.
+paintSimple before the pass (`9fa23b0`, whose code is milestone 7's `e44f78e`) against after it (`051a68c`): whole-picture passes split across threads, an undo step's tile deltas computed in parallel, the history's compression moved to a worker ([PLAN.md](../PLAN.md), Threads). The paintSimple rows of the comparison above, with its window, pictures and commands, run by [rows.py](../tools/bench/rows.py) ([tools/bench](../tools/bench/README.md)): the two builds alternated in one session, each running every row on a fresh window per round, two rounds. Fill, Invert Colors and the undo row on `white10k`, Rotate on `half10k`, the stretches on `grad4k`; the undo row follows the fill row in the same window.
 
 Median of each round, p95 of each in brackets, ms:
 

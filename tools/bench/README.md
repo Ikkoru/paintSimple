@@ -60,6 +60,8 @@ Commands, `psh action`, 10 runs: the fill tool chosen first (paintSimple: its to
 | Stretch to 50%, `grad4k` | `--prep "ctrl+w 5 0 alt+v 5 0" --keys enter --after ctrl+z --probe 40,40` | `--prep "ctrl+w tab tab 5 0" --click 282,512 --after ctrl+z --expect <colour> --probe 592,269` | `--prep "ctrl+alt+w 5 0 tab 5 0" --keys enter --after ctrl+z --expect <colour> --probe 100,100` |
 | Stretch to 200% | `2 0 0` for `5 0` | the same | the same |
 
+[rows.py](rows.py) runs paintSimple's column of this table, save and zoom left out, for one or more builds alternated in one session, so two builds can be compared on the same machine state: `py -3 "$repo\tools\bench\rows.py" $pics $data 2 new=$app old=<another paintSimple.exe>`.
+
 Settle long enough for the slowest program to finish and undo: 800 ms for paintSimple, 1000-5000 ms for the others (`--settle-ms`), and give dialogs a `--gap-ms` of 500 or more.
 
 A menu opening, click on its title to the menu on screen, `psh action --runs 120 --settle-ms 500 --after esc`: paintSimple with `--class paintSimple.Main --click 14,10 --probe 1,107` (File's title, and a point on the left edge of its menu, which a grab with the menu open shows), on a new picture. [menu_ref.py](menu_ref.py) opens reference windows that show a popup in each way a program can, a native popup menu among them; its docstring has their psh command.

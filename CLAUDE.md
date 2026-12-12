@@ -14,6 +14,7 @@ A native, Windows-only replacement for Microsoft Paint: Windows 98-style, self-d
 - `crates/app` (`paintsimple`, builds `paintSimple.exe`): the Win32 shell. Every `unsafe` block carries a `// SAFETY:` comment; clippy enforces it.
 - `tools/harness` (`psh`): start-up, click-to-photon and command timing, for paintSimple or any program. A cargo project of its own, built from its folder; its README has the commands.
 - `tools/bench`: the comparison with Windows 11 Paint and jspaint that [research/measurements.md](research/measurements.md) records: its pictures, opening each program in place, the set-up clicks and keys. Its README is the recipe. All of it is real input (`SendInput`), so it runs only when nobody is using the PC.
+- `tools/art`: paintSimple's own art, drawn to replace jspaint's Microsoft-derived bitmaps ([crates/app/assets/MANIFEST.md](crates/app/assets/MANIFEST.md)). `sprites.py` draws it as code (grids and shapes, [pixels.py](tools/art/pixels.py)); `py -3 tools/art/page.py` writes the PNGs and `tools/art/out/icons.html`, which shows each bitmap and glyph in use beside its replacement, on the colour the app draws it on, per theme (`icons.html#dark,4` picks theme and zoom).
 - `research/probes/`: the planning phase's start-up probes, kept as the evidence behind [languages.md](research/languages.md).
 
 ## Build and check

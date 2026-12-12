@@ -423,7 +423,7 @@ jspaint's code is MIT (LICENSE.txt: "Copyright (c) 2022 Isaiah Odhner"; package.
 | audio/chord.wav | Message-box sound | Same commit 9c88f205; the name and use match the Windows "Chord" system sound |
 | images/mspaint-win98-reference*.png | Developer overlay | Screenshots of MS Paint (e14f00c8) |
 | localization/ | Translations | Strings extracted from Windows 98 VMs (localization/grab-files-from-vm.sh, parse-rc-file.js). The English strings in the source (menu labels, status-bar descriptions such as "Draws a rectangle with the selected fill style.") are MS Paint's own UI text |
-| images/icons/ | App icons | jspaint's own logo (d31451cf, dac402b6) |
+| images/icons/ | App icons | 16x16.png and 32x32.png are MS Paint's Windows 98 program icon: 49264071 "new old icon" replaced `mspaint-icon.png` with `images/icon.png` (the same 362 bytes as today's 16x16.png), and d31451cf added the 32 px one (818 bytes, as today's). The larger sizes and the SVGs were not checked |
 | images/about/, images/88x31/ (150 files) | About window, Help web page | Third-party retro web buttons and GIFs; leave out with Help and links |
 | images/bubblegum, images/winter, images/modern | Removed themes | jspaint's own; Bubblegum icons are AI-generated (README.md:62) |
 

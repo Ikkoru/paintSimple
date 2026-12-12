@@ -1,3 +1,4 @@
 target/
 # Agent worktrees made by Claude Code sessions.
 .claude/worktrees/
+tools/art/out/

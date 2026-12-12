@@ -339,7 +339,7 @@ pub struct State {
 
 /// The Zoom To Window button's glyph, drawn here in the tool icons' style
 /// (not from jspaint): four arrows from a small picture out to the
-/// corners. `k` black, `w` white, `.` transparent.
+/// corners. `k` the text colour, `w` white, `.` transparent ([`glyph_ink`]).
 const FIT_GLYPH: [&str; 16] = [
     "................",
     ".kkkk......kkkk.",
@@ -378,6 +378,31 @@ impl Canvas<'_> {
             let row = (y * self.w) as usize;
             self.px[row + x0 as usize..row + x1 as usize].fill(c);
         }
+    }
+}
+
+/// The colour of a Magnifier or Airbrush picture's pixel `c`: inverted on
+/// a chosen item's selection colour, as jspaint draws it; otherwise its
+/// black in the theme's text colour, which shows on Classic Dark's and
+/// Occult's dark faces as well as on Classic Light's grey.
+fn option_ink(c: u32, chosen: bool, t: &Theme) -> u32 {
+    if chosen {
+        c ^ 0x00FF_FFFF
+    } else if c == 0xFF00_0000 {
+        t.text
+    } else {
+        c
+    }
+}
+
+/// The colour of a tool box glyph's letter ([`FIT_GLYPH`]): `k` the
+/// theme's text colour, so the glyph shows on the dark themes' faces,
+/// `w` white; `None` leaves the pixel.
+fn glyph_ink(ch: u8, t: &Theme) -> Option<u32> {
+    match ch {
+        b'k' => Some(t.text),
+        b'w' => Some(0xFFFF_FFFF),
+        _ => None,
     }
 }
 
@@ -520,11 +545,7 @@ impl<'a, 'b> Painter<'a, 'b> {
         let s = self.s;
         for (j, row) in rows.iter().enumerate() {
             for (i, ch) in row.bytes().enumerate() {
-                let c = match ch {
-                    b'k' => 0xFF00_0000,
-                    b'w' => 0xFFFF_FFFF,
-                    _ => continue,
-                };
+                let Some(c) = glyph_ink(ch, self.t) else { continue };
                 let (px, py) = (x + i as i32 * s, y + j as i32 * s);
                 self.fill(rc(px, py, px + s, py + s), c);
             }
@@ -553,7 +574,8 @@ impl<'a, 'b> Painter<'a, 'b> {
     /// `tool-options.js`): a chosen item gets the selection colour behind
     /// it, its drawn shapes the selection's text colour, and its sprites
     /// inverted, except the transparency pictures, which jspaint never
-    /// inverts.
+    /// inverts. The Magnifier's and Airbrush's black is the theme's text
+    /// colour while not chosen ([`option_ink`]).
     fn options(&mut self, l: &Layout, st: &State) {
         let (s, t) = (self.s, self.t);
         let b = l.options_box();
@@ -571,7 +593,7 @@ impl<'a, 'b> Painter<'a, 'b> {
             let r = l.option(ch, i);
             let on = st.chosen == Some(i);
             let (bg, fg) = if on { (t.selection, t.selection_text) } else { (t.face, t.text) };
-            let invert = move |c: u32| if on { c ^ 0x00FF_FFFF } else { c };
+            let ink = move |c: u32| option_ink(c, on, t);
             self.fill(r, bg);
             let (x, y) = (r.left, r.top);
             match ch {
@@ -586,7 +608,7 @@ impl<'a, 'b> Painter<'a, 'b> {
                     self.fill_at(x, y, (20 - n / 2, 8 - n / 2, n, n), fg);
                 }
                 Chooser::Magnifier => {
-                    self.sprite(&art::MAGNIFICATION, (23 * i as i32, 0, 23, 9), x + 8 * s, y + 2 * s, invert);
+                    self.sprite(&art::MAGNIFICATION, (23 * i as i32, 0, 23, 9), x + 8 * s, y + 2 * s, ink);
                 }
                 Chooser::Brush => {
                     // The brush stamped at (5, 5) of a 10 x 10 canvas.
@@ -601,7 +623,7 @@ impl<'a, 'b> Painter<'a, 'b> {
                 }
                 Chooser::Airbrush => {
                     let (_, _, w, h) = AIRBRUSH_ITEMS[i];
-                    self.sprite(&art::AIRBRUSH_SIZES, (AIRBRUSH_SOURCE_X[i], 0, w, h), x, y, invert);
+                    self.sprite(&art::AIRBRUSH_SIZES, (AIRBRUSH_SOURCE_X[i], 0, w, h), x, y, ink);
                 }
                 Chooser::Stroke => {
                     let n = STROKE_WIDTHS[i] as i32;
@@ -970,6 +992,26 @@ mod tests {
         assert_eq!(Chooser::Eraser.chosen(&o, 100), None);
         assert_eq!(Chooser::Stroke.chosen(&o, 100), None);
         assert_eq!(Chooser::Magnifier.chosen(&o, 400), None);
+    }
+
+    /// The Magnifier's and Airbrush's pictures show on every theme's
+    /// face: black is the text colour (white on the dark themes), and a
+    /// chosen item's picture is inverted.
+    #[test]
+    fn option_pictures_follow_the_theme() {
+        use crate::shared::{CLASSIC_DARK, CLASSIC_LIGHT, OCCULT};
+        for t in [&CLASSIC_LIGHT, &CLASSIC_DARK, &OCCULT] {
+            assert_eq!(option_ink(0xFF00_0000, false, t), t.text);
+            assert_eq!(option_ink(0xFF00_0000, true, t), 0xFFFF_FFFF);
+            assert_eq!(option_ink(0xFF80_8080, false, t), 0xFF80_8080);
+        }
+        assert_eq!(option_ink(0xFF00_0000, false, &CLASSIC_DARK), 0xFFFF_FFFF);
+        // The Zoom To Window glyph's black likewise.
+        for t in [&CLASSIC_LIGHT, &CLASSIC_DARK, &OCCULT] {
+            assert_eq!(glyph_ink(b'k', t), Some(t.text));
+            assert_eq!(glyph_ink(b'.', t), None);
+        }
+        assert_eq!(glyph_ink(b'k', &CLASSIC_DARK), Some(0xFFFF_FFFF));
     }
 
     #[test]

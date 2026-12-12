@@ -21,6 +21,7 @@
 //! re-enter the handlers.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -1096,6 +1097,11 @@ pub(crate) fn parts() -> Parts {
     with_app(|a| a.parts).unwrap_or_default()
 }
 
+/// Extras > Low-Latency Drawing.
+pub(crate) fn low_latency() -> bool {
+    with_app(|a| a.shared.low_latency.load(Ordering::Relaxed)).unwrap_or(true)
+}
+
 /// Shows or hides parts of the window, enters or leaves fullscreen, and
 /// lays the window out again.
 pub(crate) fn set_parts(p: Parts) {
@@ -1137,7 +1143,7 @@ pub(crate) fn set_theme(id: ThemeId) {
 pub(crate) fn command_state(c: Command) -> commands::State {
     let on = |enabled: bool| commands::State { enabled, checked: false };
     let check = |checked: bool| commands::State { enabled: true, checked };
-    let Some((has_sel, can_undo, can_redo, opaque, zoom, grid, parts, theme)) = with_app(|a| {
+    let Some((has_sel, can_undo, can_redo, opaque, zoom, grid, parts, theme, low_latency)) = with_app(|a| {
         let ed = a.shared.editor.lock().unwrap();
         (
             ed.has_selection(),
@@ -1148,6 +1154,7 @@ pub(crate) fn command_state(c: Command) -> commands::State {
             a.view.grid,
             a.parts,
             a.shared.theme_id(),
+            a.shared.low_latency.load(Ordering::Relaxed),
         )
     }) else {
         return commands::State::default();
@@ -1170,6 +1177,7 @@ pub(crate) fn command_state(c: Command) -> commands::State {
         Command::ShowGrid => commands::State { enabled: zoom >= paint_core::view::GRID_MIN_ZOOM, checked: grid },
         Command::DrawOpaque => check(opaque),
         Command::Theme(t) => check(t == theme),
+        Command::LowLatency => check(low_latency),
         Command::UninstallIntegration => on(integration::is_installed()),
         _ => on(true),
     }
@@ -1266,6 +1274,9 @@ pub(crate) fn run_command(c: Command) {
         Command::GetColors => files::get_colors(),
         Command::SaveColors => files::save_colors(),
         Command::Theme(t) => set_theme(t),
+        Command::LowLatency => {
+            with_app(|a| a.shared.low_latency.fetch_xor(true, Ordering::Relaxed));
+        }
         Command::InstallIntegration => integration::install(owner),
         Command::UninstallIntegration => integration::uninstall(owner),
         Command::About => dialogs::about(owner),

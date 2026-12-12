@@ -45,6 +45,8 @@ pub struct Settings {
     pub palette: Option<Vec<u32>>,
     /// The text tool's font.
     pub font: Font,
+    /// Extras > Low-Latency Drawing.
+    pub low_latency: bool,
     /// Lines this version does not read, kept in order.
     unknown: Vec<(String, String)>,
 }
@@ -58,6 +60,7 @@ impl Default for Settings {
             recent: Vec::new(),
             palette: None,
             font: Font::default(),
+            low_latency: true,
             unknown: Vec::new(),
         }
     }
@@ -140,6 +143,7 @@ impl Settings {
                 "font-italic" => set(&mut s.font.italic),
                 "font-underline" => set(&mut s.font.underline),
                 "font-antialias" => set(&mut s.font.antialias),
+                "low-latency-drawing" => set(&mut s.low_latency),
                 "font" => {}
                 _ => s.unknown.push((key.to_string(), v.to_string())),
             }
@@ -181,6 +185,7 @@ impl Settings {
         put("font-italic", b(self.font.italic));
         put("font-underline", b(self.font.underline));
         put("font-antialias", b(self.font.antialias));
+        put("low-latency-drawing", b(self.low_latency));
         for (k, v) in &self.unknown {
             put(k, v);
         }
@@ -269,6 +274,7 @@ mod tests {
             recent: vec![PathBuf::from(r"C:\Pictures\a b.png"), PathBuf::from(r"D:\x=y\é.bmp")],
             palette: Some(vec![0xFF00_0000, 0x80FF_FFFF, 0xFF12_3456]),
             font: Font { family: "Comic Sans MS".into(), size_pt: 36, bold: true, ..Font::default() },
+            low_latency: false,
             unknown: vec![],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
@@ -283,7 +289,8 @@ mod tests {
     #[test]
     fn bad_values_leave_defaults() {
         let s = Settings::parse(
-            "theme=plaid\ntool-box=maybe\nwindow=1,2,3\npalette=00000G,FFFFFF\nfont-size=0\nfont-size=99999\n",
+            "theme=plaid\ntool-box=maybe\nwindow=1,2,3\npalette=00000G,FFFFFF\nfont-size=0\nfont-size=99999\n\
+             low-latency-drawing=off\n",
         );
         assert_eq!(s, Settings::default());
     }

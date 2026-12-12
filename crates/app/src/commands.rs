@@ -55,6 +55,7 @@ pub enum Command {
     SaveColors,
     // Extras.
     Theme(ThemeId),
+    LowLatency,
     InstallIntegration,
     UninstallIntegration,
     About,
@@ -176,6 +177,12 @@ const THEMES: &[Item] = &[
 
 const EXTRAS: &[Item] = &[
     Item::Submenu { label: "&Themes", items: THEMES, description: "Changes how paintSimple looks." },
+    cmd(
+        "&Low-Latency Drawing",
+        "",
+        Command::LowLatency,
+        "Shows drawing up to a screen refresh sooner where the screen allows it; a change can show a seam for one refresh.",
+    ),
     Item::Separator,
     cmd(
         "&Add To Explorer",

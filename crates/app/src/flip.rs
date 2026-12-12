@@ -8,6 +8,18 @@
 //! document's dirty tiles into the image texture, draw the view with the
 //! canvas shader (`canvas_gpu`), present.
 //!
+//! While input keeps coming, the frame-latency wait ends at the vblank
+//! that shows the previous frame, so a frame presented with a sync
+//! interval reaches the screen one refresh later (research/measurements.md,
+//! "paintSimple present mode"). A torn frame (`DXGI_PRESENT_ALLOW_TEARING`)
+//! is flipped at once, mid-scan, where the window is not composed, and
+//! shows a seam between the old and the new picture for one refresh: not
+//! seen on a stroke, but while the view scrolls the whole canvas changes
+//! every frame and the seam shows near the same place frame after frame.
+//! So a frame is torn only when the view has not moved since the last one
+//! and Extras > Low-Latency Drawing is on, unless `--tearing` or
+//! `--no-tearing` decides for every frame.
+//!
 //! The thread never holds a lock across a DXGI call: DXGI may send
 //! messages to the window's thread, and the UI thread may be waiting for
 //! that lock.
@@ -50,9 +62,10 @@ pub struct Target {
 
 #[derive(Clone, Copy)]
 pub struct Options {
-    /// Present without waiting for vblank where the system allows tearing.
-    pub tearing: bool,
-    /// Sync interval when not tearing.
+    /// Tear every frame (`Some(true)`), none (`Some(false)`), or as the
+    /// module documentation says (`None`).
+    pub tearing: Option<bool>,
+    /// Sync interval of a frame not torn; 1 rules out tearing.
     pub interval: u32,
     /// Record when the first frame was composed (blocks this thread for
     /// up to a refresh period).
@@ -119,6 +132,13 @@ fn run(shared: &Shared, rx: Receiver<Target>, opts: Options) {
     }
 }
 
+/// Whether to present a frame torn: the swap chain allows it, and
+/// `--tearing` or `--no-tearing` (`force`) says so, or else the view has
+/// not moved since the last frame and Low-Latency Drawing is on.
+fn tears(can_tear: bool, force: Option<bool>, moved: bool, low_latency: bool) -> bool {
+    can_tear && force.unwrap_or(!moved && low_latency)
+}
+
 /// The parts that do not need the window, created before it exists.
 struct Devices {
     d3d: ID3D11Device,
@@ -151,8 +171,13 @@ struct Presenter {
     canvas: CanvasRenderer,
     size: (u32, u32),
     flags: u32,
-    tearing: bool,
+    /// The swap chain was made to allow tearing.
+    can_tear: bool,
+    /// `Options::tearing`.
+    force: Option<bool>,
     interval: u32,
+    /// The view of the last frame presented.
+    last_view: Option<View>,
 }
 
 impl Presenter {
@@ -160,7 +185,7 @@ impl Presenter {
         // SAFETY: the caller's contract; every pointer is to a local.
         unsafe {
             let factory: IDXGIFactory2 = dev.dxgi.GetAdapter()?.GetParent()?;
-            let tearing = opts.tearing && {
+            let can_tear = opts.tearing != Some(false) && opts.interval == 0 && {
                 let mut allow = BOOL(0);
                 factory.cast::<IDXGIFactory5>().is_ok_and(|f5| {
                     f5.CheckFeatureSupport(
@@ -172,7 +197,7 @@ impl Presenter {
                 }) && allow.as_bool()
             };
             let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32;
-            if tearing {
+            if can_tear {
                 flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32;
             }
             let view = *shared.view.lock().unwrap();
@@ -210,8 +235,10 @@ impl Presenter {
                 canvas: dev.canvas,
                 size,
                 flags,
-                tearing,
+                can_tear,
+                force: opts.tearing,
                 interval: opts.interval,
+                last_view: None,
             };
             p.bind_target()?;
             Ok(p)
@@ -267,7 +294,8 @@ impl Presenter {
             let rtv = self.rtv.as_ref().expect("bound since the last resize");
             self.canvas.draw(&self.ctx, rtv, &view, shared.theme().workspace)?;
 
-            let hr = if self.tearing {
+            let moved = self.last_view.replace(view) != Some(view);
+            let hr = if tears(self.can_tear, self.force, moved, shared.low_latency.load(Ordering::Relaxed)) {
                 self.swap.Present(0, DXGI_PRESENT_ALLOW_TEARING)
             } else {
                 self.swap.Present(self.interval, DXGI_PRESENT(0))
@@ -302,5 +330,24 @@ impl Presenter {
             // (research/measurements.md, "paintSimple present mode").
             timing::mark(mark);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tears;
+
+    #[test]
+    fn frames_tear_only_while_the_view_stands_still() {
+        // Low-Latency Drawing on: a stroke tears, a scroll or zoom does not.
+        assert!(tears(true, None, false, true));
+        assert!(!tears(true, None, true, true));
+        // Off, or a swap chain that cannot tear: nothing tears.
+        assert!(!tears(true, None, false, false));
+        assert!(!tears(false, None, false, true));
+        assert!(!tears(false, Some(true), false, true));
+        // The measurement options decide for every frame.
+        assert!(tears(true, Some(true), true, false));
+        assert!(!tears(true, Some(false), false, true));
     }
 }

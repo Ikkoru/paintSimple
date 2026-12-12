@@ -8,16 +8,20 @@ with, cannot see either: duplicating the screen makes DWM compose every
 window. PresentMon cannot see GDI drawing at all, so only the flip
 presenter is measured.
 
-For each monitor and each variant (Present(0), Present(1), Present(0)
-with tearing allowed) it starts
-PresentMon on paintSimple.exe, opens the app on that monitor through
-appdrive with a timing log, draws strokes at about one move per frame,
-leaves the app idle for a second, closes it, and reports per run: the
-frames in each present mode, the median and 95th percentile of
-MsUntilDisplayed over the displayed frames, and the mode changes the
-app's timing log marked (the app reads them from DXGI's frame
-statistics), as a second witness. Where PresentMon writes no rows it
-runs once more without display tracking, which loses MsUntilDisplayed.
+For each monitor and each variant (Present(0) and Present(1) with no
+frame torn, every frame torn, and the default, Low-Latency Drawing) it
+starts PresentMon on paintSimple.exe, opens the app on that monitor
+through appdrive with a timing log, draws strokes at about one move per
+frame, leaves the app idle for a second, closes it, and reports per run:
+the frames in each present mode, how many were torn (`AllowsTearing`),
+the median and 95th percentile of MsUntilDisplayed over the displayed
+frames, and the mode changes the app's timing log marked (the app reads
+them from DXGI's frame statistics), as a second witness. The default
+variant opens a 4000x4000 picture and, after drawing, pauses and scrolls
+with the wheel at one notch per frame; its report counts the torn frames
+before and after the pause apart, since strokes should tear and scrolls
+not. Where PresentMon writes no rows it runs once more without display
+tracking, which loses MsUntilDisplayed.
 
 PresentMon's trace session needs administrator rights or membership of
 Performance Log Users. Run without either, the script starts itself again
@@ -51,8 +55,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appdrive  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VARIANTS = [("present0", "flip, Present(0)", []), ("present1", "flip, Present(1)", ["--interval", "1"]),
-            ("tearing", "flip, tearing allowed", ["--tearing"])]
+VARIANTS = [("present0", "flip, Present(0)", ["--no-tearing"]), ("present1", "flip, Present(1)", ["--interval", "1"]),
+            ("tearing", "flip, every frame torn", ["--tearing"]),
+            ("default", "flip, Low-Latency Drawing (draw, pause, scroll)", ["--size", "4000x4000"])]
+# The variant whose run scrolls after drawing: its frames before the pause
+# should be torn, those after it not.
+SCROLLS = "default"
+PAUSE_SECONDS = 1.5
+SCROLL_SECONDS = 3.0
 SESSION = "paintSimple_present_mode"
 # PresentMon's --timed; a run (session start, app open, drawing, idle,
 # close) fits inside it.
@@ -90,8 +100,9 @@ def run_elevated(argv, out):
 
 
 def draw(app):
-    """Strokes across the picture, one pointer move per frame."""
-    w, h = app.image
+    """Strokes across the picture, one pointer move per frame; within the
+    default picture's size, so a larger picture's strokes stay in view."""
+    w, h = min(app.image[0], 683), min(app.image[1], 384)
     end = time.perf_counter() + DRAW_SECONDS
     row = 0
     while time.perf_counter() < end:
@@ -101,6 +112,16 @@ def draw(app):
             app.move(20 + i * (w - 40) // 30, y + (i % 2) * 8, settle=FRAME)
         app.release(w - 20, y, settle=FRAME)
         row += 1
+
+
+def scroll(app):
+    """Wheel notches without Ctrl, one per frame, down then up again, so
+    the view moves every frame."""
+    end = time.perf_counter() + SCROLL_SECONDS
+    step = 0
+    while time.perf_counter() < end:
+        app.wheel(-1 if step % 40 < 20 else 1, 100, 100, ctrl=False, settle=FRAME)
+        step += 1
 
 
 def record(pm_exe, exe, monitor, tag, vargs, out, track_display=True):
@@ -117,6 +138,9 @@ def record(pm_exe, exe, monitor, tag, vargs, out, track_display=True):
     time.sleep(2.0)
     app = appdrive.App(exe, presenter="flip", monitor=monitor, args=[*vargs, "--timing-log", log_path])
     draw(app)
+    if tag == SCROLLS:
+        time.sleep(PAUSE_SECONDS)
+        scroll(app)
     time.sleep(1.0)
     app.close()
     try:
@@ -151,11 +175,25 @@ def percentile(values, p):
     return values[min(len(values) - 1, round(p / 100 * (len(values) - 1)))]
 
 
-def summary(rows, log):
+def torn(rows):
+    return sum(r.get("allowstearing") == "1" for r in rows)
+
+
+def summary(rows, log, phases=False):
+    """The report's lines for one run; with `phases`, the frames before
+    and after the run's longest pause between presents are counted
+    apart (the scrolling run's drawing and scrolling)."""
     lines = []
     modes = collections.Counter(r.get("presentmode", "?") for r in rows)
     lines.append(f"  frames: {len(rows)}; present modes: "
                  + (", ".join(f"{m} {n}" for m, n in modes.most_common()) or "none"))
+    lines.append(f"  torn (AllowsTearing): {torn(rows)} of {len(rows)}")
+    if phases and len(rows) > 2:
+        times = [float(r.get("timeinseconds", "0")) for r in rows]
+        cut = max(range(1, len(times)), key=lambda i: times[i] - times[i - 1])
+        before, after = rows[:cut], rows[cut:]
+        lines.append(f"  before the {times[cut] - times[cut - 1]:.2f} s pause: {len(before)} frames,"
+                     f" {torn(before)} torn; after it: {len(after)} frames, {torn(after)} torn")
 
     def displayed(r):
         return r.get("dropped", "0") in ("0", "") and r.get("msuntildisplayed", "NA") not in ("", "NA")
@@ -195,7 +233,7 @@ def main():
                     rows, log = read_run(stem + ".csv", stem + ".timing.log")
                     if rows or log:
                         print(f"monitor {monitor}, {name}{note}:")
-                        print("\n".join(summary(rows, log)))
+                        print("\n".join(summary(rows, log, phases=tag == SCROLLS)))
         return
     out = a.out or tempfile.mkdtemp(prefix="paintSimple-presentmon-")
     os.makedirs(out, exist_ok=True)
@@ -238,8 +276,8 @@ def main():
                     if not rows:
                         lines.append("  no rows either; PresentMon said: "
                                      + " | ".join(x.strip() for x in pm_out.splitlines() if x.strip())[:400])
-                lines += summary(rows, log)
-                print("\n".join(lines[-4:]), flush=True)
+                lines += summary(rows, log, phases=tag == SCROLLS)
+                print("\n".join(lines[-6:]), flush=True)
     finally:
         with open(report, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")

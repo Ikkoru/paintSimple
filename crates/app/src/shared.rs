@@ -67,6 +67,10 @@ pub struct Shared {
     /// The swap chain's last presentation mode ([`PresentMode`]), so
     /// that the timing log marks only its changes.
     pub present_mode: AtomicU32,
+    /// Extras > Low-Latency Drawing: the render thread may present a
+    /// frame torn, without waiting for vblank, when the view has not moved
+    /// since the last frame (see `flip`).
+    pub low_latency: AtomicBool,
     /// The chosen [`ThemeId`]; the render thread reads the workspace
     /// colour from it.
     theme: AtomicU8,
@@ -81,6 +85,7 @@ impl Shared {
             flip_active: AtomicBool::new(false),
             quit: AtomicBool::new(false),
             present_mode: AtomicU32::new(PresentMode::Unknown as u32),
+            low_latency: AtomicBool::new(true),
             theme: AtomicU8::new(ThemeId::ClassicLight as u8),
         }
     }

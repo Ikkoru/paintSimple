@@ -799,6 +799,7 @@ fn current_settings() -> Option<(PathBuf, Settings)> {
     let (dir, placed_by_args) = with(|s| Some((s.settings_dir.clone()?, s.placed_by_args))).flatten()?;
     let mut s = settings::load(&dir);
     s.theme = ui::theme();
+    s.low_latency = ui::low_latency();
     let parts = ui::parts();
     s.parts = ui::Parts { fullscreen: false, ..parts };
     if !placed_by_args

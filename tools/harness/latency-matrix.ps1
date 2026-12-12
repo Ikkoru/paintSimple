@@ -29,7 +29,7 @@ $monitors = @{
 $configs = [ordered]@{
   'gdi'       = '--presenter gdi'
   'flip-int1' = '--presenter flip --interval 1'
-  'flip-int0' = '--presenter flip --interval 0'
+  'flip-int0' = '--presenter flip --interval 0 --no-tearing'
   'flip-tear' = '--presenter flip --tearing'
   'target'    = $null
 }

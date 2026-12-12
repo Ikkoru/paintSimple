@@ -19,15 +19,16 @@ pub enum Presenter {
 #[derive(Clone, Debug)]
 pub struct Args {
     pub presenter: Presenter,
-    /// Flip presenter: present without waiting for vblank where the
-    /// system allows tearing.
-    pub tearing: bool,
-    /// Flip presenter without tearing: the sync interval passed to
+    /// Flip presenter, for measurements: `--tearing` tears every frame the
+    /// system allows, view moves included; `--no-tearing` none. Without
+    /// either, Extras > Low-Latency Drawing decides (see `flip`).
+    pub tearing: Option<bool>,
+    /// Flip presenter, frames not torn: the sync interval passed to
     /// `Present`. 0 (the default) hands DWM the newest frame at once,
     /// replacing one still queued, which shortened click-to-frame in
-    /// research/measurements.md; 1 waits for vblank. Frames are drawn only
-    /// on change and paced by the frame-latency waitable object, so 0
-    /// never spins.
+    /// research/measurements.md; 1 waits for vblank and rules out tearing.
+    /// Frames are drawn only on change and paced by the frame-latency
+    /// waitable object, so 0 never spins.
     pub interval: u32,
     /// Outer window rectangle in physical pixels: x, y, width, height.
     pub pos: Option<(i32, i32, i32, i32)>,
@@ -59,7 +60,7 @@ pub const DEFAULT_SIZE: (u32, u32) = (683, 384);
 pub fn parse() -> Args {
     let mut a = Args {
         presenter: Presenter::Auto,
-        tearing: false,
+        tearing: None,
         interval: 0,
         pos: None,
         noactivate: false,
@@ -86,7 +87,8 @@ pub fn parse() -> Args {
                     _ => Presenter::Auto,
                 }
             }
-            "--tearing" => a.tearing = true,
+            "--tearing" => a.tearing = Some(true),
+            "--no-tearing" => a.tearing = Some(false),
             "--interval" => a.interval = text(it.next()).and_then(|s| s.parse().ok()).unwrap_or(0).min(1),
             "--noactivate" => a.noactivate = true,
             "--transitions" => a.transitions = true,

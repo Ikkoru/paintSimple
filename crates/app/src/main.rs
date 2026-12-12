@@ -61,6 +61,7 @@ fn main() {
     view.zoom_pct = View::legal_zoom(args.zoom_pct);
     let shared = Arc::new(Shared::new(editor, view));
     shared.set_theme(settings.theme);
+    shared.low_latency.store(settings.low_latency, std::sync::atomic::Ordering::Relaxed);
 
     // Start the GPU device now so its creation overlaps window creation.
     let (hwnd_tx, hwnd_rx) = mpsc::channel();

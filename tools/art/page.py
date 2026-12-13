@@ -40,7 +40,6 @@ MS_DARK = "Replace: jspaint's grey version of Microsoft's icon"
 MS_OCCULT = "Replace: jspaint's edit of Microsoft's icon"
 MS_SAME = "Replace: Microsoft's icon, which jspaint's Occult keeps unchanged"
 JSP = "Keep: jspaint's own drawing (MIT)"
-DRAWN = "Candidate: drawn by the owner, white left transparent"
 SYS = "Keep: Windows' own cursor, loaded at run time"
 OWN = "Keep: drawn for paintSimple"
 CSS98 = "Keep: from 98.css (MIT)"
@@ -162,13 +161,6 @@ def build():
                      "old": [piece(per_theme("tools.png", OLD), r, "face")],
                      "new": [piece(per_theme("tools.png", NEW), r, "face")],
                      "status": {"light": MS, "dark": MS_DARK, "occult": occult}})
-        if name == "Curve":
-            # Occult keeps jspaint's snake, so its entry is never drawn.
-            drawn = {"light": "", "dark": "dark/", "occult": ""}
-            rows.append({"name": "Curve: the owner's drawing", "where": "22 x 22; the icons are 16 x 16",
-                         "old": [piece(per_theme("tools.png", OLD), r, "face")],
-                         "new": [piece(per_theme("curve-drawn.png", NEW, drawn), [0, 0, 22, 22], "face")],
-                         "status": {"light": DRAWN, "dark": DRAWN, "occult": occult}})
     sections.append({"title": "Tool box", "note": "Each theme has its own set; Occult keeps five of "
                      "jspaint's own drawings.", "rows": rows})
 

@@ -143,9 +143,9 @@ WM_LBUTTONDBLCLK, WM_SYSCHAR, WM_NCHITTEST, WM_NCACTIVATE = 0x0203, 0x0106, 0x00
 DIALOG, TOOL, DROP_LIST = "paintSimple.Dialog", "paintSimple.Tool", "paintSimple.DropList"
 
 # crates/app/src/chrome.rs, in pixels at 100%.
-STATUS_H, COLORBOX_H, SWATCH, SWATCH_LEFT, SWATCH_TOP, SWATCH_COLUMNS = 20, 48, 16, 40, 8, 14
-# `Layout::current_colors`: 32 x 32 at (4, 8) in the colour box.
-CURRENT_COLORS_CENTRE = (4 + 16, 8 + 16)
+STATUS_H, COLORBOX_H, SWATCH, SWATCH_LEFT, SWATCH_TOP, SWATCH_COLUMNS = 20, 38, 16, 40, 4, 14
+# `Layout::current_colors`: 32 x 32 at (4, SWATCH_TOP) in the colour box.
+CURRENT_COLORS_CENTRE = (4 + 16, SWATCH_TOP + 16)
 # `Layout::alpha_bar`: the opacity sliders right of the palette, level
 # with its rows; inside a one-pixel frame, a step a pixel, step 0
 # transparent and step 128 opaque.

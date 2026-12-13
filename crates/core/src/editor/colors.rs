@@ -347,6 +347,44 @@ mod tests {
     }
 
     #[test]
+    fn blend_transparency_lays_each_tool_over_the_picture_once() {
+        use super::super::testing::Rig;
+        use super::super::{Options, ToolId};
+        const HALF_GREY: u32 = 0xFF7F_7F7F;
+        let mut t = Rig::new(40, 30);
+        let o = Options { blend: true, ..t.ed.options() };
+        let _ = t.ed.set_options(o);
+        let _ = t.ed.set_alpha(ColorSlot::Primary, 0x80);
+        // The brush's stamps overlap along the stroke: each pixel still
+        // blends once.
+        let _ = t.ed.select_tool(ToolId::Brush);
+        t.drag(&[(4, 4), (6, 4), (9, 5), (20, 5)], Button::Left);
+        let ink = t.ink();
+        assert!(ink.len() > 40, "the stroke covers {} pixels", ink.len());
+        assert!(ink.iter().all(|&(x, y)| t.px(x, y) == HALF_GREY), "every pixel blended once");
+        // A second stroke is a new layer of paint.
+        t.drag(&[(10, 5)], Button::Left);
+        assert_eq!(t.px(10, 5), 0xFF3F_3F3F, "over the first stroke");
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        t.drag(&[(2, 20), (12, 20)], Button::Left);
+        assert_eq!((t.px(2, 20), t.px(12, 20)), (HALF_GREY, HALF_GREY));
+        let _ = t.ed.select_tool(ToolId::Rectangle);
+        t.drag(&[(25, 15), (35, 25)], Button::Left);
+        assert_eq!(t.px(25, 15), HALF_GREY, "the shape's outline");
+        assert_eq!(t.px(30, 20), WHITE, "an outline only");
+        let _ = t.ed.select_tool(ToolId::Fill);
+        t.drag(&[(30, 20)], Button::Left);
+        assert_eq!(t.px(30, 20), HALF_GREY, "the fill");
+        assert_eq!(t.px(25, 15), HALF_GREY, "not the outline around it");
+        // Off again, the colour is written as-is.
+        let o = Options { blend: false, ..t.ed.options() };
+        let _ = t.ed.set_options(o);
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        t.drag(&[(2, 27)], Button::Left);
+        assert_eq!(t.px(2, 27), 0x8000_0000);
+    }
+
+    #[test]
     fn base_colours_put_the_darker_first() {
         let info = |c: Vec<u32>| Mono { colors: c, transparency: false };
         assert_eq!(base_colors(Some(&info(vec![WHITE, 0xFF00_0080]))), (0xFF00_0080, WHITE));

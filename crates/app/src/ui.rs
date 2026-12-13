@@ -1188,13 +1188,13 @@ pub(crate) fn set_theme(id: ThemeId) {
 pub(crate) fn command_state(c: Command) -> commands::State {
     let on = |enabled: bool| commands::State { enabled, checked: false };
     let check = |checked: bool| commands::State { enabled: true, checked };
-    let Some((has_sel, can_undo, can_redo, opaque, zoom, grid, parts, theme, low_latency)) = with_app(|a| {
+    let Some((has_sel, can_undo, can_redo, (opaque, blend), zoom, grid, parts, theme, low_latency)) = with_app(|a| {
         let ed = a.shared.editor.lock().unwrap();
         (
             ed.has_selection(),
             ed.history().can_undo(),
             ed.history().can_redo(),
-            ed.options().draw_opaque,
+            (ed.options().draw_opaque, ed.options().blend),
             a.view.zoom_pct,
             a.view.grid,
             a.parts,
@@ -1221,6 +1221,7 @@ pub(crate) fn command_state(c: Command) -> commands::State {
         // Paint shows the grid from 400%; the item is greyed below it.
         Command::ShowGrid => commands::State { enabled: zoom >= paint_core::view::GRID_MIN_ZOOM, checked: grid },
         Command::DrawOpaque => check(opaque),
+        Command::BlendTransparency => check(blend),
         Command::Theme(t) => check(t == theme),
         Command::LowLatency => check(low_latency),
         Command::UninstallIntegration => on(integration::is_installed()),
@@ -1309,6 +1310,10 @@ pub(crate) fn run_command(c: Command) {
         Command::DrawOpaque => editor_do(|ed, _| {
             let o = ed.options();
             ed.set_options(paint_core::editor::Options { draw_opaque: !o.draw_opaque, ..o })
+        }),
+        Command::BlendTransparency => editor_do(|ed, _| {
+            let o = ed.options();
+            ed.set_options(paint_core::editor::Options { blend: !o.blend, ..o })
         }),
         Command::EditColors => {
             let Some(initial) = with_editor(|ed, _| ed.colors().primary.color()) else { return };

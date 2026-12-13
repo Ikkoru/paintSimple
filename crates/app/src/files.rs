@@ -1106,6 +1106,7 @@ pub fn test_command(lp: LPARAM) -> bool {
                 "attributes" => Command::Attributes,
                 "custom-zoom" => Command::ZoomCustom,
                 "edit-colors" => Command::EditColors,
+                "blend-transparency" => Command::BlendTransparency,
                 "about" => Command::About,
                 "history" => Command::History,
                 "text-toolbar" => Command::TextToolbar,

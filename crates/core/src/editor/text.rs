@@ -21,7 +21,7 @@ use super::{
     View,
 };
 use crate::Rect;
-use crate::paint::Swatch;
+use crate::paint::{self, Swatch};
 use crate::render::handle_rects;
 
 /// A font as the Fonts toolbar sets it.
@@ -286,25 +286,16 @@ fn word_left(t: &str, i: usize) -> usize {
     0
 }
 
-/// `fg` drawn with coverage `c` over `bg`: source-over in straight alpha.
-/// Full coverage writes `fg` as it is, as every tool writes its colour.
-fn over(fg: u32, bg: u32, c: u8) -> u32 {
+/// `fg` drawn with coverage `c` over `bg`: source-over in straight alpha
+/// (`paint::blend`). Full coverage writes `fg` as it is, as every tool
+/// writes its colour, unless `blend` (Blend Transparency).
+fn over(fg: u32, bg: u32, c: u8, blend: bool) -> u32 {
     match c {
         0 => bg,
-        255 => fg,
+        255 if !blend => fg,
         _ => {
             let sa = ((fg >> 24) * c as u32 + 127) / 255;
-            let da = bg >> 24;
-            let den = sa * 255 + da * (255 - sa);
-            if den == 0 {
-                return 0;
-            }
-            let ch = |shift: u32| {
-                let f = (fg >> shift) & 0xFF;
-                let b = (bg >> shift) & 0xFF;
-                (f * sa * 255 + b * da * (255 - sa) + den / 2) / den
-            };
-            (den.div_ceil(255) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+            paint::blend((fg & 0x00FF_FFFF) | sa << 24, bg)
         }
     }
 }
@@ -455,25 +446,30 @@ fn draw_glyphs(st: &mut State) {
 /// Builds the box's layer from its glyphs in the primary colour: over the
 /// secondary colour with Draw Opaque, over the image under the box
 /// without it. A patterned colour is taken pixel by pixel, in image
-/// coordinates, as jspaint's text fills with the pattern.
+/// coordinates, as jspaint's text fills with the pattern. With Blend
+/// Transparency a fully covered pixel blends too, as the glyphs' edges
+/// always do, and Draw Opaque's box is laid over the image.
 fn compose(ed: &mut Editor, r: &mut Response) {
     let layer = match &ed.text.open {
         None => Layer::default(),
         Some(b) => {
             let g = &ed.text.glyphs;
             let fg = ed.colors.primary;
+            let blend = ed.options.blend;
             let mut l = Layer::new(b.rect);
             for y in 0..b.rect.h.min(g.h as i32) {
                 for x in 0..b.rect.w.min(g.w as i32) {
                     let c = g.coverage[(y * g.w as i32 + x) as usize];
                     let (ix, iy) = (b.rect.x + x, b.rect.y + y);
                     let fg = fg.at(ix, iy);
+                    let under = ed.doc.get(ix, iy);
                     if ed.options.draw_opaque {
-                        l.put(ix, iy, over(fg, ed.colors.secondary.at(ix, iy), c));
+                        let px = over(fg, ed.colors.secondary.at(ix, iy), c, blend);
+                        l.put(ix, iy, if blend { under.map_or(px, |u| paint::blend(px, u)) } else { px });
                     } else if c > 0
-                        && let Some(under) = ed.doc.get(ix, iy)
+                        && let Some(under) = under
                     {
-                        l.put(ix, iy, over(fg, under, c));
+                        l.put(ix, iy, over(fg, under, c, blend));
                     }
                 }
             }
@@ -1343,14 +1339,33 @@ mod tests {
         t.drag(&[(10, 10), (100, 40)], Button::Left);
         typed(&mut t, "a");
         // The ink block's edge (x 11) is half covered, its inside full.
-        let half = over(BLACK, WHITE, 128);
+        let half = over(BLACK, WHITE, 128, false);
         assert_eq!(half, 0xFF7F_7F7F);
         assert_eq!(t.shown(11, 15), half);
         assert_eq!(t.shown(12, 15), BLACK);
         // Over a transparent pixel a half-covered edge is the colour at
         // half alpha.
-        assert_eq!(over(BLACK, 0, 128), 0x8000_0000);
-        assert_eq!(over(0xFF20_4060, 0xFF60_4020, 128), 0xFF40_4040);
+        assert_eq!(over(BLACK, 0, 128, false), 0x8000_0000);
+        assert_eq!(over(0xFF20_4060, 0xFF60_4020, 128, false), 0xFF40_4040);
+    }
+
+    #[test]
+    fn blend_transparency_lays_the_text_and_its_box_over_the_image() {
+        let mut t = rig();
+        let o = Options { blend: true, ..t.ed.options() };
+        let _ = t.ed.set_options(o);
+        let _ = t.ed.set_colors(Colors::solid(0x8000_0000, 0x8000_00FF, None));
+        t.drag(&[(10, 10), (100, 40)], Button::Left);
+        typed(&mut t, "a");
+        let half_blue = paint::blend(0x8000_00FF, WHITE);
+        assert_eq!(t.shown(20, 30), half_blue, "Draw Opaque's box, half blue over white");
+        assert_eq!(t.shown(12, 15), paint::blend(paint::blend(0x8000_0000, 0x8000_00FF), WHITE), "a glyph on the box");
+        let o = Options { draw_opaque: false, ..t.ed.options() };
+        let _ = t.ed.set_options(o);
+        assert_eq!(t.shown(12, 15), 0xFF7F_7F7F, "a full glyph pixel, half black over white");
+        assert_eq!(t.shown(20, 30), WHITE);
+        let _ = t.ed.commit_pending();
+        assert_eq!(t.px(12, 15), 0xFF7F_7F7F, "written as shown");
     }
 
     /// Opens a box with "ab" in it and puts it down by `route`.

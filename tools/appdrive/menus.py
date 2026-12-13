@@ -60,7 +60,7 @@ THEMES = [("classic-light", "CLASSIC_LIGHT", "c"), ("classic-dark", "CLASSIC_DAR
 # are highlighted, never chosen.
 HIGHLIGHT_ONLY = {"Cut", "Copy", "InstallIntegration", "UninstallIntegration"}
 # crates/app/src/chrome.rs (SCROLL: scrollbar.rs's SIZE), at 100%.
-TOOLBOX_W, COLORBOX_H, STATUS_H, SCROLL = 56, 48, 20, 16
+TOOLBOX_W, COLORBOX_H, STATUS_H, SCROLL = 56, 38, 20, 16
 # The submenu delay is the system's (SPI_GETMENUSHOWDELAY, 400 ms by
 # default); resting this long opens one.
 REST = 1.0
@@ -460,6 +460,7 @@ def make_checks():
         "InvertColors": (lambda run: None, check_inverted),
         "ClearImage": check_view_blank("ClearImage", draw=True),
         "DrawOpaque": check_mark_toggles("DrawOpaque"),
+        "BlendTransparency": check_mark_toggles("BlendTransparency"),
         "LowLatency": check_mark_toggles("LowLatency"),
         "ToolBox": (parts_geometry, check_toolbox),
         "ColorBox": (parts_geometry, check_colorbox),
@@ -484,7 +485,7 @@ def make_checks():
 # last. Anything commands.rs adds that is not here fails the run.
 ORDER = [
     "Undo", "Repeat", "SelectAll", "ClearSelection", "InvertColors", "ClearImage",
-    "DrawOpaque", "DrawOpaque",
+    "DrawOpaque", "DrawOpaque", "BlendTransparency", "BlendTransparency",
     "ToolBox", "ToolBox", "ColorBox", "ColorBox", "StatusBar", "StatusBar",
     "TextToolbar", "TextToolbar", "ShowThumbnail", "ShowThumbnail",
     "ZoomLarge", "ShowGrid", "ShowGrid", "ZoomNormal", "ZoomLarge", "ZoomToWindow", "ZoomNormal",

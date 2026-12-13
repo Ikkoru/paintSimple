@@ -261,6 +261,10 @@ pub struct Options {
     /// Off: the background colour of a selection or text box shows the
     /// image under it ("transparent" in the options area).
     pub draw_opaque: bool,
+    /// Colors > Blend Transparency: the drawing tools lay a translucent
+    /// colour over the picture instead of writing it as-is
+    /// (`crate::paint`'s Transparency notes).
+    pub blend: bool,
     /// The zoom, in percent, the magnifier goes to from 100% and back
     /// from (jspaint's `return_to_magnification`).
     pub magnifier_zoom: u32,
@@ -278,6 +282,7 @@ impl Default for Options {
             stroke: 1,
             fill_style: FillStyle::Outline,
             draw_opaque: true,
+            blend: false,
             magnifier_zoom: 400,
         }
     }

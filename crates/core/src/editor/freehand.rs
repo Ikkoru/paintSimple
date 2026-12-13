@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::{Button, Editor, Layer, Mark, MarkStyle, Pointer, Press, Response, ToolId, View, union};
 use crate::brush::{AIRBRUSH_TICK, Airbrush, Brush, Eraser};
 use crate::paint::{Painter, Replacer, Swatch};
-use crate::{Rect, Sink, raster};
+use crate::{Document, Mask, Rect, Sink, raster};
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
@@ -22,6 +22,9 @@ pub(crate) struct State {
     color: Swatch,
     /// The right button's eraser: replaces the primary colour only.
     color_eraser: bool,
+    /// With Blend Transparency, the pixels the pencil or brush stroke in
+    /// progress has blended, so each is blended once.
+    blended: Option<Mask>,
     /// When the airbrush last sprayed.
     sprayed: Duration,
     /// Seeds each airbrush press differently.
@@ -56,18 +59,27 @@ fn tip(ed: &mut Editor) -> &Brush {
     st.tip.as_ref().expect("just built")
 }
 
+/// The pencil's and brush's ink: as-is, or blended once a pixel per
+/// stroke through `blended`.
+fn ink<'a>(doc: &'a mut Document, color: Swatch, blended: &'a mut Option<Mask>) -> Painter<'a> {
+    match blended {
+        Some(done) => Painter::blending_once(doc, color, done),
+        None => Painter::new(doc, color),
+    }
+}
+
 /// Covers one segment of the stroke, `from` to `to`, in the document.
 fn segment(ed: &mut Editor, from: (i32, i32), to: (i32, i32), r: &mut Response) {
     let color = ed.freehand.color;
     let touched = match ed.tool {
         ToolId::Pencil if ed.options.pencil_size <= 1 => {
-            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, color), r: Rect::default() };
+            let mut b = Bounds { inner: &mut ink(&mut ed.doc, color, &mut ed.freehand.blended), r: Rect::default() };
             raster::line(from.0, from.1, to.0, to.1, |x, y| b.pixel(x, y));
             b.r
         }
         ToolId::Pencil | ToolId::Brush => {
             let brush = tip(ed).clone();
-            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, color), r: Rect::default() };
+            let mut b = Bounds { inner: &mut ink(&mut ed.doc, color, &mut ed.freehand.blended), r: Rect::default() };
             brush.segment(from, to, &mut b);
             b.r
         }
@@ -98,7 +110,8 @@ fn spray(ed: &mut Editor, at: (i32, i32), now: Duration, r: &mut Response) {
     let elapsed = now.saturating_sub(ed.freehand.sprayed);
     ed.freehand.sprayed = now;
     let Some(mut ab) = ed.freehand.airbrush.take() else { return };
-    let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, color), r: Rect::default() };
+    let blend = ed.options.blend;
+    let mut b = Bounds { inner: &mut Painter::with(&mut ed.doc, color, blend), r: Rect::default() };
     ab.spray(at.0, at.1, elapsed, &mut b);
     r.touch(b.r);
     ed.freehand.airbrush = Some(ab);
@@ -108,11 +121,14 @@ pub(crate) fn down(ed: &mut Editor, _view: &mut View, p: Pointer, button: Button
     ed.begin();
     ed.freehand.color_eraser = ed.tool == ToolId::Eraser && button == Button::Right;
     ed.freehand.color = ed.draw_swatch(button, p.mods);
+    let blend_once = ed.options.blend && matches!(ed.tool, ToolId::Pencil | ToolId::Brush);
+    ed.freehand.blended = blend_once.then(|| Mask::new(ed.doc.bounds()));
     match ed.tool {
         ToolId::Airbrush => {
             ed.freehand.presses += 1;
             let mut ab = Airbrush::new(ed.options.airbrush_size, 0x5EED ^ ed.freehand.presses);
-            let mut b = Bounds { inner: &mut Painter::new(&mut ed.doc, ed.freehand.color), r: Rect::default() };
+            let blend = ed.options.blend;
+            let mut b = Bounds { inner: &mut Painter::with(&mut ed.doc, ed.freehand.color, blend), r: Rect::default() };
             ab.press(p.x, p.y, &mut b);
             r.touch(b.r);
             ed.freehand.airbrush = Some(ab);
@@ -141,6 +157,7 @@ pub(crate) fn up(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press, r
         spray(ed, p.pos(), p.time, r);
         ed.freehand.airbrush = None;
     }
+    ed.freehand.blended = None;
     // jspaint's English step names (tools.js, the eraser's `undoable`).
     let name = match ed.tool {
         ToolId::Eraser if ed.freehand.color_eraser => "Color Eraser",
@@ -160,6 +177,7 @@ pub(crate) fn tick(ed: &mut Editor, now: Duration, r: &mut Response) {
 
 pub(crate) fn cancel(ed: &mut Editor, r: &mut Response) {
     ed.freehand.airbrush = None;
+    ed.freehand.blended = None;
     hover(ed, ed.hover, r);
 }
 
@@ -177,6 +195,9 @@ pub(crate) fn hover(ed: &mut Editor, p: Option<Pointer>, r: &mut Response) {
                 let e = brush.extent();
                 layer = Layer::new(Rect::new(p.x + e.x, p.y + e.y, e.w, e.h));
                 brush.stamp(p.x, p.y, &mut layer.painter(color));
+                if ed.options.blend {
+                    layer.blend_over(&ed.doc);
+                }
             }
             ToolId::Eraser => {
                 let rect = Eraser::new(ed.options.eraser_size).rect(p.x, p.y);

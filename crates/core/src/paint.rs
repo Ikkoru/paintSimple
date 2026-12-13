@@ -6,12 +6,19 @@
 //!
 //! # Transparency
 //!
-//! - **Every tool writes its colour as-is, alpha included, and never
-//!   blends.** A colour with alpha 128 drawn over an opaque pixel leaves
-//!   that exact value, not a mix. jspaint does the same in effect: a stroke
-//!   first clears its coverage (`destination-out`) and then draws the
-//!   colour into the cleared pixels, which replaces them; its fill and
-//!   colour replacement write the colour's bytes directly.
+//! - **Every tool writes its colour as-is, alpha included, unless Colors >
+//!   Blend Transparency is on.** A colour with alpha 128 drawn over an
+//!   opaque pixel leaves that exact value, not a mix. jspaint does the same
+//!   in effect: a stroke first clears its coverage (`destination-out`) and
+//!   then draws the colour into the cleared pixels, which replaces them;
+//!   its fill and colour replacement write the colour's bytes directly.
+//! - **With Blend Transparency the drawing tools lay their colour over the
+//!   pixel with its alpha** ([`blend`], [`Painter::blending`]): pencil,
+//!   brush, airbrush, fill, the shapes and text. Each pixel of a pencil or
+//!   brush stroke is blended once, however many of the tip's stamps cover
+//!   it ([`Painter::blending_once`]); the airbrush's dots build up, as an
+//!   airbrush does. The erasers and Clear Image still write the background
+//!   colour as-is: they put back, they do not draw.
 //! - **The eraser writes the background colour (or its pattern), or
 //!   `0x00000000` in a transparent document** ([`erase_swatch`], and
 //!   [`erase_color`] where one colour is needed). jspaint's eraser in a
@@ -131,26 +138,90 @@ impl Pattern {
     }
 }
 
+/// `src` laid over `dst` with `src`'s alpha, both straight (not
+/// premultiplied) `0xAARRGGBB`: Porter-Duff source-over. An opaque `src`
+/// gives `src`, a transparent one `dst`.
+pub fn blend(src: u32, dst: u32) -> u32 {
+    let sa = src >> 24;
+    let da = dst >> 24;
+    // Alpha and colour scaled by 255 * 255, so each is rounded once.
+    let den = sa * 255 + da * (255 - sa);
+    if den == 0 {
+        return 0;
+    }
+    let ch = |shift: u32| {
+        let s = (src >> shift) & 0xFF;
+        let d = (dst >> shift) & 0xFF;
+        (s * sa * 255 + d * da * (255 - sa) + den / 2) / den
+    };
+    (den.div_ceil(255) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// How a [`Painter`] puts its swatch on a pixel.
+enum Mode<'a> {
+    Replace,
+    Blend,
+    /// Blends a pixel the first time only, marking it here.
+    BlendOnce(&'a mut Mask),
+}
+
 /// Writes a swatch over every run it receives, clipped to the image.
 pub struct Painter<'a> {
     doc: &'a mut Document,
     swatch: Swatch,
+    mode: Mode<'a>,
 }
 
 impl<'a> Painter<'a> {
+    /// Writes the swatch as-is.
     pub fn new(doc: &'a mut Document, swatch: Swatch) -> Self {
-        Self { doc, swatch }
+        Self { doc, swatch, mode: Mode::Replace }
+    }
+
+    /// Lays the swatch over each pixel with its alpha ([`blend`]), every
+    /// time a run covers it.
+    pub fn blending(doc: &'a mut Document, swatch: Swatch) -> Self {
+        Self { doc, swatch, mode: Mode::Blend }
+    }
+
+    /// [`Painter::blending`], but a pixel already in `done` is left as it
+    /// is, and each pixel blended joins it: one stroke darkens a pixel
+    /// once, however many of its runs overlap there.
+    pub fn blending_once(doc: &'a mut Document, swatch: Swatch, done: &'a mut Mask) -> Self {
+        Self { doc, swatch, mode: Mode::BlendOnce(done) }
+    }
+
+    /// [`Painter::new`] or [`Painter::blending`] as `blend` says.
+    pub fn with(doc: &'a mut Document, swatch: Swatch, blend: bool) -> Self {
+        if blend { Self::blending(doc, swatch) } else { Self::new(doc, swatch) }
     }
 }
 
 impl Sink for Painter<'_> {
     fn span(&mut self, y: i32, x0: i32, x1: i32) {
-        match &self.swatch {
-            Swatch::Color(c) => self.doc.hline(y, x0, x1, *c),
-            Swatch::Pattern(p) => {
+        match (&mut self.mode, &self.swatch) {
+            (Mode::Replace, Swatch::Color(c)) => self.doc.hline(y, x0, x1, *c),
+            (Mode::Replace, sw) => {
                 if let Some((a, px)) = self.doc.span_mut(y, x0, x1) {
                     for (x, v) in (a..).zip(px.iter_mut()) {
-                        *v = p.at(x, y);
+                        *v = sw.at(x, y);
+                    }
+                }
+            }
+            (Mode::Blend, sw) => {
+                if let Some((a, px)) = self.doc.span_mut(y, x0, x1) {
+                    for (x, v) in (a..).zip(px.iter_mut()) {
+                        *v = blend(sw.at(x, y), *v);
+                    }
+                }
+            }
+            (Mode::BlendOnce(done), sw) => {
+                if let Some((a, px)) = self.doc.span_mut(y, x0, x1) {
+                    for (x, v) in (a..).zip(px.iter_mut()) {
+                        if !done.get(x, y) {
+                            done.set(x, y);
+                            *v = blend(sw.at(x, y), *v);
+                        }
                     }
                 }
             }
@@ -212,39 +283,41 @@ pub fn erase_swatch(background: Swatch, transparent: bool) -> Swatch {
     if transparent { Swatch::Color(0) } else { background }
 }
 
-/// Writes `swatch` over every pixel of `mask`.
-pub fn paint_mask(doc: &mut Document, mask: &Mask, swatch: Swatch) {
-    let mut p = Painter::new(doc, swatch);
+/// Writes `swatch` over every pixel of `mask`, blended when `blend`.
+pub fn paint_mask(doc: &mut Document, mask: &Mask, swatch: Swatch, blend: bool) {
+    let mut p = Painter::with(doc, swatch, blend);
     for (y, a, b) in mask.spans() {
         p.span(y, a, b);
     }
 }
 
 /// Fill With Color: the region at `(x, y)` (`fill::flood_fill`) painted
-/// with `swatch`. Returns the extent painted, empty when nothing was.
-pub fn flood(doc: &mut Document, x: i32, y: i32, swatch: Swatch) -> Rect {
+/// with `swatch`, blended when `blend`. Returns the extent painted, empty
+/// when nothing was.
+pub fn flood(doc: &mut Document, x: i32, y: i32, swatch: Swatch, blend: bool) -> Rect {
     match swatch {
-        Swatch::Color(c) => fill::flood_fill(doc, x, y, c),
-        // A pattern can hold the seed colour, so the region is found first
-        // and painted after.
-        Swatch::Pattern(_) => {
+        Swatch::Color(c) if !blend => fill::flood_fill(doc, x, y, c),
+        // A pattern can hold the seed colour, and a blend makes colours
+        // the region search would meet, so the region is found first and
+        // painted after.
+        _ => {
             let mut mask = Mask::new(doc.bounds());
             let r = fill::flood_region(doc, x, y, &mut mask);
-            paint_mask(doc, &mask, swatch);
+            paint_mask(doc, &mask, swatch, blend);
             r
         }
     }
 }
 
-/// Shift+Fill: every pixel equal to `from` painted with `swatch`. Returns
-/// the extent painted, empty when nothing was.
-pub fn replace(doc: &mut Document, from: u32, swatch: Swatch) -> Rect {
+/// Shift+Fill: every pixel equal to `from` painted with `swatch`, blended
+/// when `blend`. Returns the extent painted, empty when nothing was.
+pub fn replace(doc: &mut Document, from: u32, swatch: Swatch, blend: bool) -> Rect {
     match swatch {
-        Swatch::Color(c) => fill::replace_color(doc, from, c),
-        Swatch::Pattern(_) => {
+        Swatch::Color(c) if !blend => fill::replace_color(doc, from, c),
+        _ => {
             let mut mask = Mask::new(doc.bounds());
             let r = fill::color_region(doc, from, &mut mask);
-            paint_mask(doc, &mask, swatch);
+            paint_mask(doc, &mask, swatch, blend);
             r
         }
     }
@@ -272,6 +345,35 @@ mod tests {
             }
         }
         doc
+    }
+
+    #[test]
+    fn blend_is_source_over_in_straight_alpha() {
+        assert_eq!(blend(HALF_BLUE, RED), 0xFF7F_0080, "half blue over red");
+        assert_eq!(blend(HALF_BLUE, 0), HALF_BLUE, "over nothing, the colour as it is");
+        assert_eq!(blend(HALF_BLUE, 0x8000_FF00), 0xC000_55AA, "over half green: 3/4 opaque, 2/3 blue");
+        let doc = mixed_doc();
+        for &d in doc.pixels() {
+            assert_eq!(blend(RED, d), RED, "opaque over {d:08x}");
+            assert_eq!(blend(0x0012_3456, d), if d >> 24 == 0 { 0 } else { d }, "transparent over {d:08x}");
+        }
+    }
+
+    #[test]
+    fn blending_once_leaves_a_pixel_already_blended() {
+        let mut doc = Document::new(8, 1, WHITE);
+        let mut done = Mask::new(doc.bounds());
+        {
+            let mut p = Painter::blending_once(&mut doc, Swatch::Color(0x8000_0000), &mut done);
+            p.span(0, 0, 4);
+            p.span(0, 2, 6);
+        }
+        assert_eq!(&doc.pixels()[..6], &[0xFF7F_7F7F; 6], "the overlap blended once");
+        assert_eq!(doc.get(6, 0), Some(WHITE));
+        let mut p = Painter::blending(&mut doc, Swatch::Color(0x8000_0000));
+        p.span(0, 0, 1);
+        p.span(0, 0, 1);
+        assert_eq!(doc.get(0, 0), Some(0xFF1F_1F1F), "blending builds up: three times half black");
     }
 
     #[test]
@@ -353,9 +455,9 @@ mod tests {
             &mut Painter::new(&mut doc, Swatch::Color(erase_color(WHITE, false))),
         );
         Eraser::new(8).segment((5, 5), (55, 45), &mut Replacer::new(&mut doc, RED, colours[3]));
-        flood(&mut doc, 0, 0, Swatch::Color(colours[1]));
-        flood(&mut doc, 63, 47, dither);
-        replace(&mut doc, WHITE, Swatch::Color(colours[3]));
+        flood(&mut doc, 0, 0, Swatch::Color(colours[1]), false);
+        flood(&mut doc, 63, 47, dither, false);
+        replace(&mut doc, WHITE, Swatch::Color(colours[3]), false);
         assert!(doc.pixels().iter().all(|&p| p >> 24 == 0xFF));
     }
 
@@ -371,7 +473,7 @@ mod tests {
         // Strokes and a fill starting at different offsets.
         Brush::new(Shape::Square, 5).segment((3, 4), (30, 11), &mut Painter::new(&mut doc, Swatch::Pattern(p)));
         Brush::new(Shape::Circle, 4).stamp(21, 23, &mut Painter::new(&mut doc, Swatch::Pattern(p)));
-        flood(&mut doc, 39, 29, Swatch::Pattern(p));
+        flood(&mut doc, 39, 29, Swatch::Pattern(p), false);
         for y in 0..30 {
             for x in 0..40 {
                 let v = doc.get(x, y).unwrap();
@@ -388,7 +490,7 @@ mod tests {
         let p = Pattern::dither(0.5, 0xFF00_0000, WHITE);
         let mut doc = Document::new(30, 20, WHITE);
         doc.fill_rect(Rect::new(10, 0, 1, 20), RED);
-        let r = flood(&mut doc, 0, 0, Swatch::Pattern(p));
+        let r = flood(&mut doc, 0, 0, Swatch::Pattern(p), false);
         assert_eq!(r, Rect::new(0, 0, 10, 20));
         for y in 0..20 {
             for x in 0..30 {
@@ -400,7 +502,7 @@ mod tests {
                 assert_eq!(doc.get(x, y), Some(want), "{x},{y}");
             }
         }
-        let r = replace(&mut doc, WHITE, Swatch::Pattern(one_cell()));
+        let r = replace(&mut doc, WHITE, Swatch::Pattern(one_cell()), false);
         assert_eq!(r, Rect::new(0, 0, 30, 20));
         assert_eq!(doc.get(27, 13), Some(RED));
         assert_eq!(doc.get(28, 13), Some(0xFF00_0000));
@@ -438,7 +540,7 @@ mod tests {
         let mut m = Mask::new(Rect::new(-4, -4, 16, 16));
         Brush::new(Shape::Circle, 7).stamp(6, 3, &mut m);
         Brush::new(Shape::Circle, 7).stamp(-2, 8, &mut m);
-        paint_mask(&mut doc, &m, Swatch::Color(HALF_BLUE));
+        paint_mask(&mut doc, &m, Swatch::Color(HALF_BLUE), false);
         for y in 0..16 {
             for x in 0..16 {
                 let want = if m.get(x, y) { HALF_BLUE } else { before.get(x, y).unwrap() };

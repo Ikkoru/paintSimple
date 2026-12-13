@@ -273,6 +273,9 @@ fn rasterise(ed: &Editor, d: &Drawing) -> Layer {
         }
         None => {}
     }
+    if ed.options.blend {
+        layer.blend_over(&ed.doc);
+    }
     layer
 }
 

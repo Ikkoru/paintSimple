@@ -53,6 +53,7 @@ pub enum Command {
     EditColors,
     GetColors,
     SaveColors,
+    BlendTransparency,
     // Extras.
     Theme(ThemeId),
     LowLatency,
@@ -157,6 +158,13 @@ const COLORS: &[Item] = &[
     cmd("&Edit Colors...", "", Command::EditColors, "Creates a new color."),
     cmd("&Get Colors...", "", Command::GetColors, "Uses a previously saved palette of colors."),
     cmd("&Save Colors...", "", Command::SaveColors, "Saves the current palette of colors to a file."),
+    Item::Separator,
+    cmd(
+        "&Blend Transparency",
+        "",
+        Command::BlendTransparency,
+        "Lays translucent colors over the picture instead of replacing it.",
+    ),
 ];
 
 const THEMES: &[Item] = &[

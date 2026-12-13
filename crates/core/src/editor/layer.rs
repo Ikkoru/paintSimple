@@ -3,8 +3,8 @@
 //! a tool's hover preview) and marks drawn at screen resolution (outlines,
 //! selection borders, handles).
 
-use crate::paint::Swatch;
-use crate::{Rect, Sink};
+use crate::paint::{self, Swatch};
+use crate::{Document, Rect, Sink};
 
 /// Image pixels shown over the document: a rectangle of pixels, each
 /// covering the document's pixel or not. A covered pixel replaces the
@@ -83,6 +83,19 @@ impl Layer {
     /// A sink writing `swatch` over the runs it receives, clipped to the
     /// layer; a pattern lines up with the image's origin as it does when
     /// the same runs are written to the document.
+    /// Lays each covered pixel over the document's pixel under it with
+    /// its alpha (`paint::blend`): Blend Transparency for a layer built
+    /// as-is, such as a shape before it is committed.
+    pub fn blend_over(&mut self, doc: &Document) {
+        let r = self.rect;
+        for (i, (px, &cover)) in self.pixels.iter_mut().zip(&self.cover).enumerate() {
+            let (x, y) = (r.x + i as i32 % r.w, r.y + i as i32 / r.w);
+            if cover && let Some(under) = doc.get(x, y) {
+                *px = paint::blend(*px, under);
+            }
+        }
+    }
+
     pub fn painter(&mut self, swatch: Swatch) -> LayerPainter<'_> {
         LayerPainter { layer: self, swatch }
     }

@@ -33,7 +33,12 @@ pub const TOOLS: usize = 16;
 /// button (jspaint's View > Zoom > Zoom To Window).
 pub const FIT_DESCRIPTION: &str = "Zooms the picture to fit within the view.";
 const TOOLBOX_W: i32 = 56;
-const COLORBOX_H: i32 = 48;
+/// The colour box: its rows (the current colours, the two rows of
+/// swatches, the opacity sliders) start `COLORBOX_TOP` down, and the
+/// swatches end 2 pixels above its bottom, which with the status bar's
+/// own 2 pixels puts them 4 above the status panels' frames.
+const COLORBOX_TOP: i32 = 4;
+const COLORBOX_H: i32 = COLORBOX_TOP + 2 * SWATCH + 2;
 const STATUS_H: i32 = 20;
 const BUTTON: i32 = 25;
 /// The first tool button's top-left corner in the tool box.
@@ -295,14 +300,14 @@ impl Layout {
 
     pub fn current_colors(&self) -> RECT {
         let s = self.scale;
-        let (x, y) = (self.colorbox.left + 4 * s, self.colorbox.top + 8 * s);
+        let (x, y) = (self.colorbox.left + 4 * s, self.colorbox.top + COLORBOX_TOP * s);
         rc(x, y, x + 32 * s, y + 32 * s)
     }
 
     pub fn swatch(&self, i: usize) -> RECT {
         let s = self.scale;
         let x = self.colorbox.left + PALETTE_X * s + (i % 14) as i32 * SWATCH * s;
-        let y = self.colorbox.top + 8 * s + (i / 14) as i32 * SWATCH * s;
+        let y = self.colorbox.top + (COLORBOX_TOP + (i / 14) as i32 * SWATCH) * s;
         rc(x, y, x + SWATCH * s, y + SWATCH * s)
     }
 
@@ -312,7 +317,7 @@ impl Layout {
     pub fn alpha_bar(&self, k: usize) -> RECT {
         let s = self.scale;
         let x = self.colorbox.left + ALPHA_X * s;
-        let y = self.colorbox.top + (8 + k as i32 * ALPHA_ROW_H) * s;
+        let y = self.colorbox.top + (COLORBOX_TOP + k as i32 * ALPHA_ROW_H) * s;
         rc(x, y, x + (ALPHA_STEPS + 2) * s, y + ALPHA_BAR_H * s)
     }
 
@@ -1082,6 +1087,16 @@ mod tests {
             }
             assert!(l.alpha_bar(0).bottom + 5 * s < l.alpha_bar(1).top, "the first arrow clears the second bar");
             assert!(l.alpha_bar(1).bottom + 6 * s <= l.colorbox.bottom, "the second arrow fits the box");
+        }
+    }
+
+    #[test]
+    fn the_palette_sits_4_pixels_from_the_colour_box_top_and_the_status_frames() {
+        for s in [1, 2] {
+            let l = Layout::new(800 * s, 600 * s, s, 20 * s, &Parts::default());
+            assert_eq!(l.swatch(0).top - l.colorbox.top, 4 * s, "scale {s}");
+            assert_eq!(l.current_colors().top, l.swatch(0).top, "scale {s}");
+            assert_eq!(l.status_panels()[0].top - l.swatch(14).bottom, 4 * s, "scale {s}");
         }
     }
 

@@ -26,12 +26,13 @@ pub(crate) fn down(ed: &mut Editor, view: &mut View, p: Pointer, button: Button,
             // jspaint fills on the press and makes a step even when nothing
             // changes (a fill with the colour already there).
             let swatch = ed.draw_swatch(button, p.mods);
+            let blend = ed.options.blend;
             ed.begin();
             let (name, touched) = if p.mods.shift {
                 let from = ed.doc.get(p.x, p.y).expect("the press is on the image");
-                ("Replace Color", paint::replace(&mut ed.doc, from, swatch))
+                ("Replace Color", paint::replace(&mut ed.doc, from, swatch, blend))
             } else {
-                ("Fill With Color", paint::flood(&mut ed.doc, p.x, p.y, swatch))
+                ("Fill With Color", paint::flood(&mut ed.doc, p.x, p.y, swatch, blend))
             };
             ed.commit(name);
             r.touch(touched);

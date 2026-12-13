@@ -36,10 +36,10 @@ KEEP_OCCULT = {0, 10, 11, 13, 14}
 # --- Tool icons, 16 x 16 ---------------------------------------------------
 
 def freeform():
-    """A dashed five-pointed star, skewed as CSS's skewY(20deg) does
-    about its centre: y + x * tan(20 degrees)."""
+    """A dashed five-pointed star, skewed as CSS's skewY(10deg) does
+    about its centre: y + x * tan(10 degrees)."""
     c = Canvas(16, 16)
-    t = math.tan(math.radians(20))
+    t = math.tan(math.radians(10))
     pts = []
     for k in range(10):
         a = math.radians(-90 + 36 * k)
@@ -192,33 +192,16 @@ def line_tool():
 
 
 def curve():
+    """The owner's drawing: one S-shaped wave."""
     c = Canvas(16, 16)
-    p0, p1, p2, p3 = (2, 13), (4, -1), (11, 17), (13, 2)
-    pts = []
-    for i in range(81):
-        t = i / 80
-        x = (1 - t) ** 3 * p0[0] + 3 * (1 - t) ** 2 * t * p1[0] + 3 * (1 - t) * t * t * p2[0] + t ** 3 * p3[0]
-        y = (1 - t) ** 3 * p0[1] + 3 * (1 - t) ** 2 * t * p1[1] + 3 * (1 - t) * t * t * p2[1] + t ** 3 * p3[1]
-        q = (round(x), round(y))
-        if not pts or pts[-1] != q:
-            pts.append(q)
-    for x, y in path(pts):
-        c.set(x, y, "k")
-    return c
-
-
-def curve_drawn():
-    """The owner's drawing of the Curve icon, 22 x 22, its white
-    background left transparent."""
-    c = Canvas(22, 22)
     c.grid([
-        ".....kkkk............k",
-        "....k....k..........k.",
-        "...k......k........k..",
-        "..k........k......k...",
-        ".k..........k....k....",
-        "k............kkkk.....",
-    ], 0, 8)
+        "..kkkk..........",
+        ".kk..kk........k",
+        "kk....kk......kk",
+        "k......kk....kk.",
+        "........kk..kk..",
+        ".........kkkk...",
+    ], 0, 5)
     return c
 
 
@@ -251,14 +234,16 @@ def round_rect_tool():
         "....kkkkkkkk....",
         "..kkggggggggkk..",
         ".kggggggggggggk.",
-        ".kggggggggggggk.",
-        ".kggggggggggggk.",
-        ".kggggggggggggk.",
-        ".kggggggggggggk.",
+        "kggggggggggggggk",
+        "kggggggggggggggk",
+        "kggggggggggggggk",
+        "kggggggggggggggk",
+        "kggggggggggggggk",
+        "kggggggggggggggk",
         ".kggggggggggggk.",
         "..kkggggggggkk..",
         "....kkkkkkkk....",
-    ], 0, 3)
+    ], 0, 2)
     return c
 
 
@@ -633,9 +618,6 @@ def build(out):
     occult = [jsp.crop((16 * i, 0, 16 * i + 16, 16)) if i in KEEP_OCCULT else occult_tool(i).image()
               for i in range(16)]
     sheet(occult).save(os.path.join(out, "occult", "tools.png"))
-    drawn = curve_drawn().image()
-    drawn.save(os.path.join(out, "curve-drawn.png"))
-    to_dark(drawn).save(os.path.join(out, "dark", "curve-drawn.png"))
     magnification().image().save(os.path.join(out, "options-magnification.png"))
     airbrush_sizes().image().save(os.path.join(out, "options-airbrush-size.png"))
     transparency().image().save(os.path.join(out, "options-transparency.png"))

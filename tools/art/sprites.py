@@ -13,13 +13,14 @@ which are MIT with jspaint's code.
 
 OUT_DIR defaults to tools/art/out/png.
 """
+import math
 import os
 import random
 import sys
 
 from PIL import Image
 
-from pixels import Canvas, dashed, ellipse, line, path, polygon, rect, rod, round_rect
+from pixels import Canvas, dashed, ellipse, line, path, polygon, rect, rod
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "app", "assets", "jspaint")
 
@@ -35,9 +36,17 @@ KEEP_OCCULT = {0, 10, 11, 13, 14}
 # --- Tool icons, 16 x 16 ---------------------------------------------------
 
 def freeform():
+    """A dashed five-pointed star, skewed as CSS's skewY(20deg) does
+    about its centre: y + x * tan(20 degrees)."""
     c = Canvas(16, 16)
-    pts = path([(1, 7), (4, 1), (7, 5), (11, 1), (14, 5), (11, 8), (14, 14), (7, 11), (2, 14)], closed=True)
-    c.paint(dashed(pts, 2, 2), "k")
+    t = math.tan(math.radians(20))
+    pts = []
+    for k in range(10):
+        a = math.radians(-90 + 36 * k)
+        r = 7.0 if k % 2 == 0 else 2.9
+        x, y = r * math.cos(a), r * math.sin(a)
+        pts.append((math.floor(7.5 + x + 0.5), math.floor(7.5 + y + x * t + 0.5)))
+    c.paint(dashed(path(pts, closed=True), 3, 1, 2), "k")
     return c
 
 
@@ -198,16 +207,66 @@ def curve():
     return c
 
 
+def curve_drawn():
+    """The owner's drawing of the Curve icon, 22 x 22, its white
+    background left transparent."""
+    c = Canvas(22, 22)
+    c.grid([
+        ".....kkkk............k",
+        "....k....k..........k.",
+        "...k......k........k..",
+        "..k........k......k...",
+        ".k..........k....k....",
+        "k............kkkk.....",
+    ], 0, 8)
+    return c
+
+
 def shape(mask):
     c = Canvas(16, 16)
     c.paint(mask, "g", outline="k")
     return c
 
 
+def ellipse_tool():
+    c = Canvas(16, 16)
+    c.grid([
+        ".....kkkkkk.....",
+        "...kkggggggkk...",
+        "..kggggggggggk..",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        "..kggggggggggk..",
+        "...kkggggggkk...",
+        ".....kkkkkk.....",
+    ], 0, 3)
+    return c
+
+
+def round_rect_tool():
+    c = Canvas(16, 16)
+    c.grid([
+        "....kkkkkkkk....",
+        "..kkggggggggkk..",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        ".kggggggggggggk.",
+        "..kkggggggggkk..",
+        "....kkkkkkkk....",
+    ], 0, 3)
+    return c
+
+
+# The Polygon icon is a cat's face: ears, cheeks and chin, eight corners.
 TOOLS = [freeform, select, eraser, bucket, dropper, magnifier, pencil, brush, airbrush, text_a, line_tool,
          curve, lambda: shape(rect(1, 3, 14, 12)),
-         lambda: shape(polygon([(1, 13), (3, 2), (8, 7), (13, 2), (14, 13)])),
-         lambda: shape(ellipse(8, 8, 7.2, 5.2)), lambda: shape(round_rect(1, 3, 14, 12, 3))]
+         lambda: shape(polygon([(1, 8), (2, 1), (6, 5), (9, 5), (13, 1), (14, 8), (11, 13), (4, 13)])),
+         ellipse_tool, round_rect_tool]
 
 
 # --- Occult's own subjects -------------------------------------------------
@@ -326,7 +385,7 @@ def transparency(occult=False):
     through."""
     c = Canvas(35, 45)
     for top, opaque in ((0, True), (22, False)):
-        pic = rect(0, top + 1, 21, top + 19)
+        pic = rect(0, top + 1, 24, top + 19)
         c.paint(pic, "R" if occult else "y", outline="k")
         if occult:
             c.paint(rect(5, top + 8, 8, top + 16), "w", outline="k")
@@ -382,6 +441,8 @@ def text_tools():
     c.grid([
         "................",
         "................",
+        "...kk.....kk....",
+        "...kk.....kk....",
         "...kk.....kk....",
         "...kk.....kk....",
         "...kk.....kk....",
@@ -514,7 +575,7 @@ CURSORS = {
     "magnifier": ((14, 14), lambda: mono_cursor(magnifier(), (14, 14), (6, 6))),
     "airbrush": ((10, 12), lambda: mono_cursor(airbrush(), (10, 12), (2, 3))),
 }
-# Shown by the system's own cursors instead: (jspaint file, IDC_ name).
+# Shown by the system's own cursors (cursor.rs): jspaint's file name, IDC_ name.
 SYSTEM_CURSORS = {"move": "IDC_SIZEALL", "ns-resize": "IDC_SIZENS", "ew-resize": "IDC_SIZEWE",
                   "nwse-resize": "IDC_SIZENWSE", "nesw-resize": "IDC_SIZENESW"}
 
@@ -572,6 +633,9 @@ def build(out):
     occult = [jsp.crop((16 * i, 0, 16 * i + 16, 16)) if i in KEEP_OCCULT else occult_tool(i).image()
               for i in range(16)]
     sheet(occult).save(os.path.join(out, "occult", "tools.png"))
+    drawn = curve_drawn().image()
+    drawn.save(os.path.join(out, "curve-drawn.png"))
+    to_dark(drawn).save(os.path.join(out, "dark", "curve-drawn.png"))
     magnification().image().save(os.path.join(out, "options-magnification.png"))
     airbrush_sizes().image().save(os.path.join(out, "options-airbrush-size.png"))
     transparency().image().save(os.path.join(out, "options-transparency.png"))

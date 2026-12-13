@@ -4,7 +4,7 @@ the colour the app draws it on in the chosen theme, at a chosen zoom.
 
 The theme colours are read from crates/app/src/shared.rs and the glyphs
 drawn in code from the Rust sources, so the page follows the app. The
-system cursors proposed for the move and resize pointers are drawn from
+system cursors the app shows for the move and resize pointers are drawn from
 this machine's own, which follow its mouse-pointer settings.
 
     py -3 tools/art/page.py
@@ -40,7 +40,8 @@ MS_DARK = "Replace: jspaint's grey version of Microsoft's icon"
 MS_OCCULT = "Replace: jspaint's edit of Microsoft's icon"
 MS_SAME = "Replace: Microsoft's icon, which jspaint's Occult keeps unchanged"
 JSP = "Keep: jspaint's own drawing (MIT)"
-SYS = "Replace with Windows' own cursor, loaded at run time"
+DRAWN = "Candidate: drawn by the owner, white left transparent"
+SYS = "Keep: Windows' own cursor, loaded at run time"
 OWN = "Keep: drawn for paintSimple"
 CSS98 = "Keep: from 98.css (MIT)"
 PLAIN = "Keep: a plain shape drawn after Windows 98's"
@@ -161,6 +162,13 @@ def build():
                      "old": [piece(per_theme("tools.png", OLD), r, "face")],
                      "new": [piece(per_theme("tools.png", NEW), r, "face")],
                      "status": {"light": MS, "dark": MS_DARK, "occult": occult}})
+        if name == "Curve":
+            # Occult keeps jspaint's snake, so its entry is never drawn.
+            drawn = {"light": "", "dark": "dark/", "occult": ""}
+            rows.append({"name": "Curve: the owner's drawing", "where": "22 x 22; the icons are 16 x 16",
+                         "old": [piece(per_theme("tools.png", OLD), r, "face")],
+                         "new": [piece(per_theme("curve-drawn.png", NEW, drawn), [0, 0, 22, 22], "face")],
+                         "status": {"light": DRAWN, "dark": DRAWN, "occult": occult}})
     sections.append({"title": "Tool box", "note": "Each theme has its own set; Occult keeps five of "
                      "jspaint's own drawings.", "rows": rows})
 
@@ -183,21 +191,22 @@ def build():
     for k, z in enumerate((1, 2, 6, 8)):
         r = [23 * k, 0, 23, 9]
         rows.append({"name": f"{z}x", "where": "Options box: Magnifier, plain and chosen",
-                     "old": [piece(img("options-magnification.png", OLD), r, "face"),
+                     "old": [piece(img("options-magnification.png", OLD), r, "face", "ink"),
                              piece(img("options-magnification.png", OLD), r, "selection", "invert")],
-                     "new": [piece(img("options-magnification.png", NEW), r, "face"),
+                     "new": [piece(img("options-magnification.png", NEW), r, "face", "ink"),
                              piece(img("options-magnification.png", NEW), r, "selection", "invert")],
                      "status": MS})
     for k, (label, x, w) in enumerate((("Small", 4, 16), ("Medium", 28, 16), ("Large", 48, 24))):
         r = [x, 0, w, 23]
         rows.append({"name": label, "where": "Options box: Airbrush, plain and chosen",
-                     "old": [piece(img("options-airbrush-size.png", OLD), r, "face"),
+                     "old": [piece(img("options-airbrush-size.png", OLD), r, "face", "ink"),
                              piece(img("options-airbrush-size.png", OLD), r, "selection", "invert")],
-                     "new": [piece(img("options-airbrush-size.png", NEW), r, "face"),
+                     "new": [piece(img("options-airbrush-size.png", NEW), r, "face", "ink"),
                              piece(img("options-airbrush-size.png", NEW), r, "selection", "invert")],
                      "status": MS})
     sections.append({"title": "Options box", "note": "A chosen item has the selection colour behind it; "
-                     "its Magnifier and Airbrush pictures are inverted, as jspaint draws them.", "rows": rows})
+                     "its Magnifier and Airbrush pictures are inverted, as jspaint draws them, and their "
+                     "black is the theme's text colour while not chosen.", "rows": rows})
 
     rows = []
     for k, label in enumerate(("Bold", "Italic", "Underline")):
@@ -241,23 +250,22 @@ def build():
                             ("ew-resize", "Handle, left and right", "workspace"),
                             ("nwse-resize", "Handle, corner", "workspace"),
                             ("nesw-resize", "Handle, corner", "workspace")):
-        old = [piece(img(f"cursors/{name}.png", OLD), [0, 0, 32, 32], bg)]
         if name in sprites.SYSTEM_CURSORS:
             idc = sprites.SYSTEM_CURSORS[name]
             key = "sys:" + idc
             im = system_cursor(IDC[idc])
             images[key] = data_uri(im)
-            new = [piece(key, [0, 0, im.width, im.height], bg)]
+            old, new = [piece(key, [0, 0, im.width, im.height], bg)], None
             status = SYS + f" ({idc})"
         else:
+            old = [piece(img(f"cursors/{name}.png", OLD), [0, 0, 32, 32], bg)]
             new = [piece(img(f"cursors/{name}.png", NEW), [0, 0, 32, 32], bg)]
             status = MS
         rows.append({"name": label, "where": "Over the picture" if bg == "picture" else "Over a canvas handle",
                      "old": old, "new": new, "status": status})
-    sections.append({"title": "Pointers", "note": "The same in every theme. The arrow and the I-beam are "
-                     "already Windows' own; the move and resize pointers would join them and follow the "
-                     "user's pointer size and colour settings, as these captures from this PC do.",
-                     "rows": rows})
+    sections.append({"title": "Pointers", "note": "The same in every theme. The arrow, the I-beam and the "
+                     "move and resize pointers are Windows' own, and follow the user's pointer size and "
+                     "colour settings, as these captures from this PC do.", "rows": rows})
 
     def glyph(file, name, colours, bg):
         return piece({"rows": rust_rows(file, name), "colours": colours}, None, bg)
@@ -265,7 +273,7 @@ def build():
     k_text = {"k": "text"}
     rows = [
         {"name": "Zoom To Window", "where": "Tool box button",
-         "old": [glyph("chrome.rs", "FIT_GLYPH", {"k": "#000000", "w": "#FFFFFF"}, "face")], "status": OWN},
+         "old": [glyph("chrome.rs", "FIT_GLYPH", {"k": "text", "w": "#FFFFFF"}, "face")], "status": OWN},
         {"name": "Caption buttons", "where": "Title bar buttons",
          "old": [glyph("draw.rs", n, k_text, "face") for n in ("MINIMIZE", "MAXIMIZE", "RESTORE", "CLOSE",
                                                                  "SMALL_CLOSE")], "status": PLAIN},

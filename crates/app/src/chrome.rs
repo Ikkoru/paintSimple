@@ -15,6 +15,7 @@ use paint_core::ToolId;
 use paint_core::brush::{AIRBRUSH_SIZES, BRUSH_OPTIONS, Brush, ERASER_SIZES};
 use paint_core::editor::{FillStyle, MAGNIFIER_ZOOMS, Options, STROKE_WIDTHS};
 use paint_core::paint::Swatch;
+use paint_core::render::{CHECKER_CELL, CHECKER_DARK, CHECKER_LIGHT};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
@@ -47,6 +48,32 @@ const OPTIONS_INDENT: i32 = 4;
 const SWATCH: i32 = 16;
 /// The colour box's swatches, two rows of 14.
 pub const SWATCHES: usize = paint_core::editor::DEFAULT_PALETTE.len();
+/// Where the swatches start, from the colour box's left edge; the
+/// current colours end 4 pixels before.
+const PALETTE_X: i32 = 40;
+/// The opacity sliders' left edge: past the palette's 14 columns by the
+/// gap between the current colours and the palette.
+const ALPHA_X: i32 = PALETTE_X + 14 * SWATCH + 4;
+/// An opacity slider's steps, one pixel column each at 100%: step 0 is
+/// transparent and the last opaque ([`step_alpha`]).
+pub const ALPHA_STEPS: i32 = 129;
+/// A slider's bar, its one-pixel frame included, and its row: the bar,
+/// a pixel's gap and the five rows of the arrow under it.
+const ALPHA_BAR_H: i32 = 10;
+const ALPHA_ROW_H: i32 = 16;
+
+/// The alpha of opacity step `i` (0 to `ALPHA_STEPS - 1`), rounded: 0
+/// and 255 at the ends.
+pub fn step_alpha(i: i32) -> u8 {
+    let last = ALPHA_STEPS - 1;
+    ((i.clamp(0, last) * 255 + last / 2) / last) as u8
+}
+
+/// The step nearest alpha `a`; the inverse of [`step_alpha`].
+pub fn alpha_step(a: u8) -> i32 {
+    let last = ALPHA_STEPS - 1;
+    (i32::from(a) * last + 127) / 255
+}
 
 pub(crate) fn rc(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT { left, top, right, bottom }
@@ -213,6 +240,8 @@ pub enum Hit {
     /// The current colours, left of the palette: a click swaps them.
     Colors,
     Swatch(usize),
+    /// Opacity slider `k`: 0 the primary colour's, 1 the secondary's.
+    Alpha(usize),
     Nothing,
 }
 
@@ -272,9 +301,33 @@ impl Layout {
 
     pub fn swatch(&self, i: usize) -> RECT {
         let s = self.scale;
-        let x = self.colorbox.left + 40 * s + (i % 14) as i32 * SWATCH * s;
+        let x = self.colorbox.left + PALETTE_X * s + (i % 14) as i32 * SWATCH * s;
         let y = self.colorbox.top + 8 * s + (i / 14) as i32 * SWATCH * s;
         rc(x, y, x + SWATCH * s, y + SWATCH * s)
+    }
+
+    /// Opacity slider `k`'s bar, frame included: 0 for the primary
+    /// colour's, level with the first row of swatches, 1 for the
+    /// secondary's, level with the second.
+    pub fn alpha_bar(&self, k: usize) -> RECT {
+        let s = self.scale;
+        let x = self.colorbox.left + ALPHA_X * s;
+        let y = self.colorbox.top + (8 + k as i32 * ALPHA_ROW_H) * s;
+        rc(x, y, x + (ALPHA_STEPS + 2) * s, y + ALPHA_BAR_H * s)
+    }
+
+    /// Where a press takes hold of slider `k`: its bar and its arrow's
+    /// rows, wide enough for the arrow at either end.
+    fn alpha_row(&self, k: usize) -> RECT {
+        let (b, s) = (self.alpha_bar(k), self.scale);
+        rc(b.left - 3 * s, b.top, b.right + 3 * s, b.top + ALPHA_ROW_H * s)
+    }
+
+    /// The alpha slider `k` gives at client `x`: the step under it,
+    /// clamped to the ends, so a drag past them holds there.
+    pub fn alpha_at(&self, k: usize, x: i32) -> u8 {
+        let (b, s) = (self.alpha_bar(k), self.scale);
+        step_alpha((x - b.left - s).div_euclid(s))
     }
 
     /// Status bar panels, left to right: message, cursor position, the
@@ -311,6 +364,11 @@ impl Layout {
             for i in 0..SWATCHES {
                 if contains(&self.swatch(i), x, y) {
                     return Hit::Swatch(i);
+                }
+            }
+            for k in 0..2 {
+                if contains(&self.alpha_row(k), x, y) {
+                    return Hit::Alpha(k);
                 }
             }
         }
@@ -662,24 +720,61 @@ impl<'a, 'b> Painter<'a, 'b> {
             self.sunken(r);
             self.swatch(inset(r, 2 * s), c);
         }
+        self.alpha_slider(l, 0, &st.primary);
+        self.alpha_slider(l, 1, &st.secondary);
     }
 
     /// Fills `r` with a colour, or with a pattern from `r`'s top-left
     /// corner, a pattern pixel `s` x `s` screen pixels, as jspaint fills
-    /// a swatch's canvas with the pattern.
+    /// a swatch's canvas with the pattern. A colour less than opaque shows
+    /// over the canvas's checkerboard ([`checker_at`]).
     fn swatch(&mut self, r: RECT, sw: &Swatch) {
         let s = self.s;
-        let Swatch::Pattern(_) = sw else {
-            self.fill(r, sw.color());
+        if let Swatch::Color(c) = *sw
+            && c >> 24 == 0xFF
+        {
+            self.fill(r, c);
             return;
-        };
+        }
         for (j, y) in (r.top..r.bottom).step_by(s as usize).enumerate() {
             for (i, x) in (r.left..r.right).step_by(s as usize).enumerate() {
-                let c = sw.at(i as i32, j as i32);
+                let (i, j) = (i as i32, j as i32);
+                let c = over(sw.at(i, j), checker_at(i, j));
                 self.fill(rc(x, y, (x + s).min(r.right), (y + s).min(r.bottom)), c);
             }
         }
     }
+
+    /// Opacity slider `k` for swatch `sw`: Edit Colors' luminosity bar on
+    /// its side. The bar shows the swatch's colour at each step's alpha
+    /// over the canvas's checkerboard, transparent at the left, and the
+    /// arrow under it points up at the step of its alpha.
+    fn alpha_slider(&mut self, l: &Layout, k: usize, sw: &Swatch) {
+        let (s, t) = (self.s, self.t);
+        let bar = l.alpha_bar(k);
+        self.ring(bar, t.shadow, t.hilight);
+        let inner = inset(bar, s);
+        let c = sw.color();
+        for i in 0..ALPHA_STEPS {
+            let a = u32::from(step_alpha(i)) << 24;
+            for j in 0..ALPHA_BAR_H - 2 {
+                let (x, y) = (inner.left + i * s, inner.top + j * s);
+                self.fill(rc(x, y, x + s, y + s), over((c & 0x00FF_FFFF) | a, checker_at(i, j)));
+            }
+        }
+        let tip = inner.left + alpha_step(sw.alpha()) * s;
+        for r in 0..5 {
+            let y = bar.bottom + (1 + r) * s;
+            self.fill(rc(tip - r * s, y, tip + (r + 1) * s, y + s), t.text);
+        }
+    }
+}
+
+/// The canvas's checkerboard (`paint_core::render`) at pixel `(x, y)`
+/// of a swatch or a slider at 100%: what shows through a colour less
+/// than opaque.
+fn checker_at(x: i32, y: i32) -> u32 {
+    if (x / CHECKER_CELL + y / CHECKER_CELL) & 1 == 0 { CHECKER_LIGHT } else { CHECKER_DARK }
 }
 
 /// `c` drawn over `under` with its alpha.
@@ -949,6 +1044,47 @@ mod tests {
     }
 
     /// A hidden part gives its room to the canvas; the menu bar stays.
+    #[test]
+    fn opacity_steps_run_from_transparent_to_opaque() {
+        assert_eq!((step_alpha(0), step_alpha(ALPHA_STEPS - 1)), (0, 255));
+        assert_eq!((step_alpha(-5), step_alpha(ALPHA_STEPS + 5)), (0, 255), "clamped");
+        for i in 0..ALPHA_STEPS {
+            assert_eq!(alpha_step(step_alpha(i)), i, "step {i}");
+            if i > 0 {
+                assert!(step_alpha(i) > step_alpha(i - 1), "step {i} rises");
+            }
+        }
+        assert_eq!(alpha_step(0x80), 64, "half opaque is the middle step");
+    }
+
+    /// The sliders sit right of the palette by the current colours' gap,
+    /// level with the swatch rows, a step a pixel at 100% and `s` pixels
+    /// at UI scale `s`; a press anywhere on a slider's row takes it, and a
+    /// drag past its ends holds there.
+    #[test]
+    fn opacity_sliders_lie_beside_the_palette() {
+        for s in [1, 2] {
+            let l = Layout::new(800 * s, 600 * s, s, 20 * s, &Parts::default());
+            let gap = l.swatch(0).left - l.current_colors().right;
+            assert_eq!(l.alpha_bar(0).left - l.swatch(13).right, gap, "scale {s}");
+            for k in 0..2 {
+                let (b, row) = (l.alpha_bar(k), l.swatch(14 * k));
+                assert_eq!(b.top, row.top, "scale {s}, slider {k}");
+                assert_eq!(b.right - b.left, (ALPHA_STEPS + 2) * s, "a frame and a pixel a step");
+                let first = b.left + s;
+                assert_eq!(l.alpha_at(k, first), 0);
+                assert_eq!(l.alpha_at(k, first + s - 1), 0, "a step is s pixels wide");
+                assert_eq!(l.alpha_at(k, first + s), step_alpha(1));
+                assert_eq!(l.alpha_at(k, first + (ALPHA_STEPS - 1) * s), 255);
+                assert_eq!((l.alpha_at(k, 0), l.alpha_at(k, 10_000)), (0, 255));
+                assert_eq!(l.hit(first, b.top, Chooser::Brush), Hit::Alpha(k));
+                assert_eq!(l.hit(first, b.bottom + 2 * s, Chooser::Brush), Hit::Alpha(k), "on the arrow's row");
+            }
+            assert!(l.alpha_bar(0).bottom + 5 * s < l.alpha_bar(1).top, "the first arrow clears the second bar");
+            assert!(l.alpha_bar(1).bottom + 6 * s <= l.colorbox.bottom, "the second arrow fits the box");
+        }
+    }
+
     #[test]
     fn hidden_parts_give_their_room_to_the_canvas() {
         let s = 2;

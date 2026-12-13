@@ -126,6 +126,12 @@ struct App {
     /// A press in the options box is held: moving over other items
     /// chooses them, as jspaint's choosers let the pointer glide.
     option_glide: bool,
+    /// A press on opacity slider `k` is held, the main window holding the
+    /// capture: the pointer sets the alpha wherever it moves.
+    alpha_drag: Option<usize>,
+    /// The opacity slider under the pointer or held: the status bar shows
+    /// its colour's opacity.
+    hover_alpha: Option<usize>,
     /// What the status bar last showed, to repaint it only on change.
     shown_status: chrome::State,
     /// The clock of `Pointer::time` and `Editor::tick`.
@@ -368,6 +374,10 @@ impl App {
             m
         } else if let Some(i) = self.hover_button {
             ToolId::ALL.get(i).map_or(chrome::FIT_DESCRIPTION, |t| t.description()).to_string()
+        } else if let Some(k) = self.hover_alpha {
+            let c = ed.colors();
+            let (button, sw) = if k == 0 { ("left", c.primary) } else { ("right", c.secondary) };
+            format!("Opacity of the {button} button's color: {}%", (u32::from(sw.alpha()) * 100 + 127) / 255)
         } else if self.over_view {
             ed.status().to_string()
         } else {
@@ -788,6 +798,9 @@ enum Then {
     /// The view's zoom changed.
     Zoomed,
     Apply(Response),
+    /// As `Apply`, and the main window takes the capture: a drag of an
+    /// opacity slider began.
+    Hold(Response),
     /// Edit Colors on swatch `.0` for slot `.1` (`edit_swatch`).
     EditSwatch(usize, ColorSlot),
 }
@@ -812,6 +825,13 @@ fn after_chrome(then: Option<Then>) {
     match then {
         Some(Then::Zoomed) => zoomed(),
         Some(Then::Apply(r)) => apply(r),
+        Some(Then::Hold(r)) => {
+            // SAFETY: our own window, outside any borrow of the app; the
+            // WM_CAPTURECHANGED this may send to another window is handled
+            // between borrows.
+            unsafe { SetCapture(main_window()) };
+            apply(r);
+        }
         Some(Then::EditSwatch(i, slot)) => edit_swatch(i, slot),
         None => {}
     }
@@ -861,6 +881,12 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
             let button = if right { Button::Right } else { Button::Left };
             Some(Then::Apply(ed.pick_swatch(i, button, ctrl)))
         }
+        Hit::Alpha(k) => {
+            a.alpha_drag = Some(k);
+            a.hover_alpha = Some(k);
+            let alpha = a.layout.alpha_at(k, x);
+            Some(Then::Hold(a.shared.editor.lock().unwrap().set_alpha(alpha_slot(k), alpha)))
+        }
         Hit::Colors => {
             let mut ed = a.shared.editor.lock().unwrap();
             let c = ed.colors();
@@ -877,11 +903,23 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
     after_chrome(then);
 }
 
-/// The pointer moved over the chrome: the status bar describes the tool
-/// button under it, and a press held in the options box chooses what it
-/// glides over.
+/// The colour opacity slider `k` sets: 0 the primary, 1 the secondary.
+fn alpha_slot(k: usize) -> ColorSlot {
+    if k == 0 { ColorSlot::Primary } else { ColorSlot::Secondary }
+}
+
+/// The pointer moved over the chrome, or anywhere while an opacity
+/// slider is held: the status bar describes the tool button or slider
+/// under it, a press held in the options box chooses what it glides
+/// over, and a held slider follows the pointer.
 fn on_chrome_move(hwnd: HWND, x: i32, y: i32, wp: WPARAM) {
     let then = with_app(|a| {
+        if let Some(k) = a.alpha_drag {
+            let alpha = a.layout.alpha_at(k, x);
+            let r = a.shared.editor.lock().unwrap().set_alpha(alpha_slot(k), alpha);
+            a.refresh_status();
+            return Some(Then::Apply(r));
+        }
         if !a.tracking_main_leave {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -900,6 +938,10 @@ fn on_chrome_move(hwnd: HWND, x: i32, y: i32, wp: WPARAM) {
             Hit::Fit => Some(chrome::TOOLS),
             _ => None,
         };
+        a.hover_alpha = match hit {
+            Hit::Alpha(k) => Some(k),
+            _ => None,
+        };
         a.refresh_status();
         match hit {
             Hit::Option(i) if a.option_glide => choose_option(a, chooser, i),
@@ -915,6 +957,9 @@ fn on_chrome_leave() {
     with_app(|a| {
         a.tracking_main_leave = false;
         a.hover_button = None;
+        if a.alpha_drag.is_none() {
+            a.hover_alpha = None;
+        }
         a.refresh_status();
     });
 }
@@ -1304,7 +1349,15 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             if !menu::mouse(hwnd, msg, lp) {
-                with_app(|a| a.option_glide = false);
+                let held = with_app(|a| {
+                    a.option_glide = false;
+                    a.alpha_drag.take().is_some()
+                });
+                if held == Some(true) {
+                    // SAFETY: no arguments; the WM_CAPTURECHANGED it sends
+                    // finds the drag already ended.
+                    let _ = unsafe { ReleaseCapture() };
+                }
             }
         }
         WM_MOUSEMOVE => {
@@ -1361,7 +1414,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
         }
         WM_TIMER if wp.0 == menu::TIMER_ID => menu::timer(),
-        WM_CAPTURECHANGED => menu::capture_changed(HWND(lp.0 as *mut _)),
+        WM_CAPTURECHANGED => {
+            with_app(|a| a.alpha_drag = None);
+            menu::capture_changed(HWND(lp.0 as *mut _));
+        }
         WM_ACTIVATEAPP => {
             if wp.0 == 0 {
                 menu::cancel();
@@ -1690,6 +1746,8 @@ pub fn run(shared: Arc<Shared>, args: Args, parts: Parts, hwnd_tx: Sender<Target
         hover_button: None,
         tracking_main_leave: false,
         option_glide: false,
+        alpha_drag: None,
+        hover_alpha: None,
         shown_status: chrome::State::default(),
         start: Instant::now(),
         high_surrogate: None,

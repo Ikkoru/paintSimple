@@ -105,8 +105,9 @@ impl Editor {
 
     /// A click on swatch `index` with `button`, Ctrl held or not: sets the
     /// primary colour (left), the secondary (right) or the ternary (Ctrl),
-    /// as jspaint's colour box does. A left click also makes it the swatch
-    /// Edit Colors changes. Nothing for an index past the palette.
+    /// as jspaint's colour box does, keeping the opacity that colour had
+    /// ([`set_alpha`](Self::set_alpha)). A left click also makes it the
+    /// swatch Edit Colors changes. Nothing for an index past the palette.
     pub fn pick_swatch(&mut self, index: usize, button: Button, ctrl: bool) -> Response {
         let Some(&s) = self.colorbox.palette.get(index) else { return Response::default() };
         if button == Button::Left {
@@ -117,7 +118,16 @@ impl Editor {
             (false, Button::Left) => ColorSlot::Primary,
             (false, Button::Right) => ColorSlot::Secondary,
         };
-        let c = self.colors.with(slot, s);
+        let c = self.colors.with(slot, s.with_alpha(self.colors.get(slot).alpha()));
+        self.set_colors(c)
+    }
+
+    /// An opacity slider of the colour box: the colour in `slot` keeps its
+    /// colour bytes and takes alpha `alpha`, which every tool then writes
+    /// as-is (`crate::paint`). Swatch clicks and Edit Colors keep it;
+    /// Pick Color takes the picked pixel's.
+    pub fn set_alpha(&mut self, slot: ColorSlot, alpha: u8) -> Response {
+        let c = self.colors.with(slot, self.colors.get(slot).with_alpha(alpha));
         self.set_colors(c)
     }
 
@@ -148,7 +158,7 @@ impl Editor {
         if !self.colorbox.monochrome {
             self.colorbox.color_palette = self.colorbox.palette.clone();
         }
-        let c = self.colors.with(slot, Swatch::Color(color));
+        let c = self.colors.with(slot, Swatch::Color(color).with_alpha(self.colors.get(slot).alpha()));
         self.set_colors(c)
     }
 
@@ -307,6 +317,33 @@ mod tests {
             assert_eq!(light(&p[i]), (i * 64).div_ceil(28), "{i}");
             assert_eq!(light(&p[ROW + i]), 64 - (i * 64) / 28, "{}", ROW + i);
         }
+    }
+
+    /// The opacity sliders set a colour's alpha only; swatch clicks and
+    /// Edit Colors keep it; the pencil writes the translucent colour
+    /// as-is over an opaque pixel.
+    #[test]
+    fn opacity_is_kept_and_written_as_is() {
+        use super::super::ToolId;
+        use super::super::testing::Rig;
+        let mut t = Rig::new(10, 10);
+        let _ = t.ed.set_alpha(ColorSlot::Primary, 0x80);
+        let _ = t.ed.set_alpha(ColorSlot::Secondary, 0);
+        assert_eq!(t.ed.colors().primary, Swatch::Color(0x8000_0000));
+        assert_eq!(t.ed.colors().secondary, Swatch::Color(0x00FF_FFFF));
+        let _ = t.ed.pick_swatch(16, Button::Left, false);
+        assert_eq!(t.ed.colors().primary, Swatch::Color(0x80FF_0000), "red, still half opaque");
+        let _ = t.ed.pick_swatch(16, Button::Right, false);
+        assert_eq!(t.ed.colors().secondary, Swatch::Color(0x00FF_0000), "red, still transparent");
+        let _ = t.ed.edit_color(16, ColorSlot::Primary, 0xFF00_FF00);
+        assert_eq!(t.ed.colors().primary, Swatch::Color(0x8000_FF00));
+        assert_eq!(t.ed.palette()[16], Swatch::Color(0xFF00_FF00), "the swatch itself stays opaque");
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        t.drag(&[(3, 3)], Button::Left);
+        assert_eq!(t.px(3, 3), 0x8000_FF00, "written, not blended over the white");
+        // A pattern's two colours both take the alpha.
+        let p = Swatch::Pattern(crate::paint::Pattern::new(0xAA, BLACK, WHITE)).with_alpha(0x40);
+        assert_eq!((p.at(0, 0), p.at(1, 0)), (0x4000_0000, 0x40FF_FFFF));
     }
 
     #[test]

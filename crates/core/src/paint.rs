@@ -22,10 +22,11 @@
 //! - **Fill compares all four channels** (`fill`): pixels differing only in
 //!   alpha, or fully transparent pixels differing in their colour bytes,
 //!   are different colours.
-//! - **Opaque documents keep alpha 255 because every colour drawn into them
-//!   is opaque**: the colour box offers opaque colours and the eraser writes
-//!   the opaque background. Nothing here forces alpha; a transparent colour
-//!   reaches an opaque document only if the caller passes one.
+//! - **Opaque documents keep alpha 255 while every colour drawn into them
+//!   is opaque**: the palette's colours are opaque and the eraser writes
+//!   the background colour. Nothing here forces alpha: a colour the colour
+//!   box's opacity sliders made translucent ([`Swatch::with_alpha`]) is
+//!   written as-is into any document, as jspaint writes an `rgba` colour.
 //!
 //! # Patterns
 //!
@@ -58,6 +59,23 @@ impl Swatch {
     /// what jspaint's `get_rgba_from_color` reads from a pattern.
     pub fn color(&self) -> u32 {
         self.at(0, 0)
+    }
+
+    /// The swatch's opacity: the alpha of [`color`](Self::color).
+    pub fn alpha(&self) -> u8 {
+        (self.color() >> 24) as u8
+    }
+
+    /// The swatch with alpha `a` in every colour it has, its colour bytes
+    /// kept: what the colour box's opacity sliders set.
+    pub fn with_alpha(self, a: u8) -> Self {
+        let set = |c: u32| (c & 0x00FF_FFFF) | u32::from(a) << 24;
+        match self {
+            Swatch::Color(c) => Swatch::Color(set(c)),
+            Swatch::Pattern(p) => {
+                Swatch::Pattern(Pattern { dark_color: set(p.dark_color), light_color: set(p.light_color), ..p })
+            }
+        }
     }
 }
 

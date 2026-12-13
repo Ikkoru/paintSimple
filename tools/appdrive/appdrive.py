@@ -146,6 +146,10 @@ DIALOG, TOOL, DROP_LIST = "paintSimple.Dialog", "paintSimple.Tool", "paintSimple
 STATUS_H, COLORBOX_H, SWATCH, SWATCH_LEFT, SWATCH_TOP, SWATCH_COLUMNS = 20, 48, 16, 40, 8, 14
 # `Layout::current_colors`: 32 x 32 at (4, 8) in the colour box.
 CURRENT_COLORS_CENTRE = (4 + 16, 8 + 16)
+# `Layout::alpha_bar`: the opacity sliders right of the palette, level
+# with its rows; inside a one-pixel frame, a step a pixel, step 0
+# transparent and step 128 opaque.
+ALPHA_LEFT, ALPHA_ROW_H, ALPHA_STEPS = SWATCH_LEFT + SWATCH_COLUMNS * SWATCH + 4, 16, 129
 TOOL_BUTTON, TOOL_MARGIN = 25, 3
 # The tool box's order: `ToolId::ALL` in crates/core/src/editor/mod.rs.
 TOOLS = [
@@ -792,6 +796,21 @@ class App:
         for h, (l, t, _, _) in boxes:
             img.paste(capture_window(h), (l - left, t - top))
         return img
+
+    def drag_alpha(self, k, steps, settle=0.2):
+        """Drag opacity slider `k` (0 the left button's colour, 1 the
+        right's) with the left button: pressed at the first of `steps`,
+        moved through the rest, released at the last. A step past either
+        end (below 0, above 128) holds the slider there."""
+        s = self.scale
+        _, ch = client_size(self.main)
+        y = ch - STATUS_H * s - COLORBOX_H * s + (SWATCH_TOP + k * ALPHA_ROW_H + 4) * s
+        xs = [(ALPHA_LEFT + 1 + i) * s for i in steps]
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(xs[0], y))
+        for x in xs[1:]:
+            u32.PostMessageW(self.main, WM_MOUSEMOVE, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(xs[-1], y))
+        time.sleep(settle)
 
     def swap_colors(self, settle=0.1):
         """Click the current-colours area left of the palette, which swaps

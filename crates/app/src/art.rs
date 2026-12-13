@@ -98,11 +98,6 @@ pub static CURSOR_FILL: Sprite = sprite!("cursors/fill-bucket");
 pub static CURSOR_PICKER: Sprite = sprite!("cursors/eye-dropper");
 pub static CURSOR_MAGNIFIER: Sprite = sprite!("cursors/magnifier");
 pub static CURSOR_AIRBRUSH: Sprite = sprite!("cursors/airbrush");
-pub static CURSOR_MOVE: Sprite = sprite!("cursors/move");
-pub static CURSOR_NS: Sprite = sprite!("cursors/ns-resize");
-pub static CURSOR_EW: Sprite = sprite!("cursors/ew-resize");
-pub static CURSOR_NWSE: Sprite = sprite!("cursors/nwse-resize");
-pub static CURSOR_NESW: Sprite = sprite!("cursors/nesw-resize");
 
 #[cfg(test)]
 mod tests {
@@ -133,11 +128,6 @@ mod tests {
             &CURSOR_PICKER,
             &CURSOR_MAGNIFIER,
             &CURSOR_AIRBRUSH,
-            &CURSOR_MOVE,
-            &CURSOR_NS,
-            &CURSOR_EW,
-            &CURSOR_NWSE,
-            &CURSOR_NESW,
         ] {
             assert_eq!((c.w, c.h), (32, 32));
         }

@@ -53,6 +53,14 @@ pub const CHECKER_CELL: i32 = 4;
 pub const GRID_DARK: u32 = 0xFF80_8080;
 pub const GRID_LIGHT: u32 = 0xFFC0_C0C0;
 
+/// The theme's colours in the view: the workspace around the image, and
+/// the canvas's handles, which stand on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewColors {
+    pub workspace: u32,
+    pub canvas_handles: u32,
+}
+
 /// What a frame shows: an image, possibly with layers over it, and marks.
 pub trait Scene {
     fn size(&self) -> (u32, u32);
@@ -122,13 +130,13 @@ fn grid_dot(col: i32, row: i32) -> Option<u32> {
 
 /// Draws the part `r` (view-client pixels) of the canvas view into `out`,
 /// a buffer the size of the view with `stride` pixels per row, as the
-/// module documentation defines it; `bg` is the workspace colour.
-pub fn render_region(scene: &impl Scene, view: &View, r: Rect, bg: u32, out: &mut [u32], stride: usize) {
+/// module documentation defines it, in the theme's `colors`.
+pub fn render_region(scene: &impl Scene, view: &View, r: Rect, colors: ViewColors, out: &mut [u32], stride: usize) {
     let r = r.intersect(&Rect::new(0, 0, view.viewport_w, view.viewport_h));
     if r.is_empty() {
         return;
     }
-    let bg = bg | OPAQUE;
+    let bg = colors.workspace | OPAQUE;
     let (iw, ih) = scene.size();
     let img = view.image_on_screen();
     let (ox, oy) = view.origin();
@@ -238,12 +246,13 @@ pub fn render_region(scene: &impl Scene, view: &View, r: Rect, bg: u32, out: &mu
             }
         }
     }
-    draw_marks(scene.marks(), view, r, out, stride);
+    draw_marks(scene.marks(), view, colors.canvas_handles, r, out, stride);
 }
 
-/// The screen pixels a mark changes, each with how it changes it. Shared
-/// by every presenter, so they agree pixel for pixel.
-pub fn mark_pixels(mark: &Mark, view: &View, mut f: impl FnMut(i32, i32, MarkStyle)) {
+/// The screen pixels a mark changes, each with how it changes it, the
+/// canvas's handles in `canvas_handles`. Shared by every presenter, so
+/// they agree pixel for pixel.
+pub fn mark_pixels(mark: &Mark, view: &View, canvas_handles: u32, mut f: impl FnMut(i32, i32, MarkStyle)) {
     let s = view.ui_scale.max(1);
     match mark {
         Mark::Outline { rect, style } => {
@@ -321,10 +330,11 @@ pub fn mark_pixels(mark: &Mark, view: &View, mut f: impl FnMut(i32, i32, MarkSty
             }
         }
         Mark::Handles { rect, kind } => {
+            let c = if *kind == HandleKind::Canvas { canvas_handles } else { HANDLE_COLOR };
             for (_, h) in handle_rects(*rect, *kind, view) {
                 for y in h.y..h.bottom() {
                     for x in h.x..h.right() {
-                        f(x, y, MarkStyle::Solid(HANDLE_COLOR));
+                        f(x, y, MarkStyle::Solid(c));
                     }
                 }
             }
@@ -365,9 +375,12 @@ pub fn mark_pixels(mark: &Mark, view: &View, mut f: impl FnMut(i32, i32, MarkSty
 /// jspaint's 3 x 3 handles, as Paint draws them.
 pub const HANDLE_SIZE: i32 = 3;
 
-/// Every handle is a solid square in the Classic scheme's highlight colour,
-/// as jspaint paints them (`--Hilight`). jspaint draws the canvas's top
-/// and left handles hollow because they do not drag; here all eight do.
+/// A selection's handles are solid squares in the Classic scheme's
+/// highlight colour, as jspaint paints them (`--Hilight`); the canvas's
+/// are in the theme's [`ViewColors::canvas_handles`], since they stand on
+/// the workspace, which is dark in the dark themes. jspaint draws the
+/// canvas's top and left handles hollow because they do not drag; here
+/// all eight do.
 const HANDLE_COLOR: u32 = 0xFF00_0080;
 
 /// Where the eight handles around image rectangle `rect` are on screen
@@ -391,9 +404,9 @@ pub fn handle_rects(rect: Rect, kind: HandleKind, view: &View) -> [(Handle, Rect
 }
 
 /// Draws `marks` over the view-sized buffer `out`, within `clip`.
-pub fn draw_marks(marks: &[Mark], view: &View, clip: Rect, out: &mut [u32], stride: usize) {
+pub fn draw_marks(marks: &[Mark], view: &View, canvas_handles: u32, clip: Rect, out: &mut [u32], stride: usize) {
     for m in marks {
-        mark_pixels(m, view, |x, y, style| {
+        mark_pixels(m, view, canvas_handles, |x, y, style| {
             if x < clip.x || y < clip.y || x >= clip.right() || y >= clip.bottom() {
                 return;
             }
@@ -411,9 +424,9 @@ pub fn draw_marks(marks: &[Mark], view: &View, clip: Rect, out: &mut [u32], stri
 /// does, for a presenter that draws rectangles. Consecutive pixels of one
 /// style along a row or a column are merged, and so are runs of one width
 /// stacked row on row; a pixel [`mark_pixels`] reports twice stays twice.
-pub fn mark_rects(marks: &[Mark], view: &View, clip: Rect, out: &mut Vec<(Rect, MarkStyle)>) {
+pub fn mark_rects(marks: &[Mark], view: &View, canvas_handles: u32, clip: Rect, out: &mut Vec<(Rect, MarkStyle)>) {
     for m in marks {
-        mark_pixels(m, view, |x, y, style| {
+        mark_pixels(m, view, canvas_handles, |x, y, style| {
             if x < clip.x || y < clip.y || x >= clip.right() || y >= clip.bottom() {
                 return;
             }
@@ -458,7 +471,7 @@ mod tests {
         view.zoom_pct = 300;
         let mut out = vec![0u32; 20 * 12];
         let bg = 0xFF12_3456;
-        render_region(&doc, &view, Rect::new(0, 0, 20, 12), bg, &mut out, 20);
+        render_region(&doc, &view, Rect::new(0, 0, 20, 12), colors(bg), &mut out, 20);
         // 12 columns of image centred in 20; 9 rows and a pad of 2 do not
         // fit in 12, so the rows start at the pad.
         assert_eq!(view.origin(), (4, 2));
@@ -481,18 +494,23 @@ mod tests {
         let mut view = View::new(10, 10, 0);
         view.set_viewport(10, 10);
         let mut out = vec![7u32; 100];
-        render_region(&doc, &view, Rect::new(2, 2, 3, 3), 0, &mut out, 10);
+        render_region(&doc, &view, Rect::new(2, 2, 3, 3), colors(0), &mut out, 10);
         assert_eq!(out[2 * 10 + 2], 0xFFFF_FFFF);
         assert_eq!(out[0], 7);
         assert_eq!(out[5 * 10 + 5], 7);
     }
 
     const BG: u32 = 0xFF12_3456;
+    const CANVAS_HANDLES: u32 = 0xFFAB_CDEF;
+
+    fn colors(workspace: u32) -> ViewColors {
+        ViewColors { workspace, canvas_handles: CANVAS_HANDLES }
+    }
 
     fn render(doc: &Document, view: &View) -> Vec<u32> {
         let (w, h) = (view.viewport_w, view.viewport_h);
         let mut out = vec![0u32; (w * h) as usize];
-        render_region(doc, view, Rect::new(0, 0, w, h), BG, &mut out, w as usize);
+        render_region(doc, view, Rect::new(0, 0, w, h), colors(BG), &mut out, w as usize);
         out
     }
 
@@ -591,6 +609,20 @@ mod tests {
     }
 
     #[test]
+    fn canvas_handles_take_the_theme_colour() {
+        let mut view = View::new(10, 10, 5);
+        view.set_viewport(30, 30);
+        for (kind, want) in [(HandleKind::Canvas, CANVAS_HANDLES), (HandleKind::Selection, HANDLE_COLOR)] {
+            let mut n = 0;
+            mark_pixels(&Mark::Handles { rect: Rect::new(2, 2, 5, 5), kind }, &view, CANVAS_HANDLES, |_, _, s| {
+                assert_eq!(s, MarkStyle::Solid(want), "{kind:?}");
+                n += 1;
+            });
+            assert_eq!(n, 8 * 9, "{kind:?}: eight 3 x 3 squares");
+        }
+    }
+
+    #[test]
     fn outline_marks_change_each_pixel_once() {
         let mut view = View::new(10, 10, 0);
         // Exactly the image at 200%, so it sits at the corner.
@@ -598,7 +630,7 @@ mod tests {
         view.zoom_pct = 200;
         let mut seen = std::collections::HashMap::new();
         let m = Mark::Outline { rect: Rect::new(2, 2, 3, 2), style: MarkStyle::Invert };
-        mark_pixels(&m, &view, |x, y, _| *seen.entry((x, y)).or_insert(0) += 1);
+        mark_pixels(&m, &view, CANVAS_HANDLES, |x, y, _| *seen.entry((x, y)).or_insert(0) += 1);
         assert!(seen.values().all(|&n| n == 1), "no pixel inverted twice");
         // The screen rectangle is 4..10 x 4..8: its ring is 2 * 6 + 2 * 2.
         assert_eq!(seen.len(), 16);
@@ -608,7 +640,7 @@ mod tests {
     /// The colours of a dotted outline's pixels, each given once.
     fn dotted(view: &View, rect: Rect) -> std::collections::HashMap<(i32, i32), u32> {
         let mut seen = std::collections::HashMap::new();
-        mark_pixels(&Mark::DottedOutline { rect }, view, |x, y, style| {
+        mark_pixels(&Mark::DottedOutline { rect }, view, CANVAS_HANDLES, |x, y, style| {
             let MarkStyle::Solid(c) = style else { panic!("{style:?}") };
             assert!(seen.insert((x, y), c).is_none(), "({x},{y}) given twice");
         });
@@ -676,9 +708,9 @@ mod tests {
             let clip = Rect::new(3, 2, 80, 60);
             let base: Vec<u32> = (0..90 * 70u32).map(|i| OPAQUE | i.wrapping_mul(2_654_435_761) >> 8).collect();
             let mut want = base.clone();
-            draw_marks(&marks, &view, clip, &mut want, 90);
+            draw_marks(&marks, &view, CANVAS_HANDLES, clip, &mut want, 90);
             let mut rects = Vec::new();
-            mark_rects(&marks, &view, clip, &mut rects);
+            mark_rects(&marks, &view, CANVAS_HANDLES, clip, &mut rects);
             let mut got = base;
             for (r, style) in &rects {
                 for y in r.y..r.bottom() {
@@ -697,7 +729,7 @@ mod tests {
             // out of this count.
             rects.clear();
             let solid: Vec<Mark> = marks.iter().filter(|m| !matches!(m, Mark::DottedOutline { .. })).cloned().collect();
-            mark_rects(&solid, &view, clip, &mut rects);
+            mark_rects(&solid, &view, CANVAS_HANDLES, clip, &mut rects);
             let pixels: i32 = rects.iter().map(|(r, _)| r.w * r.h).sum();
             assert!(rects.len() * 3 < pixels as usize, "zoom {zoom}: {} rectangles for {pixels} pixels", rects.len());
         }

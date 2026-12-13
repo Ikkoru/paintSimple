@@ -282,7 +282,7 @@ impl Presenter {
                 let epoch = ed.doc().size_epoch();
                 let dirty = ed.doc_mut().take_dirty();
                 self.canvas.upload(&self.ctx, &*ed, epoch, &dirty)?;
-                self.canvas.set_marks(ed.marks(), &view);
+                self.canvas.set_marks(ed.marks(), &view, shared.theme().canvas_handles);
             }
             if view.viewport_w <= 0 || view.viewport_h <= 0 {
                 return Ok(());

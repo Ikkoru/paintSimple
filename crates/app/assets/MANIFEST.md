@@ -24,11 +24,6 @@ py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\crates\app\assets\conver
 | `jspaint/cursors/eye-dropper.png` | `images/cursors/eye-dropper.png` | as above | Cursor: Pick Color |
 | `jspaint/cursors/magnifier.png` | `images/cursors/magnifier.png` | as above | Cursor: Magnifier |
 | `jspaint/cursors/airbrush.png` | `images/cursors/airbrush.png` | as above | Cursor: Airbrush |
-| `jspaint/cursors/move.png` | `images/cursors/move.png` | as above | Cursor: moving a selection or text box |
-| `jspaint/cursors/ns-resize.png` | `images/cursors/ns-resize.png` | as above | Cursor: handles |
-| `jspaint/cursors/ew-resize.png` | `images/cursors/ew-resize.png` | as above | Cursor: handles |
-| `jspaint/cursors/nwse-resize.png` | `images/cursors/nwse-resize.png` | as above | Cursor: handles |
-| `jspaint/cursors/nesw-resize.png` | `images/cursors/nesw-resize.png` | as above | Cursor: handles |
 | `jspaint/icon-16.png` | `images/icons/16x16.png` | MS Paint's Windows 98 program icon, added to jspaint in 49264071 ("new old icon") and d31451cf | Title bar icon, taskbar's small icon |
 | `jspaint/icon-32.png` | `images/icons/32x32.png` | as above | Taskbar's large icon, About box |
 | `jspaint/text-tools.png` | `images/text-tools.png` | MS Paint's Fonts toolbar buttons, from the 2014 capture (jspaint commit dc15a395) | Fonts toolbar: Bold, Italic, Underline |
@@ -37,4 +32,4 @@ py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\crates\app\assets\conver
 | `jspaint/transforms/skew-x.png` | `images/transforms/skew-x.png` | as above | Stretch and Skew dialog |
 | `jspaint/transforms/skew-y.png` | `images/transforms/skew-y.png` | as above | Stretch and Skew dialog |
 
-Not from jspaint: the Zoom To Window button's glyph is this project's own pixel art, defined in [src/chrome.rs](../src/chrome.rs) (`FIT_GLYPH`). The arrow and I-beam pointers are the system's. Other pixel art defined in code: the radio button, its dot, the check mark and the slider thumb in src/draw.rs (98.css, MIT: THIRD-PARTY-NOTICES.md); the caption-button glyphs in src/draw.rs, the menu marks in src/menu.rs and the arrows in src/scrollbar.rs, src/panel.rs and src/draw.rs, drawn after Windows 98's; `SMOOTH_ART` in src/toolwin.rs, drawn for this project (commit 8e781d5).
+Not from jspaint: the Zoom To Window button's glyph is this project's own pixel art, defined in [src/chrome.rs](../src/chrome.rs) (`FIT_GLYPH`). The arrow, I-beam, move and resize pointers are the system's (src/cursor.rs). Other pixel art defined in code: the radio button, its dot, the check mark and the slider thumb in src/draw.rs (98.css, MIT: THIRD-PARTY-NOTICES.md); the caption-button glyphs in src/draw.rs, the menu marks in src/menu.rs and the arrows in src/scrollbar.rs, src/panel.rs and src/draw.rs, drawn after Windows 98's; `SMOOTH_ART` in src/toolwin.rs, drawn for this project (commit 8e781d5).

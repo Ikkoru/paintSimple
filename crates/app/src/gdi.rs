@@ -3,7 +3,7 @@
 //! frame while the GPU device is still being created, and everything when
 //! there is no GPU.
 
-use paint_core::render::{Scene, render_region};
+use paint_core::render::{Scene, ViewColors, render_region};
 use paint_core::{Rect, View};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
@@ -73,7 +73,7 @@ impl GdiPresenter {
     }
 
     /// Renders the view-client rectangle `r` and blits it to `hdc`.
-    pub fn draw(&mut self, hdc: HDC, scene: &impl Scene, view: &View, r: Rect, bg: u32) {
+    pub fn draw(&mut self, hdc: HDC, scene: &impl Scene, view: &View, r: Rect, colors: ViewColors) {
         let r = r.intersect(&Rect::new(0, 0, view.viewport_w, view.viewport_h));
         if r.is_empty() || !self.ensure_size(view.viewport_w, view.viewport_h) {
             return;
@@ -81,7 +81,7 @@ impl GdiPresenter {
         // SAFETY: `bits` points at w*h pixels owned by the DIB section,
         // which lives until free_bitmap; nothing else aliases it here.
         let buf = unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) };
-        render_region(scene, view, r, bg, buf, self.w as usize);
+        render_region(scene, view, r, colors, buf, self.w as usize);
         // SAFETY: both DCs are valid for the duration of the call.
         let _ = unsafe { BitBlt(hdc, r.x, r.y, r.w, r.h, Some(self.memdc), r.x, r.y, SRCCOPY) };
     }

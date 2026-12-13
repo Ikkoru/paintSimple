@@ -494,16 +494,16 @@ impl Logic for ThumbnailLogic {
             return;
         }
         self.buf.resize((w * h) as usize, 0);
-        let bg = p.t.workspace;
+        let colors = p.t.view_colors();
         let buf = &mut self.buf;
         let drawn = crate::ui::with_editor(|ed, view| {
             let tv = thumbnail_view(view, w, h);
-            render_region(&Thumb::new(ed), &tv, Rect::new(0, 0, w, h), bg, buf, w as usize);
+            render_region(&Thumb::new(ed), &tv, Rect::new(0, 0, w, h), colors, buf, w as usize);
         });
         if drawn.is_some() {
             p.put(r.left, r.top, w, h, &self.buf, w as usize);
         } else {
-            p.fill(r, bg);
+            p.fill(r, colors.workspace);
         }
     }
 }

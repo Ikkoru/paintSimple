@@ -153,7 +153,7 @@ pub struct CanvasRenderer {
     rects: Vec<(Rect, MarkStyle)>,
     /// What `rects` was made from: the same marks in the same view give
     /// the same rectangles.
-    rects_for: Option<(View, Vec<Mark>)>,
+    rects_for: Option<(View, u32, Vec<Mark>)>,
     /// The instance buffer and its capacity in instances; it holds
     /// `rects` when `uploaded` is set.
     instances: Option<(ID3D11Buffer, usize)>,
@@ -376,13 +376,13 @@ impl CanvasRenderer {
 
     /// Makes the rectangles of `marks` as `view` shows them, for the next
     /// frame. Called with the scene locked, since the marks belong to it.
-    pub fn set_marks(&mut self, marks: &[Mark], view: &View) {
-        if self.rects_for.as_ref().is_some_and(|(v, m)| v == view && m == marks) {
+    pub fn set_marks(&mut self, marks: &[Mark], view: &View, canvas_handles: u32) {
+        if self.rects_for.as_ref().is_some_and(|(v, h, m)| v == view && *h == canvas_handles && m == marks) {
             return;
         }
         self.rects.clear();
-        mark_rects(marks, view, Rect::new(0, 0, view.viewport_w, view.viewport_h), &mut self.rects);
-        self.rects_for = Some((*view, marks.to_vec()));
+        mark_rects(marks, view, canvas_handles, Rect::new(0, 0, view.viewport_w, view.viewport_h), &mut self.rects);
+        self.rects_for = Some((*view, canvas_handles, marks.to_vec()));
         self.uploaded = false;
     }
 
@@ -521,7 +521,7 @@ mod tests {
     use super::*;
     use paint_core::Document;
     use paint_core::editor::HandleKind;
-    use paint_core::render::render_region;
+    use paint_core::render::{ViewColors, render_region};
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_USAGE_STAGING,
@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(merge_rows(&[r(0, 0, 8, 4), r(0, 8, 8, 4)]), vec![r(0, 0, 8, 4), r(0, 8, 8, 4)]);
     }
 
-    const WORKSPACE: u32 = 0xFF80_8080;
+    const COLORS: ViewColors = ViewColors { workspace: 0xFF80_8080, canvas_handles: 0xFFFF_FFFF };
     const ZOOMS: [u32; 21] =
         [3, 4, 7, 13, 33, 50, 58, 83, 99, 100, 101, 119, 142, 170, 245, 333, 346, 400, 450, 1700, 8000];
 
@@ -680,13 +680,13 @@ mod tests {
         failures: &mut Vec<String>,
     ) {
         let mut want = vec![0u32; t.w * t.h];
-        render_region(scene, view, Rect::new(0, 0, t.w as i32, t.h as i32), WORKSPACE, &mut want, t.w);
+        render_region(scene, view, Rect::new(0, 0, t.w as i32, t.h as i32), COLORS, &mut want, t.w);
         // SAFETY: the target outlives the calls.
         let got = unsafe {
             // Magenta, half transparent: a pixel the passes miss shows.
             ctx.ClearRenderTargetView(&t.rtv, &[1.0, 0.0, 1.0, 0.5]);
-            r.set_marks(scene.marks(), view);
-            r.draw(ctx, &t.rtv, view, WORKSPACE).unwrap();
+            r.set_marks(scene.marks(), view, COLORS.canvas_handles);
+            r.draw(ctx, &t.rtv, view, COLORS.workspace).unwrap();
             t.read(ctx)
         };
         let bad: Vec<usize> = (0..want.len()).filter(|&i| want[i] != got[i]).collect();

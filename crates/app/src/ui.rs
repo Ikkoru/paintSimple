@@ -740,7 +740,7 @@ fn paint_view(hwnd: HWND) {
             return None;
         }
         let ed = a.shared.editor.lock().unwrap();
-        a.gdi.draw(hdc, &*ed, &a.view, to_rect(ps.rcPaint), a.shared.theme().workspace);
+        a.gdi.draw(hdc, &*ed, &a.view, to_rect(ps.rcPaint), a.shared.theme().view_colors());
         a.gdi_frames += 1;
         (a.gdi_frames == 1).then_some((
             a.args.timing_log.is_some(),

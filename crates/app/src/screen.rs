@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 
-use paint_core::render::Scene;
+use paint_core::render::{Scene, ViewColors};
 use paint_core::{Editor, Rect, View};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
@@ -260,8 +260,10 @@ fn paint_bitmap(hwnd: HWND) {
         let r = ps.rcPaint;
         let (view, background) = (b.view, b.background);
         let gdi = &mut b.gdi;
+        // Bare gives no marks, so no handle is drawn in its colour.
+        let colors = ViewColors { workspace: background, canvas_handles: background };
         ui::with_editor(|ed, _| {
-            gdi.draw(hdc, &Bare(ed), &view, Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top), background);
+            gdi.draw(hdc, &Bare(ed), &view, Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top), colors);
         });
     });
     // SAFETY: pairs the BeginPaint above.

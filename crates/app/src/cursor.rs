@@ -1,7 +1,8 @@
-//! The pointer shapes over the canvas: jspaint's cursors (`art`), each
+//! The pointer shapes over the canvas: the tools' cursors (`art`), each
 //! enlarged to the UI scale with nearest-neighbour and made into a Win32
-//! cursor the first time it is shown at that scale. The arrow and the
-//! I-beam are the system's, as in jspaint.
+//! cursor the first time it is shown at that scale. The arrow, the I-beam
+//! and the move and resize pointers are the system's, which follow the
+//! user's pointer size and colour settings.
 //!
 //! The set lives in a thread-local of the UI thread, beside the app state,
 //! so [`show`] can be called while the app state is borrowed.
@@ -14,14 +15,15 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyCursor, HCURSOR, ICONINFO, IDC_ARROW, IDC_IBEAM, LoadCursorW, SetCursor,
+    CreateIconIndirect, DestroyCursor, HCURSOR, ICONINFO, IDC_ARROW, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+    IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, SetCursor,
 };
 
 use crate::art::{self, Sprite};
 
-/// jspaint's cursors and their hotspots (`tools.js`, `Handles.js`,
-/// `OnCanvasSelection.js`), in the order of [`slot`].
-const ART: [(&Sprite, i32, i32); 12] = [
+/// The tools' cursors and their hotspots (jspaint's `tools.js`), in the
+/// order of [`slot`].
+const ART: [(&Sprite, i32, i32); 7] = [
     (&art::CURSOR_PRECISE, 16, 16),
     (&art::CURSOR_PRECISE_DOTTED, 16, 16),
     (&art::CURSOR_PENCIL, 13, 23),
@@ -29,18 +31,19 @@ const ART: [(&Sprite, i32, i32); 12] = [
     (&art::CURSOR_PICKER, 9, 22),
     (&art::CURSOR_MAGNIFIER, 16, 16),
     (&art::CURSOR_AIRBRUSH, 7, 22),
-    (&art::CURSOR_MOVE, 8, 8),
-    (&art::CURSOR_NS, 16, 16),
-    (&art::CURSOR_EW, 16, 16),
-    (&art::CURSOR_NWSE, 16, 16),
-    (&art::CURSOR_NESW, 16, 16),
 ];
 
-/// The index in [`ART`] of a shape drawn from jspaint's art; `None` for
+/// The index in [`ART`] of a shape drawn from the app's art; `None` for
 /// the system's.
 fn slot(c: Cursor) -> Option<usize> {
     Some(match c {
-        Cursor::Arrow | Cursor::IBeam => return None,
+        Cursor::Arrow
+        | Cursor::IBeam
+        | Cursor::Move
+        | Cursor::SizeNS
+        | Cursor::SizeWE
+        | Cursor::SizeNWSE
+        | Cursor::SizeNESW => return None,
         Cursor::Cross => 0,
         Cursor::DottedCross => 1,
         Cursor::Pencil => 2,
@@ -48,11 +51,6 @@ fn slot(c: Cursor) -> Option<usize> {
         Cursor::Picker => 4,
         Cursor::Magnifier => 5,
         Cursor::Airbrush => 6,
-        Cursor::Move => 7,
-        Cursor::SizeNS => 8,
-        Cursor::SizeWE => 9,
-        Cursor::SizeNWSE => 10,
-        Cursor::SizeNESW => 11,
     })
 }
 
@@ -92,7 +90,15 @@ pub fn show(c: Cursor) {
             set.made[i]
         }
         None => {
-            let id = if c == Cursor::IBeam { IDC_IBEAM } else { IDC_ARROW };
+            let id = match c {
+                Cursor::IBeam => IDC_IBEAM,
+                Cursor::Move => IDC_SIZEALL,
+                Cursor::SizeNS => IDC_SIZENS,
+                Cursor::SizeWE => IDC_SIZEWE,
+                Cursor::SizeNWSE => IDC_SIZENWSE,
+                Cursor::SizeNESW => IDC_SIZENESW,
+                _ => IDC_ARROW,
+            };
             // SAFETY: a system cursor; shared, never freed.
             unsafe { LoadCursorW(None, id) }.ok()
         }

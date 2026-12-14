@@ -1,6 +1,7 @@
 r"""Builds tools/art/out/icons.html: every bitmap and glyph paintSimple
-draws, the art in use beside its replacement from sprites.py, each on
-the colour the app draws it on in the chosen theme, at a chosen zoom.
+draws: jspaint's bitmaps beside sprites.py's drawings that replaced them,
+and the art kept, each on the colour the app draws it on in the chosen
+theme, at a chosen zoom.
 
 The theme colours are read from crates/app/src/shared.rs and the glyphs
 drawn in code from the Rust sources, so the page follows the app. The
@@ -9,8 +10,10 @@ this machine's own, which follow its mouse-pointer settings.
 
     py -3 tools/art/page.py
 
-Writes tools/art/out/png (sprites.py's PNGs) and tools/art/out/icons.html;
-out/ is rebuilt each run and holds a CACHEDIR.TAG.
+Writes tools/art/out/png (sprites.py's PNGs, a draft that reaches the
+app only through sprites.py and assets/convert.py) and
+tools/art/out/icons.html; out/ is rebuilt each run and holds a
+CACHEDIR.TAG. jspaint's bitmaps are read from the jspaint clone.
 """
 import base64
 import ctypes
@@ -27,7 +30,10 @@ import sprites
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 SRC = os.path.join(ROOT, "crates", "app", "src")
-OLD = os.path.join(ROOT, "crates", "app", "assets", "jspaint")
+OLD = sprites.JSPAINT_IMAGES
+# Where jspaint keeps each bitmap a page path names, where it differs.
+JSPAINT_PATH = {"tools.png": "classic/tools.png", "options-transparency.png": "classic/options-transparency.png",
+                "icon-16.png": "icons/16x16.png", "icon-32.png": "icons/32x32.png"}
 OUT = os.path.join(HERE, "out")
 NEW = os.path.join(OUT, "png")
 
@@ -35,10 +41,10 @@ THEMES = {"light": "CLASSIC_LIGHT", "dark": "CLASSIC_DARK", "occult": "OCCULT"}
 THEME_NAMES = {"light": "Classic Light", "dark": "Classic Dark", "occult": "Occult"}
 ICON_DIR = {"light": "", "dark": "dark/", "occult": "occult/"}
 
-MS = "Replace: Microsoft's art from MS Paint, as jspaint ships it"
-MS_DARK = "Replace: jspaint's grey version of Microsoft's icon"
-MS_OCCULT = "Replace: jspaint's edit of Microsoft's icon"
-MS_SAME = "Replace: Microsoft's icon, which jspaint's Occult keeps unchanged"
+MS = "Replaced: Microsoft's art from MS Paint, as jspaint ships it"
+MS_DARK = "Replaced: jspaint's grey version of Microsoft's icon"
+MS_OCCULT = "Replaced: jspaint's edit of Microsoft's icon"
+MS_SAME = "Replaced: Microsoft's icon, which jspaint's Occult keeps unchanged"
 JSP = "Keep: jspaint's own drawing (MIT)"
 SYS = "Keep: Windows' own cursor, loaded at run time"
 OWN = "Keep: drawn for paintSimple"
@@ -138,7 +144,8 @@ def build():
     def img(path, base):
         key = ("old:" if base == OLD else "new:") + path
         if key not in images:
-            images[key] = data_uri(Image.open(os.path.join(base, path)).convert("RGBA"))
+            file = JSPAINT_PATH.get(path, path) if base == OLD else path
+            images[key] = data_uri(Image.open(os.path.join(base, file)).convert("RGBA"))
         return key
 
     def per_theme(path, base, dirs=ICON_DIR):
@@ -296,7 +303,7 @@ PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>paintSimple art: in use and replacements</title>
+<title>paintSimple art: replaced and kept</title>
 <style>
   :root { --face: #c0c0c0; --text: #000; --shadow: #808080; --hilight: #fff; --dk: #000; }
   body { margin: 0; background: var(--face); color: var(--text);
@@ -412,7 +419,7 @@ function render() {
     const h = document.createElement("h2"); h.textContent = s.title;
     const n = document.createElement("p"); n.className = "note"; n.textContent = s.note;
     const table = document.createElement("table");
-    table.innerHTML = "<tr><th>Item</th><th>Where</th><th>In use</th><th>Replacement</th><th>Status</th></tr>";
+    table.innerHTML = "<tr><th>Item</th><th>Where</th><th>jspaint's, or kept</th><th>paintSimple's</th><th>Status</th></tr>";
     for (const r of s.rows) {
       const tr = document.createElement("tr");
       const status = typeof r.status === "string" ? r.status : r.status[theme];

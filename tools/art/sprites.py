@@ -1,17 +1,21 @@
-"""paintSimple's own art, drawn to replace jspaint's Microsoft-derived
-bitmaps (crates/app/assets/MANIFEST.md): each function returns a
-pixels.Canvas, and `build` writes them as PNGs laid out like the
-jspaint files they replace, so assets/convert.py can take them.
+"""paintSimple's own art, the bitmaps the app embeds
+(crates/app/assets/MANIFEST.md): each function returns a pixels.Canvas,
+and `build` writes them as PNGs laid out as the chrome's source
+rectangles expect (crates/app/src/art.rs).
 
 The Classic Dark tool icons are made from the classic ones by
 `to_dark`; Occult's are the classic ones recoloured, three subjects
 redrawn (a cauldron, a dagger, an eyeball, after jspaint's ideas), and
 five of jspaint's own Occult drawings kept as they are (KEEP_OCCULT),
-which are MIT with jspaint's code.
+which are MIT with jspaint's code and are read from the jspaint clone
+beside this repository.
 
     py -3 tools/art/sprites.py [OUT_DIR]
 
-OUT_DIR defaults to tools/art/out/png.
+OUT_DIR defaults to crates/app/assets/art, the app's own; then run
+crates/app/assets/convert.py to write the files the app embeds.
+tools/art/page.py builds into tools/art/out/png instead, so a drawing
+can be reviewed before it reaches the app.
 """
 import math
 import os
@@ -22,7 +26,10 @@ from PIL import Image
 
 from pixels import Canvas, dashed, ellipse, line, path, polygon, rect, rod
 
-ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates", "app", "assets", "jspaint")
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP_ART = os.path.normpath(os.path.join(HERE, "..", "..", "crates", "app", "assets", "art"))
+# The jspaint clone (CLAUDE.md), at the commit research/jspaint-map.md maps.
+JSPAINT_IMAGES = os.path.normpath(os.path.join(HERE, "..", "..", "..", "jspaint", "images"))
 
 TOOL_NAMES = ["Free-Form Select", "Select", "Eraser/Color Eraser", "Fill With Color", "Pick Color",
               "Magnifier", "Pencil", "Brush", "Airbrush", "Text", "Line", "Curve", "Rectangle",
@@ -614,7 +621,7 @@ def build(out):
     # red would be a grey too dark for the dark face.
     dark = [to_dark(airbrush(spray="k").image() if i == 8 else im) for i, im in enumerate(classic)]
     sheet(dark).save(os.path.join(out, "dark", "tools.png"))
-    jsp = Image.open(os.path.join(ASSETS, "occult", "tools.png")).convert("RGBA")
+    jsp = Image.open(os.path.join(JSPAINT_IMAGES, "occult", "tools.png")).convert("RGBA")
     occult = [jsp.crop((16 * i, 0, 16 * i + 16, 16)) if i in KEEP_OCCULT else occult_tool(i).image()
               for i in range(16)]
     sheet(occult).save(os.path.join(out, "occult", "tools.png"))
@@ -632,5 +639,4 @@ def build(out):
 
 
 if __name__ == "__main__":
-    here = os.path.dirname(os.path.abspath(__file__))
-    build(sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "out", "png"))
+    build(sys.argv[1] if len(sys.argv) > 1 else APP_ART)

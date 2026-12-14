@@ -4,7 +4,7 @@ paintSimple ports code from the projects below. Source files holding ported code
 
 ## jspaint
 
-Algorithms and behaviour, from https://github.com/1j01/jspaint. Its licence:
+Algorithms and behaviour, from https://github.com/1j01/jspaint, and five of jspaint's Occult tool icons (Free-Form Select, Line, Curve, Polygon, Ellipse in `crates/app/assets/art/occult/tools.png`, from jspaint's `images/occult/tools.png`). Its licence:
 
 ```
 

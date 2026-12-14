@@ -21,16 +21,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::art::{self, Sprite};
 
-/// The tools' cursors and their hotspots (jspaint's `tools.js`), in the
-/// order of [`slot`].
+/// The tools' cursors and their hotspots, in the order of [`slot`]. The
+/// hotspots are where tools/art/sprites.py's `CURSORS` puts each drawing's
+/// point; a test reads that table, so the two cannot drift apart.
 const ART: [(&Sprite, i32, i32); 7] = [
     (&art::CURSOR_PRECISE, 16, 16),
     (&art::CURSOR_PRECISE_DOTTED, 16, 16),
-    (&art::CURSOR_PENCIL, 13, 23),
-    (&art::CURSOR_FILL, 8, 22),
-    (&art::CURSOR_PICKER, 9, 22),
-    (&art::CURSOR_MAGNIFIER, 16, 16),
-    (&art::CURSOR_AIRBRUSH, 7, 22),
+    (&art::CURSOR_PENCIL, 9, 24),
+    (&art::CURSOR_FILL, 21, 25),
+    (&art::CURSOR_PICKER, 9, 25),
+    (&art::CURSOR_MAGNIFIER, 14, 14),
+    (&art::CURSOR_AIRBRUSH, 10, 12),
 ];
 
 /// The index in [`ART`] of a shape drawn from the app's art; `None` for
@@ -227,6 +228,22 @@ mod tests {
             let _ = DeleteDC(dc);
         }
         (w, h, px)
+    }
+
+    /// The hotspots are the points the drawings were made around, as
+    /// tools/art/sprites.py's `CURSORS` gives them.
+    #[test]
+    fn hotspots_are_where_the_drawings_point() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/art/sprites.py");
+        let src = std::fs::read_to_string(path).unwrap();
+        let names = ["precise", "precise-dotted", "pencil", "fill-bucket", "eye-dropper", "magnifier", "airbrush"];
+        for (name, &(_, hx, hy)) in names.iter().zip(&ART) {
+            let key = format!("\"{name}\": ((");
+            let at = src.find(&key).unwrap_or_else(|| panic!("{name} is not in CURSORS")) + key.len();
+            let point: Vec<i32> =
+                src[at..].split(')').next().unwrap().split(',').map(|n| n.trim().parse().unwrap()).collect();
+            assert_eq!(point, [hx, hy], "{name}");
+        }
     }
 
     /// Each cursor is its sprite enlarged pixel for pixel, with the

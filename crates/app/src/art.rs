@@ -1,7 +1,8 @@
-//! The bitmaps the chrome and the pointer shapes are drawn from: jspaint's
-//! Microsoft-derived art, embedded as palette-and-index arrays that
-//! `assets/convert.py` writes from the PNGs, so nothing is decoded at
-//! start-up. `assets/MANIFEST.md` records where each one came from.
+//! The bitmaps the chrome and the pointer shapes are drawn from:
+//! paintSimple's own art (tools/art/sprites.py), embedded as
+//! palette-and-index arrays that `assets/convert.py` writes from the PNGs,
+//! so nothing is decoded at start-up. `assets/MANIFEST.md` records where
+//! each one came from.
 
 use crate::shared::Icons;
 
@@ -43,7 +44,7 @@ impl Sprite {
 
 macro_rules! sprite {
     ($path:literal) => {
-        Sprite::parse(include_bytes!(concat!("../assets/jspaint/", $path, ".idx")))
+        Sprite::parse(include_bytes!(concat!("../assets/art/", $path, ".idx")))
     };
 }
 
@@ -82,8 +83,8 @@ pub fn transparency(icons: Icons) -> &'static Sprite {
 /// The program's icon, 16 x 16 and 32 x 32.
 pub static ICON_16: Sprite = sprite!("icon-16");
 pub static ICON_32: Sprite = sprite!("icon-32");
-/// The Fonts toolbar's Bold, Italic, Underline (and vertical text,
-/// unused) pictures, 16 x 15 each, left to right.
+/// The Fonts toolbar's Bold, Italic and Underline pictures, 16 x 15
+/// each, left to right.
 pub static TEXT_TOOLS: Sprite = sprite!("text-tools");
 /// The Stretch and Skew dialog's pictures, 32 x 32 each.
 pub static STRETCH_X: Sprite = sprite!("transforms/stretch-x");
@@ -116,7 +117,7 @@ mod tests {
         }
         assert_eq!((ICON_16.w, ICON_16.h), (16, 16));
         assert_eq!((ICON_32.w, ICON_32.h), (32, 32));
-        assert_eq!((TEXT_TOOLS.w, TEXT_TOOLS.h), (186, 15));
+        assert_eq!((TEXT_TOOLS.w, TEXT_TOOLS.h), (48, 15));
         for c in [&STRETCH_X, &STRETCH_Y, &SKEW_X, &SKEW_Y] {
             assert_eq!((c.w, c.h), (32, 32));
         }
@@ -138,7 +139,7 @@ mod tests {
     #[test]
     fn sprite_pixels() {
         assert_eq!(TOOLS.at(0, 0), 0);
-        assert_eq!(MAGNIFICATION.at(1, 1), 0xFF00_0000);
+        assert_eq!(MAGNIFICATION.at(3, 1), 0xFF00_0000);
         // Every pixel is opaque or exactly 0, as convert.py promises.
         for t in [&TOOLS, &TOOLS_DARK, &TOOLS_OCCULT] {
             for y in 0..t.h {
@@ -150,13 +151,13 @@ mod tests {
         }
     }
 
-    /// Every bitmap in assets/jspaint has a row in the manifest, which the
-    /// publishing check reads to list the borrowed art still in use.
+    /// Every bitmap in assets/art has a row in the manifest, which records
+    /// where each one came from.
     #[test]
     fn manifest_lists_every_asset() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         let manifest = std::fs::read_to_string(dir.join("MANIFEST.md")).unwrap();
-        let mut stack = vec![dir.join("jspaint")];
+        let mut stack = vec![dir.join("art")];
         let mut seen = 0;
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(d).unwrap() {

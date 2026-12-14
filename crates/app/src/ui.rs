@@ -239,7 +239,7 @@ fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
 
-/// Shows `c` as the pointer: jspaint's cursors at the UI scale (see
+/// Shows `c` as the pointer: the tools' cursors at the UI scale (see
 /// `cursor`). Called over the view or while it has the capture, where no
 /// `WM_SETCURSOR` arrives.
 fn set_cursor(c: Cursor) {

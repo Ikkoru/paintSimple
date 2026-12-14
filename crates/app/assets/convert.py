@@ -1,4 +1,5 @@
-"""Write the `.idx` file the app embeds beside each PNG in jspaint/.
+"""Write the `.idx` file the app embeds beside each PNG in art/, which
+tools/art/sprites.py draws.
 
     py -3 convert.py
 
@@ -13,7 +14,7 @@ Every pixel is either opaque or fully transparent (the script stops on
 any other alpha), and every transparent pixel becomes 0x00000000, so the
 app can test transparency with `alpha == 0` and draw without blending.
 
-The script stops before writing anything while MANIFEST.md and jspaint/
+The script stops before writing anything while MANIFEST.md and art/
 disagree: each PNG needs a row, and each row its PNG. Needs Pillow.
 """
 import pathlib
@@ -23,7 +24,7 @@ import sys
 from PIL import Image
 
 HERE = pathlib.Path(__file__).resolve().parent
-ART = HERE / "jspaint"
+ART = HERE / "art"
 
 
 def manifest_files():

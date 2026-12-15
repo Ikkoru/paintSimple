@@ -236,21 +236,10 @@ def ellipse_tool():
 
 
 def round_rect_tool():
+    """A rectangle with each corner cut at 45 degrees, three pixels deep."""
     c = Canvas(16, 16)
-    c.grid([
-        "....kkkkkkkk....",
-        "..kkggggggggkk..",
-        ".kggggggggggggk.",
-        "kggggggggggggggk",
-        "kggggggggggggggk",
-        "kggggggggggggggk",
-        "kggggggggggggggk",
-        "kggggggggggggggk",
-        "kggggggggggggggk",
-        ".kggggggggggggk.",
-        "..kkggggggggkk..",
-        "....kkkkkkkk....",
-    ], 0, 2)
+    rows = ["...kkkkkkkkkk...", "..kggggggggggk..", ".kggggggggggggk."]
+    c.grid(rows + ["kggggggggggggggk"] * 8 + rows[::-1], 0, 1)
     return c
 
 

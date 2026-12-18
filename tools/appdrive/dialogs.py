@@ -125,9 +125,10 @@ def run(app, out, prefix):
 
     # Tool windows: the history, the thumbnail and, over a text box, the
     # Fonts toolbar with its font list open.
-    # Two strokes: with the white, three colours, so that Black and white
-    # asks for a threshold below.
-    app.pick_color(16)
+    # Two strokes: with the blank (white, black or red by theme), three
+    # colours, so that Black and white asks for a threshold below. Yellow
+    # and teal, since red is Occult's blank.
+    app.pick_color(17)
     app.stroke([(30, 30), (90, 60), (150, 40)])
     app.pick_color(5)
     app.stroke([(30, 80), (150, 90)])

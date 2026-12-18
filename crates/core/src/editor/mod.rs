@@ -106,22 +106,40 @@ impl ToolId {
     /// The status bar's text while the tool is chosen.
     pub fn description(self) -> &'static str {
         match self {
-            ToolId::FreeFormSelect => "Selects a free-form part of the picture to move, copy, or edit.",
-            ToolId::Select => "Selects a rectangular part of the picture to move, copy, or edit.",
-            ToolId::Eraser => "Erases a portion of the picture, using the selected eraser shape.",
-            ToolId::Fill => "Fills an area with the selected drawing color.",
-            ToolId::PickColor => "Picks up a color from the picture for drawing.",
-            ToolId::Magnifier => "Changes the magnification.",
-            ToolId::Pencil => "Draws a free-form line one pixel wide.",
-            ToolId::Brush => "Draws using a brush with the selected shape and size.",
-            ToolId::Airbrush => "Draws using an airbrush of the selected size.",
-            ToolId::Text => "Inserts text into the picture.",
-            ToolId::Line => "Draws a straight line with the selected line width.",
-            ToolId::Curve => "Draws a curved line with the selected line width.",
-            ToolId::Rectangle => "Draws a rectangle with the selected fill style.",
-            ToolId::Polygon => "Draws a polygon with the selected fill style.",
-            ToolId::Ellipse => "Draws an ellipse with the selected fill style.",
-            ToolId::RoundedRectangle => "Draws a rounded rectangle with the selected fill style.",
+            ToolId::FreeFormSelect => "Click and drag to select outline of an area.",
+            ToolId::Select => "Click and drag to select a rectangular area. Hold Shift to select square.",
+            ToolId::Eraser => "Click and drag to erase.",
+            ToolId::Fill => "Left or right click to fill an area with the primary or secondary color.",
+            ToolId::PickColor => "Left or right click to set primary or secondary color.",
+            ToolId::Magnifier => "Left or right click to zoom in or out.",
+            ToolId::Pencil => "Left or right click to draw one-pixel wide with the primary or secondary color.",
+            ToolId::Brush => {
+                "Left or right click to draw using the selected brush with the primary or secondary color."
+            }
+            ToolId::Airbrush => {
+                "Left or right click to draw using the selected airbrush with the primary or secondary color."
+            }
+            ToolId::Text => {
+                "Click and drag to select a rectangular area to insert text in. Hold Shift to select square."
+            }
+            ToolId::Line => {
+                "Left or right click and drag to draw a straight line of the primary or secondary color. Hold Shift to constrain."
+            }
+            ToolId::Curve => {
+                "Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, left click to curve."
+            }
+            ToolId::Rectangle => {
+                "Left or right click and drag to draw a rectangle of the primary or secondary color. Hold Shift to draw a square."
+            }
+            ToolId::Polygon => {
+                "Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click again to continue. Click next to the beginning to complete."
+            }
+            ToolId::Ellipse => {
+                "Left or right click and drag to draw an ellipse of the primary or secondary color. Hold Shift to draw a circle."
+            }
+            ToolId::RoundedRectangle => {
+                "Left or right click and drag to draw a rounded rectangle of the primary or secondary color. Hold Shift to draw a rounded square."
+            }
         }
     }
 
@@ -448,6 +466,9 @@ pub struct Editor {
     /// drops that step no step matches it and the picture counts as
     /// modified until the next save.
     pub(crate) saved: Option<NodeId>,
+    /// What Clear Image fills an opaque picture with in place of the
+    /// background colour: the app's theme colour for a blank picture.
+    pub(crate) blank: Option<u32>,
 }
 
 impl Editor {
@@ -481,6 +502,7 @@ impl Editor {
             canvas: canvas::State::default(),
             colorbox: colors::State::default(),
             saved: None,
+            blank: None,
         };
         ed.saved = Some(ed.history.root());
         ed.marks = ed.collect_marks();

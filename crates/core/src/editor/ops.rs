@@ -257,10 +257,15 @@ impl Editor {
 
     /// Image > Clear Image: the whole picture in the background colour
     /// (transparent in a transparent document), after putting down a
-    /// floating selection, as jspaint's `clear` does.
+    /// floating selection, as jspaint's `clear` does. With a blank colour
+    /// set ([`set_blank`](Self::set_blank)) an opaque picture takes that
+    /// instead.
     pub fn clear_image(&mut self) -> Response {
         let mut r = self.commit_pending();
-        let fill = self.erase_swatch();
+        let fill = match self.blank {
+            Some(c) if !self.transparent => Swatch::Color(c),
+            _ => self.erase_swatch(),
+        };
         let (w, h) = (self.doc.width() as i32, self.doc.height() as i32);
         self.begin();
         let mut paint = Painter::new(&mut self.doc, fill);
@@ -270,6 +275,37 @@ impl Editor {
         self.commit("Clear Image");
         self.picture_changed(&mut r);
         self.finish(r)
+    }
+
+    /// The colour Clear Image fills an opaque picture with; `None` for the
+    /// background colour, as in Paint.
+    pub fn set_blank(&mut self, color: Option<u32>) {
+        self.blank = color;
+    }
+
+    /// Recolours a picture that is still the blank it started as: nothing
+    /// done to it (its first history state, nothing floating, no text)
+    /// and every pixel `from`. Then every pixel becomes `to`, with no
+    /// history step, and true; otherwise nothing changes.
+    pub fn recolor_blank(&mut self, from: u32, to: u32) -> (bool, Response) {
+        let untouched = self.history.node_count() == 1
+            && !self.history.is_open()
+            && !self.has_selection()
+            && !text::has_text(self)
+            && self.doc.pixels().iter().all(|&p| p == from);
+        if !untouched || from == to {
+            return (false, Response::default());
+        }
+        let (w, h) = (self.doc.width(), self.doc.height());
+        let budget = self.history.budget();
+        self.doc = Document::new(w, h, to);
+        self.doc.mark_all_dirty();
+        self.history = History::new(&self.doc, "New", Meta::default());
+        self.history.set_budget(budget);
+        self.saved = Some(self.history.root());
+        let mut r = Response::default();
+        self.picture_changed(&mut r);
+        (true, self.finish(r))
     }
 
     /// The picture's attributes as Image > Attributes shows them.
@@ -452,6 +488,61 @@ impl Editor {
     /// holds that text yet.
     pub fn is_modified(&self) -> bool {
         self.saved != Some(self.history.current()) || text::has_text(self)
+    }
+
+    /// Whether the picture as shown (the floating selection put down)
+    /// differs in its pixels from the state last marked saved: the save
+    /// prompts ask by this. Unlike [`is_modified`](Self::is_modified),
+    /// steps that together change no pixel do not count: a selection
+    /// lifted and left or put back where it was, Clear Image, the eraser
+    /// or a moved selection on a blank picture. A step that is not tile
+    /// deltas (a flip, a resize) counts, as does an unfinished stroke or
+    /// a saved state the history no longer holds.
+    pub fn differs_from_saved(&self) -> bool {
+        if !self.is_modified() {
+            return false;
+        }
+        if text::has_text(self) || self.history.is_open() {
+            return true;
+        }
+        let Some(saved) = self.saved.filter(|&s| self.history.contains(s)) else { return true };
+        let layer = self.select.layer();
+        let shown = |x: i32, y: i32| layer.get(x, y).or_else(|| self.doc.get(x, y)).unwrap_or(0);
+        // Whether tile `t` as shown differs from the saved pixels, which
+        // are the document's XOR `xor` (no `xor`: the document's own).
+        let tile_differs = |t: u32, xor: Option<&[u32]>| {
+            let r = self.doc.tile_rect(t);
+            (0..r.h).any(|dy| {
+                (0..r.w).any(|dx| {
+                    let (x, y) = (r.x + dx, r.y + dy);
+                    let d = xor.map_or(0, |v| v[(dy * r.w + dx) as usize]);
+                    shown(x, y) != self.doc.get(x, y).unwrap_or(0) ^ d
+                })
+            })
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut differs = false;
+        let walked = self.history.for_each_difference(&self.doc, saved, self.history.current(), |t, xor| {
+            seen.insert(t);
+            differs = tile_differs(t, Some(xor));
+            !differs
+        });
+        if walked.is_none() || differs {
+            return true;
+        }
+        // Under the floating selection, where no step changed the
+        // document, the saved pixels are the document's.
+        let r = layer.rect().intersect(&self.doc.bounds());
+        if r.is_empty() {
+            return false;
+        }
+        let (tile, tiles_x) = (crate::document::TILE as i32, self.doc.width().div_ceil(crate::document::TILE));
+        (r.y / tile..=(r.bottom() - 1) / tile).any(|ty| {
+            (r.x / tile..=(r.right() - 1) / tile).any(|tx| {
+                let t = ty as u32 * tiles_x + tx as u32;
+                !seen.contains(&t) && tile_differs(t, None)
+            })
+        })
     }
 
     /// File > Save succeeded: the current step is the saved state. Save
@@ -719,5 +810,78 @@ mod tests {
         assert_eq!((s(150, 100, 0, 0), s(100, 100, 0, 5), s(100, 99, 0, 5)), ("Stretch", "Skew", "Stretch and Skew"));
         let c = StretchSkew { stretch_x: 0, stretch_y: 9000, skew_x: -100, skew_y: 100 }.clamped();
         assert_eq!(c, StretchSkew { stretch_x: 1, stretch_y: 5000, skew_x: -90, skew_y: 90 });
+    }
+
+    #[test]
+    fn a_blank_takes_the_theme_colour_until_touched() {
+        let red = 0xFFFF_0000;
+        let mut t = Rig::new(10, 10);
+        t.ed.set_blank(Some(BLACK));
+        let _ = t.ed.clear_image();
+        assert_eq!(t.ed.doc().pixels(), &[BLACK; 100][..], "Clear Image takes the blank colour");
+        assert!(!t.ed.recolor_blank(BLACK, red).0, "a step was taken");
+        let mut t = Rig::new(10, 10);
+        assert!(!t.ed.recolor_blank(BLACK, red).0, "not all the colour it came from");
+        assert!(t.ed.recolor_blank(WHITE, red).0);
+        assert_eq!(t.ed.doc().pixels(), &[red; 100][..]);
+        assert!(!t.ed.is_modified() && !t.ed.history().can_undo(), "no step");
+        t.ed.set_blank(None);
+        let _ = t.ed.clear_image();
+        assert_eq!(t.ed.doc().pixels(), &[WHITE; 100][..], "without one, the background colour");
+    }
+
+    #[test]
+    fn steps_that_change_no_pixel_need_no_save() {
+        let mut t = Rig::new(200, 150);
+        assert!(!t.ed.differs_from_saved());
+        let _ = t.ed.select_tool(ToolId::FreeFormSelect);
+        t.drag(&[(10, 10), (120, 20), (90, 100), (10, 10)], Button::Left);
+        assert!(t.ed.is_modified() && !t.ed.differs_from_saved(), "a free-form selection, floating");
+        let _ = t.ed.commit_pending();
+        assert!(!t.ed.differs_from_saved(), "and put down");
+        let _ = t.ed.select_tool(ToolId::Select);
+        t.drag(&[(5, 5), (100, 80)], Button::Left);
+        t.drag(&[(50, 40), (150, 120)], Button::Left);
+        let _ = t.ed.commit_pending();
+        assert!(!t.ed.differs_from_saved(), "a blank selection moved");
+        let _ = t.ed.clear_image();
+        let _ = t.ed.select_tool(ToolId::Eraser);
+        t.drag(&[(20, 20), (180, 130)], Button::Left);
+        assert!(!t.ed.differs_from_saved(), "Clear Image and the eraser on white");
+        // Two steps of one repeated delta each, which cancel.
+        let _ = t.ed.set_colors(Colors::solid(BLACK, BLACK, None));
+        let _ = t.ed.clear_image();
+        assert!(t.ed.differs_from_saved(), "cleared to black");
+        let _ = t.ed.set_colors(Colors::solid(BLACK, WHITE, None));
+        let _ = t.ed.clear_image();
+        assert!(!t.ed.differs_from_saved(), "and back to white");
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        t.drag(&[(30, 30), (60, 30)], Button::Left);
+        assert!(t.ed.differs_from_saved(), "a pencil line");
+    }
+
+    #[test]
+    fn a_selection_counts_once_moved_off_its_place() {
+        let mut t = numbered(130, 70);
+        let _ = t.ed.select_all();
+        assert!(!t.ed.differs_from_saved(), "lifted where it was");
+        let _ = t.ed.commit_pending();
+        assert!(!t.ed.differs_from_saved(), "put back");
+        let _ = t.ed.select_tool(ToolId::Select);
+        t.drag(&[(10, 10), (40, 30)], Button::Left);
+        assert!(!t.ed.differs_from_saved(), "lifted: the hole is covered");
+        t.drag(&[(20, 20), (25, 20)], Button::Left);
+        assert!(t.ed.differs_from_saved(), "moved");
+    }
+
+    #[test]
+    fn a_paste_or_a_flip_counts() {
+        let mut t = Rig::new(100, 100);
+        let view = t.view;
+        let _ = t.ed.paste(&view, 1, 1, vec![BLACK]);
+        assert!(t.ed.differs_from_saved(), "a paste over an unchanged document");
+        let mut t = Rig::new(100, 100);
+        let _ = t.ed.flip_rotate(FlipRotate::FlipHorizontal);
+        assert!(t.ed.differs_from_saved(), "a step that is not tile deltas");
     }
 }

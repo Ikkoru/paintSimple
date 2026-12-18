@@ -1730,7 +1730,7 @@ mod tests {
         let (sx, sy) = item(&m, 0, "Save");
         assert_eq!(m.hover(sx, sy, &env).timer, Timer::Start);
         assert_eq!(hot_label(&m, 0).as_deref(), Some("Save"));
-        assert_eq!(m.status(), Some("Saves the active document."));
+        assert_eq!(m.status(), Some("Saves current image."));
         m.press(sx, sy, &env);
         assert_eq!(m.release(sx, sy, &env).run, Some(Command::Save));
         assert!(!m.active && m.popups.is_empty() && m.status().is_none());
@@ -1824,19 +1824,19 @@ mod tests {
         assert_eq!(m.popups[1].y + FRAME, m.popups[0].y + m.popups[0].geom.rows[m.popups[1].parent.unwrap()].0);
         // Across another item and on into the submenu: it stays open and
         // its item stays highlighted.
-        let (vx, vy) = item(&m, 0, "View Bitmap");
+        let (vx, vy) = item(&m, 0, "Fullscreen Image");
         m.hover(vx, vy, &env);
         let (gx, gy) = item(&m, 1, "Show Grid");
         m.hover(gx, gy, &env);
         assert_eq!(hot_label(&m, 0).as_deref(), Some("Zoom"));
         m.timer(&env);
         assert_eq!(m.popups.len(), 2);
-        assert_eq!(m.status(), Some("Shows or hides the grid."));
+        assert_eq!(m.status(), Some("Shows or hides grid."));
         // Resting on another item closes it.
         m.hover(vx, vy, &env);
         m.timer(&env);
         assert_eq!(m.popups.len(), 1);
-        assert_eq!(hot_label(&m, 0).as_deref(), Some("View Bitmap"));
+        assert_eq!(hot_label(&m, 0).as_deref(), Some("Fullscreen Image"));
         // A click on a submenu item opens it at once.
         m.press(zx, zy, &env);
         assert_eq!(m.popups.len(), 2);
@@ -1863,7 +1863,7 @@ mod tests {
         m.hover(1500, 1200, &env);
         assert_eq!(hot_label(&m, 0).as_deref(), Some("Zoom"), "the path to the open submenu stays");
         assert_eq!(m.popups[1].hot, None);
-        assert_eq!(m.status(), Some("Zooms the picture."));
+        assert_eq!(m.status(), Some("Zooms image."));
     }
 
     #[test]

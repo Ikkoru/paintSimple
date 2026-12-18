@@ -16,7 +16,7 @@ For each monitor:
   the bar and the popup windows, then with Alt, F10, mnemonics, arrows
   and Enter. After each the menus must be closed. Where the effect shows,
   it is checked (`make_checks`): the parts of the window View hides, the zoom
-  (by the scroll bars it brings), fullscreen, View Bitmap, undo, the
+  (by the scroll bars it brings), fullscreen, Fullscreen Image, undo, the
   selection, the image commands, check marks and the theme. A command
   whose effect is another module's (a dialog, a file, the clipboard)
   must at least run: a window it opens is closed again. Commands that
@@ -491,7 +491,7 @@ ORDER = [
     "ZoomLarge", "ShowGrid", "ShowGrid", "ZoomNormal", "ZoomLarge", "ZoomToWindow", "ZoomNormal",
     "Fullscreen", "Fullscreen", "ViewBitmap",
     "Theme(ThemeId::ClassicDark)", "Theme(ThemeId::Occult)", "Theme(ThemeId::ClassicLight)",
-    "LowLatency", "LowLatency",
+    "ThemeBlank", "ThemeBlank", "LowLatency", "LowLatency",
     "New", "Open", "Save", "SaveAs", "History", "Paste", "CopyTo", "PasteFrom", "ZoomCustom",
     "FlipRotate", "StretchSkew", "Attributes", "EditColors", "GetColors", "SaveColors", "About",
     "Cut", "Copy", "Integration", "HidePaintEdit",

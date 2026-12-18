@@ -650,7 +650,7 @@ pub(crate) fn down(ed: &mut Editor, _view: &mut View, p: Pointer, _button: Butto
 pub(crate) fn drag(ed: &mut Editor, _view: &mut View, p: Pointer, press: Press, r: &mut Response) {
     match ed.text.drag {
         Some(Drag::Create { start, .. }) => {
-            let rect = drag_rect(ed, start, p.pos());
+            let rect = drag_rect(ed, start, super::shapes::box_corner(start, p));
             ed.text.drag = Some(Drag::Create { start, rect, moved: true });
         }
         Some(Drag::Move { grab, .. }) => {
@@ -696,7 +696,7 @@ pub(crate) fn up(ed: &mut Editor, view: &mut View, p: Pointer, press: Press, r: 
     if let Some(Drag::Create { start, .. }) = ed.text.drag.take() {
         // A click makes no box: jspaint wants more than one pixel each
         // way.
-        let rect = drag_rect(ed, start, p.pos());
+        let rect = drag_rect(ed, start, super::shapes::box_corner(start, p));
         if rect.w > 1 && rect.h > 1 {
             open(ed, rect, String::new(), r);
         }
@@ -1066,6 +1066,13 @@ mod tests {
         t.drag(&[(10, 10)], Button::Left);
         assert!(t.ed.text.open.is_none(), "a click makes no box");
         assert!(box_marks(&t).is_empty());
+
+        let shift = Mods { shift: true, ..Default::default() };
+        let _ = t.down_with(100, 80, Button::Left, shift);
+        let _ = t.move_with(10, 10, shift);
+        let _ = t.up_with(10, 10, Button::Left, shift);
+        assert_eq!(tb(&t).rect, Rect::new(30, 10, 71, 71), "Shift: a square, the shorter side winning");
+        let _ = t.ed.commit_pending();
 
         let r = t.down(80, 40, Button::Left);
         assert_eq!(r.capture, Some(true));

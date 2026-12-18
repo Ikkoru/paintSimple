@@ -43,7 +43,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from appdrive import (  # noqa: E402
-    DIALOG, TOOL, TOOLS, VK_ESCAPE, VK_F11, VK_RETURN, App, capture_window, lparam, monitors, u32,
+    DIALOG, TOOL, TOOLS, VK_ESCAPE, VK_F11, VK_RETURN, App, capture_window, lparam, monitors, u32, window_rect,
 )
 
 WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_LBUTTONUP, WM_SYSCOMMAND = 0x00A1, 0x00A3, 0x0202, 0x0112
@@ -205,6 +205,75 @@ def panning(run):
         drag(WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, (380 * s, 290 * s), (420 * s, 290 * s))
         (_, n3) = inked()
         run.check("With Space released a left drag draws", n3 > n2, f"ink {n2} -> {n3}")
+    finally:
+        app.close()
+
+
+def view_bitmap_scrolls(run):
+    """View Bitmap on a picture larger than the monitor: the wheel and
+    Shift+wheel scroll it, a middle-drag and Space with a left drag pan it
+    and leave it open, and a plain click closes it."""
+    WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0100, 0x0101, 0x0200, 0x0201, 0x0202
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL, VK_SPACE = 0x0207, 0x0208, 0x020A, 0x20
+    MK_LBUTTON, MK_MBUTTON, MK_SHIFT = 0x0001, 0x0010, 0x0004
+    BITMAP = "paintSimple.ViewBitmap"
+    app = App(run.exe, monitor=run.monitor, args=("--size", "5000x3000"))
+    try:
+        app.pick_color(16)
+        app.stroke([(100, 100), (140, 100)])
+        ink = pixel(app, 120, 100)
+        app.key(ord("F"), ctrl=True)
+        bm = app.wait_window(BITMAP)
+
+        # An axis the picture fits along does not scroll: it is centred.
+        l, t, r, b = window_rect(bm)
+        sw, sh = r - l, b - t
+        fits = (5000 <= sw, 3000 <= sh)
+        ox, oy = ((sw - 5000) // 2 if fits[0] else 0), ((sh - 3000) // 2 if fits[1] else 0)
+
+        def at(dx, dy):
+            # The stroke's first pixel once scrolled to the top left and
+            # panned by (dx, dy) along the axes that scroll.
+            return (100 + ox + (0 if fits[0] else dx), 100 + oy + (0 if fits[1] else dy))
+
+        def first_ink():
+            img = capture_window(bm).convert("RGB")
+            w, h = img.size
+            for y in range(0, min(h, oy + 400)):
+                for x in range(0, min(w, ox + 400)):
+                    if img.getpixel((x, y)) == ink:
+                        return (x, y)
+            return None
+
+        def drag(down, held, a, b):
+            u32.PostMessageW(bm, down, held, lparam(*a))
+            for t in (0.5, 1.0):
+                p = (round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t))
+                u32.PostMessageW(bm, WM_MOUSEMOVE, held, lparam(*p))
+            u32.PostMessageW(bm, down + 1, 0, lparam(*b))
+            time.sleep(0.4)
+
+        run.check("View Bitmap opens on the picture's middle", first_ink() is None, "the stroke at the top left is off screen")
+        for _ in range(40):
+            u32.PostMessageW(bm, WM_MOUSEWHEEL, 120 << 16, 0)
+            u32.PostMessageW(bm, WM_MOUSEWHEEL, (120 << 16) | MK_SHIFT, 0)
+        time.sleep(0.5)
+        p = first_ink()
+        run.check("The wheel and Shift+wheel scroll it to the top left", p == at(0, 0), f"stroke at {p}, want {at(0, 0)}")
+        drag(WM_MBUTTONDOWN, MK_MBUTTON, (500, 500), (450, 460))
+        p = first_ink()
+        run.check("A middle-drag pans it", p == at(-50, -40), f"stroke at {p}, want {at(-50, -40)}")
+        u32.PostMessageW(app.main, WM_KEYDOWN, VK_SPACE, 1)
+        time.sleep(0.2)
+        drag(WM_LBUTTONDOWN, MK_LBUTTON, (450, 460), (480, 490))
+        u32.PostMessageW(app.main, WM_KEYUP, VK_SPACE, 1 | (3 << 30))
+        time.sleep(0.3)
+        p = first_ink()
+        run.check("Space and a left drag pan it, and it stays open", p == at(-20, -10) and u32.IsWindow(bm), f"stroke at {p}, want {at(-20, -10)}")
+        u32.PostMessageW(bm, WM_LBUTTONDOWN, MK_LBUTTON, lparam(10, 10))
+        u32.PostMessageW(bm, WM_LBUTTONUP, 0, lparam(10, 10))
+        time.sleep(0.4)
+        run.check("A click closes it", not u32.IsWindow(bm))
     finally:
         app.close()
 
@@ -411,7 +480,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, panning, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

@@ -141,7 +141,7 @@ pub(crate) fn drag(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press,
     match &mut ed.select.action {
         Action::None => {}
         Action::Band { start, rect, moved } => {
-            *rect = band(*start, p.pos(), w, h);
+            *rect = band(*start, super::shapes::box_corner(*start, p), w, h);
             *moved = true;
         }
         Action::Trail { points, x0, y0, x1, y1 } => {
@@ -1118,6 +1118,16 @@ mod tests {
         assert_eq!(name(&t), "Move Selection");
         let parent = t.ed.history().parent(t.ed.history().current()).unwrap();
         assert_eq!(t.ed.history().name(parent), "Stamp Selection");
+    }
+
+    #[test]
+    fn shift_makes_the_selection_square() {
+        let mut t = numbered(30, 30);
+        let _ = t.ed.select_tool(ToolId::Select);
+        let _ = t.down_with(2, 2, LEFT, SHIFT);
+        let _ = t.move_with(12, 6, SHIFT);
+        let _ = t.up_with(12, 6, LEFT, SHIFT);
+        assert_eq!(floating(&t), Some(Rect::new(2, 2, 5, 5)));
     }
 
     #[test]

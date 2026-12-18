@@ -57,6 +57,7 @@ pub enum Command {
     // Extras.
     Theme(ThemeId),
     LowLatency,
+    ThemeBlank,
     Integration,
     HidePaintEdit,
     About,
@@ -92,120 +93,112 @@ const fn cmd(label: &'static str, shortcut: &'static str, command: Command, desc
     Item::Command { label, shortcut, command, description }
 }
 
-pub const RECENT_DESCRIPTION: &str = "Opens this document.";
+pub const RECENT_DESCRIPTION: &str = "Opens this image.";
 
 const FILE: &[Item] = &[
-    cmd("&New", "Ctrl+N", Command::New, "Creates a new document."),
-    cmd("&Open...", "Ctrl+O", Command::Open, "Opens an existing document."),
-    cmd("&Save", "Ctrl+S", Command::Save, "Saves the active document."),
-    cmd("Save &As...", "Ctrl+Shift+S", Command::SaveAs, "Saves the active document with a new name."),
+    cmd("&New", "Ctrl+N", Command::New, "Creates new image."),
+    cmd("&Open...", "Ctrl+O", Command::Open, "Opens an existing image."),
+    cmd("&Save", "Ctrl+S", Command::Save, "Saves current image."),
+    cmd("Save &As...", "Ctrl+Shift+S", Command::SaveAs, "Saves a copy of current image with a new name."),
     Item::Separator,
     Item::RecentFiles,
     cmd("E&xit", "Alt+F4", Command::Exit, "Quits Paint."),
 ];
 
 const EDIT: &[Item] = &[
-    cmd("&Undo", "Ctrl+Z", Command::Undo, "Undoes the last action."),
-    cmd("&Repeat", "F4", Command::Repeat, "Redoes the previously undone action."),
+    cmd("&Undo", "Ctrl+Z", Command::Undo, "Undoes last action."),
+    cmd("&Repeat", "F4", Command::Repeat, "Redoes previously undone action."),
     cmd(
         "&History",
         "Ctrl+Shift+Y",
         Command::History,
-        "Shows the document history and lets you navigate to states not accessible with Undo or Repeat.",
+        "Shows document history and lets you navigate to states not accessible with Undo or Repeat.",
     ),
     Item::Separator,
-    cmd("Cu&t", "Ctrl+X", Command::Cut, "Cuts the selection and puts it on the Clipboard."),
-    cmd("&Copy", "Ctrl+C", Command::Copy, "Copies the selection and puts it on the Clipboard."),
-    cmd("&Paste", "Ctrl+V", Command::Paste, "Inserts the contents of the Clipboard."),
-    cmd("C&lear Selection", "Del", Command::ClearSelection, "Deletes the selection."),
+    cmd("Cu&t", "Ctrl+X", Command::Cut, "Cuts selection and puts it in the Clipboard."),
+    cmd("&Copy", "Ctrl+C", Command::Copy, "Copies selection and puts it in the Clipboard."),
+    cmd("&Paste", "Ctrl+V", Command::Paste, "Inserts contents of the Clipboard."),
+    cmd("C&lear Selection", "Del", Command::ClearSelection, "Deletes selection."),
     cmd("Select &All", "Ctrl+A", Command::SelectAll, "Selects everything."),
     Item::Separator,
-    cmd("C&opy To...", "", Command::CopyTo, "Copies the selection to a file."),
-    cmd("Paste &From...", "", Command::PasteFrom, "Pastes a file into the selection."),
+    cmd("C&opy To...", "", Command::CopyTo, "Saves selection to a new file."),
+    cmd("Paste &From...", "", Command::PasteFrom, "Pastes file into the selection."),
 ];
 
 const ZOOM: &[Item] = &[
-    cmd("&Normal Size", "Ctrl+PgUp", Command::ZoomNormal, "Zooms the picture to 100%."),
-    cmd("&Large Size", "Ctrl+PgDn", Command::ZoomLarge, "Zooms the picture to 400%."),
-    cmd("Zoom To &Window", "", Command::ZoomToWindow, "Zooms the picture to fit within the view."),
-    cmd("C&ustom...", "", Command::ZoomCustom, "Zooms the picture."),
+    cmd("&Normal Size", "Ctrl+PgUp", Command::ZoomNormal, "Zooms image to 100%."),
+    cmd("&Large Size", "Ctrl+PgDn", Command::ZoomLarge, "Zooms image to 400%."),
+    cmd("Zoom To &Window", "", Command::ZoomToWindow, "Zooms image to fit within the view."),
+    cmd("C&ustom...", "", Command::ZoomCustom, "Zooms image."),
     Item::Separator,
-    cmd("Show &Grid", "Ctrl+G", Command::ShowGrid, "Shows or hides the grid."),
-    cmd("Show T&humbnail", "", Command::ShowThumbnail, "Shows or hides the thumbnail view of the picture."),
+    cmd("Show &Grid", "Ctrl+G", Command::ShowGrid, "Shows or hides grid."),
+    cmd("Show T&humbnail", "", Command::ShowThumbnail, "Shows or hides thumbnail view of the image."),
 ];
 
 const VIEW: &[Item] = &[
-    cmd("&Tool Box", "Ctrl+T", Command::ToolBox, "Shows or hides the tool box."),
-    cmd("&Color Box", "Ctrl+L", Command::ColorBox, "Shows or hides the color box."),
-    cmd("&Status Bar", "", Command::StatusBar, "Shows or hides the status bar."),
-    cmd("T&ext Toolbar", "", Command::TextToolbar, "Shows or hides the text toolbar."),
+    cmd("&Tool Box", "Ctrl+T", Command::ToolBox, "Shows or hides tool box."),
+    cmd("&Color Box", "Ctrl+L", Command::ColorBox, "Shows or hides color box."),
+    cmd("&Status Bar", "", Command::StatusBar, "Shows or hides status bar."),
+    cmd("T&ext Toolbar", "", Command::TextToolbar, "Shows or hides text toolbar."),
     Item::Separator,
-    Item::Submenu { label: "&Zoom", items: ZOOM, description: "Zooms the picture." },
-    cmd("&View Bitmap", "Ctrl+F", Command::ViewBitmap, "Displays the entire picture."),
-    cmd("&Fullscreen", "F11", Command::Fullscreen, "Makes the application take up the entire screen."),
+    Item::Submenu { label: "&Zoom", items: ZOOM, description: "Zooms image." },
+    cmd("Fullscreen &Image", "Ctrl+F", Command::ViewBitmap, "Makes image take up the entire screen."),
+    cmd("&Fullscreen Paint", "F11", Command::Fullscreen, "Makes paintSimple take up the entire screen."),
 ];
 
 const IMAGE: &[Item] = &[
-    cmd("&Flip/Rotate...", "Ctrl+R", Command::FlipRotate, "Flips or rotates the picture or a selection."),
-    cmd("&Stretch/Skew...", "Ctrl+W", Command::StretchSkew, "Stretches or skews the picture or a selection."),
-    cmd("&Invert Colors", "Ctrl+I", Command::InvertColors, "Inverts the colors of the picture or a selection."),
-    cmd("&Attributes...", "Ctrl+E", Command::Attributes, "Changes the attributes of the picture."),
-    cmd("&Clear Image", "Ctrl+Shift+N", Command::ClearImage, "Clears the picture."),
-    cmd("&Draw Opaque", "", Command::DrawOpaque, "Makes the current selection either opaque or transparent."),
+    cmd("&Flip/Rotate...", "Ctrl+R", Command::FlipRotate, "Flips or rotates image or selection."),
+    cmd("&Stretch/Skew...", "Ctrl+W", Command::StretchSkew, "Stretches or skews image or selection."),
+    cmd("&Invert Colors", "Ctrl+I", Command::InvertColors, "Inverts colors of the image or a selection."),
+    cmd("&Attributes...", "Ctrl+E", Command::Attributes, "Changes attributes of the image."),
+    cmd("&Clear Image", "Ctrl+Shift+N", Command::ClearImage, "Deletes image."),
+    cmd("&Draw Opaque", "", Command::DrawOpaque, "Makes current selection either opaque or transparent."),
 ];
 
 const COLORS: &[Item] = &[
-    cmd("&Edit Colors...", "", Command::EditColors, "Creates a new color."),
-    cmd("&Get Colors...", "", Command::GetColors, "Uses a previously saved palette of colors."),
-    cmd("&Save Colors...", "", Command::SaveColors, "Saves the current palette of colors to a file."),
+    cmd("&Edit Colors...", "", Command::EditColors, "Creates new color."),
+    cmd("&Get Colors...", "", Command::GetColors, "Uses previously saved palette of colors."),
+    cmd("&Save Colors...", "", Command::SaveColors, "Saves current palette of colors to a file."),
     Item::Separator,
     cmd(
         "&Blend Transparency",
         "",
         Command::BlendTransparency,
-        "Lays translucent colors over the picture instead of replacing it.",
+        "Lays translucent colors over image instead of replacing it.",
     ),
 ];
 
 const THEMES: &[Item] = &[
-    cmd(
-        "&Classic Light",
-        "",
-        Command::Theme(ThemeId::ClassicLight),
-        "Makes paintSimple look like MS Paint from Windows 98.",
-    ),
-    cmd(
-        "Classic &Dark",
-        "",
-        Command::Theme(ThemeId::ClassicDark),
-        "Makes paintSimple look like MS Paint from Windows 98, with a dark color scheme.",
-    ),
+    cmd("&Classic Light", "", Command::Theme(ThemeId::ClassicLight), "Appearance of MS Paint from Windows 98."),
+    cmd("Classic &Dark", "", Command::Theme(ThemeId::ClassicDark), "Appearance of MS Paint from Windows 98, but dark."),
     cmd("&Occult", "", Command::Theme(ThemeId::Occult), "Starts the ritual."),
+    Item::Separator,
+    cmd(
+        "&Blank Image in Theme Color",
+        "",
+        Command::ThemeBlank,
+        "Makes new and cleared images white, black or red to match the theme.",
+    ),
 ];
 
 const EXTRAS: &[Item] = &[
     Item::Submenu { label: "&Themes", items: THEMES, description: "Changes how paintSimple looks." },
-    cmd(
-        "&Low-Latency Drawing",
-        "",
-        Command::LowLatency,
-        "Shows drawing up to a screen refresh sooner where the screen allows it; a change can show a seam for one refresh.",
-    ),
+    cmd("&Low-Latency Drawing", "", Command::LowLatency, "Shows changes faster; Turn off on weaker machines."),
     Item::Separator,
     cmd(
         "&Add To Explorer",
         "",
         Command::Integration,
-        "Adds Edit and Open With entries for images to File Explorer for this user, or removes them again.",
+        "Adds or removes \"Edit with paintSimple\" to File Explorer's context menu.",
     ),
     cmd(
         "&Hide \"Edit with Paint\"",
         "",
         Command::HidePaintEdit,
-        "Hides Windows 11 Paint's Edit with Paint entry from File Explorer's menus, or shows it again.",
+        "Removes or adds back default \"Edit with Paint\" from File Explorer's menu.",
     ),
     Item::Separator,
-    cmd("A&bout paintSimple", "", Command::About, "Displays information about this application."),
+    cmd("A&bout paintSimple", "", Command::About, "Displays information about paintSimple."),
 ];
 
 /// The menu bar, left to right.

@@ -52,7 +52,9 @@ fn main() {
     // runs while the window is created.
     let settings = files::start(&args);
     let (w, h) = args.size;
-    let mut editor = Editor::new(Document::new(w, h, 0xFFFF_FFFF), Box::new(text::GdiText::new()));
+    let blank = ui::blank_color(settings.theme, settings.theme_blank);
+    let mut editor = Editor::new(Document::new(w, h, blank), Box::new(text::GdiText::new()));
+    editor.set_blank(settings.theme_blank.then_some(blank));
     editor.history_mut().set_budget(history_budget());
     if let Some(p) = settings.palette.clone() {
         let _ = editor.set_palette(p);
@@ -63,6 +65,7 @@ fn main() {
     let shared = Arc::new(Shared::new(editor, view));
     shared.set_theme(settings.theme);
     shared.low_latency.store(settings.low_latency, std::sync::atomic::Ordering::Relaxed);
+    shared.theme_blank.store(settings.theme_blank, std::sync::atomic::Ordering::Relaxed);
 
     // Start the GPU device now so its creation overlaps window creation.
     let (hwnd_tx, hwnd_rx) = mpsc::channel();

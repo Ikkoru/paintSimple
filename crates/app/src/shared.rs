@@ -71,6 +71,8 @@ pub struct Shared {
     /// frame torn, without waiting for vblank, when the view has not moved
     /// since the last frame (see `flip`).
     pub low_latency: AtomicBool,
+    /// Extras > Themes > Blank Image in Theme Color.
+    pub theme_blank: AtomicBool,
     /// The chosen [`ThemeId`]; the render thread reads the workspace
     /// colour from it.
     theme: AtomicU8,
@@ -86,6 +88,7 @@ impl Shared {
             quit: AtomicBool::new(false),
             present_mode: AtomicU32::new(PresentMode::Unknown as u32),
             low_latency: AtomicBool::new(true),
+            theme_blank: AtomicBool::new(true),
             theme: AtomicU8::new(ThemeId::ClassicLight as u8),
         }
     }

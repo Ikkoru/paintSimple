@@ -395,7 +395,7 @@ impl App {
         } else if let Some(k) = self.hover_alpha {
             let c = ed.colors();
             let (button, sw) = if k == 0 { ("left", c.primary) } else { ("right", c.secondary) };
-            format!("Opacity of the {button} button's color: {}%", (u32::from(sw.alpha()) * 100 + 127) / 255)
+            format!("Opacity of {button} mouse button's color: {}%", (u32::from(sw.alpha()) * 100 + 127) / 255)
         } else if self.over_view {
             ed.status().to_string()
         } else {
@@ -663,6 +663,26 @@ fn zoomed() {
     }
 }
 
+/// Pixels one wheel notch scrolls along x (Shift+wheel, the tilt wheel)
+/// or y, at UI scale `scale` in a view `viewport` pixels long that way:
+/// the lines or characters Windows' mouse settings give, or the whole
+/// viewport for their "one screen at a time".
+pub(crate) fn notch_px(along_x: bool, viewport: i32, scale: i32) -> i32 {
+    let mut per_notch = 3u32;
+    let action = if along_x { SPI_GETWHEELSCROLLCHARS } else { SPI_GETWHEELSCROLLLINES };
+    // SAFETY: the call writes one u32 into `per_notch`.
+    let _ = unsafe {
+        SystemParametersInfoW(action, 0, Some((&raw mut per_notch).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
+    };
+    // "One screen per notch" is reported as u32::MAX.
+    if per_notch == u32::MAX { viewport } else { per_notch as i32 * WHEEL_LINE * scale }
+}
+
+/// The UI scale of the main window.
+pub(crate) fn scale() -> i32 {
+    with_app(|a| a.scale).unwrap_or(1)
+}
+
 fn on_wheel(wp: WPARAM, lp: LPARAM, horizontal: bool) {
     let delta = hiword(wp.0) as i16 as i32;
     let keys = wp.0 & 0xFFFF;
@@ -690,19 +710,8 @@ fn on_wheel(wp: WPARAM, lp: LPARAM, horizontal: bool) {
         return;
     }
     let along_x = horizontal || keys & MK_SHIFT != 0;
-    let mut per_notch = 3u32;
-    let action = if along_x { SPI_GETWHEELSCROLLCHARS } else { SPI_GETWHEELSCROLLLINES };
-    // SAFETY: the call writes one u32 into `per_notch`.
-    let _ = unsafe {
-        SystemParametersInfoW(action, 0, Some((&raw mut per_notch).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
-    };
     let Some((dx, dy)) = with_app(|a| {
-        // "One screen per notch" is reported as u32::MAX.
-        let px = if per_notch == u32::MAX {
-            if along_x { a.view.viewport_w } else { a.view.viewport_h }
-        } else {
-            per_notch as i32 * WHEEL_LINE * a.scale
-        };
+        let px = notch_px(along_x, if along_x { a.view.viewport_w } else { a.view.viewport_h }, a.scale);
         // Wheel down (negative) scrolls down; Shift+wheel down scrolls
         // right; the tilt wheel's positive delta scrolls right.
         let d = if horizontal { delta } else { -delta };
@@ -1193,7 +1202,35 @@ pub(crate) fn set_menu_status(m: Option<&'static str>) {
 }
 
 /// Extras > Themes: repaints the chrome and the canvas in the new theme.
+/// The colour of a blank picture: the theme's (white, black, pure red)
+/// with Extras > Themes > Blank Image in Theme Color on, else white.
+pub(crate) fn blank_color(theme: ThemeId, on: bool) -> u32 {
+    match (on, theme) {
+        (true, ThemeId::ClassicDark) => 0xFF00_0000,
+        (true, ThemeId::Occult) => 0xFFFF_0000,
+        _ => 0xFFFF_FFFF,
+    }
+}
+
+pub(crate) fn theme_blank() -> bool {
+    with_app(|a| a.shared.theme_blank.load(Ordering::Relaxed)).unwrap_or(true)
+}
+
+/// After the theme or the option changed from a blank colour of `old`:
+/// Clear Image takes the new one, and a picture from no file that is
+/// still its untouched blank turns that colour.
+fn blank_changed(old: u32) {
+    let on = theme_blank();
+    let new = blank_color(theme(), on);
+    let recolor = crate::files::has_no_file();
+    editor_do(|ed, _| {
+        ed.set_blank(on.then_some(new));
+        if recolor { ed.recolor_blank(old, new).1 } else { Response::default() }
+    });
+}
+
 pub(crate) fn set_theme(id: ThemeId) {
+    let old = blank_color(theme(), theme_blank());
     let Some((main, view)) = with_app(|a| {
         a.shared.set_theme(id);
         a.shared.wake.set();
@@ -1206,6 +1243,7 @@ pub(crate) fn set_theme(id: ThemeId) {
     crate::frame::repaint(main);
     crate::panel::repaint_all();
     apply(Response { redraw_all: true, chrome: true, ..Default::default() });
+    blank_changed(old);
 }
 
 /// Whether a menu item is greyed or checked.
@@ -1248,6 +1286,7 @@ pub(crate) fn command_state(c: Command) -> commands::State {
         Command::BlendTransparency => check(blend),
         Command::Theme(t) => check(t == theme),
         Command::LowLatency => check(low_latency),
+        Command::ThemeBlank => check(theme_blank()),
         Command::Integration => check(integration::is_installed()),
         Command::HidePaintEdit => check(integration::paint_edit_hidden()),
         _ => on(true),
@@ -1352,6 +1391,11 @@ pub(crate) fn run_command(c: Command) {
         Command::LowLatency => {
             with_app(|a| a.shared.low_latency.fetch_xor(true, Ordering::Relaxed));
         }
+        Command::ThemeBlank => {
+            let old = blank_color(theme(), theme_blank());
+            with_app(|a| a.shared.theme_blank.fetch_xor(true, Ordering::Relaxed));
+            blank_changed(old);
+        }
         Command::Integration => integration::toggle(owner),
         Command::HidePaintEdit => integration::toggle_paint_edit(owner),
         Command::About => dialogs::about(owner),
@@ -1372,7 +1416,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_PAINT => paint_main(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
-            if !screen::bitmap_input(msg, lp) && !menu::mouse(hwnd, msg, lp) {
+            if !screen::bitmap_input(msg, wp, lp) && !menu::mouse(hwnd, msg, lp) {
                 let (x, y) = point_from(lp);
                 on_chrome_click(x, y, msg == WM_RBUTTONDOWN, wp);
             }
@@ -1402,7 +1446,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = VIRTUAL_KEY(wp.0 as u16);
-            if screen::bitmap_input(msg, lp) || menu::key_down(vk.0, lp) {
+            if screen::bitmap_input(msg, wp, lp) || menu::key_down(vk.0, lp) {
                 return LRESULT(0);
             }
             match msg {
@@ -1418,6 +1462,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         // The default handler would start the system's menu loop on
         // Alt's and F10's release.
+        WM_KEYUP | WM_SYSKEYUP if screen::bitmap_input(msg, wp, lp) => {}
         WM_KEYUP | WM_SYSKEYUP => {
             if msg == WM_KEYUP && VIRTUAL_KEY(wp.0 as u16) == VK_SPACE {
                 on_space(false);
@@ -1464,6 +1509,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             menu::cancel();
             return default();
         }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if screen::bitmap_wheel(wp, msg == WM_MOUSEHWHEEL) => {}
         WM_MOUSEWHEEL => on_wheel(wp, lp, false),
         WM_MOUSEHWHEEL => on_wheel(wp, lp, true),
         WM_DPICHANGED => on_dpi_changed(wp, lp),
@@ -1588,7 +1634,7 @@ fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
 
 /// The pointer while panning, or while Space is held ready to pan: the
 /// system's four-way arrow, which follows the user's pointer settings.
-fn pan_cursor() {
+pub(crate) fn pan_cursor() {
     // SAFETY: a shared system cursor, never freed.
     unsafe {
         if let Ok(c) = LoadCursorW(None, IDC_SIZEALL) {

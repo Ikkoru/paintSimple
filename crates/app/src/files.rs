@@ -352,9 +352,10 @@ fn after_busy() {
     }
 }
 
-/// Whether the picture has changes File > Save has not written.
+/// Whether the picture has changes File > Save has not written, as the
+/// save prompts ask it: steps that changed no pixel do not count.
 fn unsaved() -> bool {
-    ui::with_editor(|ed, _| ed.is_modified()).unwrap_or(false) || with(|s| s.recovered).unwrap_or(false)
+    ui::with_editor(|ed, _| ed.differs_from_saved()).unwrap_or(false) || with(|s| s.recovered).unwrap_or(false)
 }
 
 /// The document's name as the title and the save prompt show it.
@@ -548,13 +549,21 @@ fn confirm_discard(then: impl FnOnce() + 'static) {
 
 // ---- New and Open.
 
-/// File > New, after asking to save unsaved changes: a white picture of
-/// the size the program started with.
+/// File > New, after asking to save unsaved changes: a blank picture of
+/// the size the program started with, white or the theme's colour
+/// ([`ui::blank_color`]).
 pub fn new_document() {
     confirm_discard(|| {
         let (w, h) = with(|s| s.new_size).unwrap_or((683, 384));
-        install(Document::new(w, h, 0xFFFF_FFFF), false, None, true);
+        install(Document::new(w, h, ui::blank_color(ui::theme(), ui::theme_blank())), false, None, true);
     });
+}
+
+/// Whether the picture came from no file: File > New or the start. A
+/// picture dropped or pasted in from another program has no file either,
+/// which [`Editor::recolor_blank`]'s own test of the pixels tells apart.
+pub(crate) fn has_no_file() -> bool {
+    with(|s| s.path.is_none() && !s.recovered).unwrap_or(false)
 }
 
 /// File > Open: asks to save unsaved changes, then for a file.
@@ -802,6 +811,7 @@ fn current_settings() -> Option<(PathBuf, Settings)> {
     let mut s = settings::load(&dir);
     s.theme = ui::theme();
     s.low_latency = ui::low_latency();
+    s.theme_blank = ui::theme_blank();
     let parts = ui::parts();
     s.parts = ui::Parts { fullscreen: false, ..parts };
     if !placed_by_args

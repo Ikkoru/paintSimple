@@ -34,9 +34,9 @@ pub const TOOLS: usize = 16;
 pub const NORMAL_SIZE: usize = TOOLS + 1;
 /// The status bar's text while the pointer is over the Zoom To Window
 /// button (jspaint's View > Zoom > Zoom To Window).
-pub const FIT_DESCRIPTION: &str = "Zooms the picture to fit within the view.";
+pub const FIT_DESCRIPTION: &str = "Zooms image to fit within the view.";
 /// The same over the Normal Size button: View > Zoom > Normal Size's.
-pub const NORMAL_SIZE_DESCRIPTION: &str = "Zooms the picture to 100%.";
+pub const NORMAL_SIZE_DESCRIPTION: &str = "Zooms image to 100%.";
 const TOOLBOX_W: i32 = 56;
 /// The colour box: its rows (the current colours, the two rows of
 /// swatches, the opacity sliders) start `COLORBOX_TOP` down, and the

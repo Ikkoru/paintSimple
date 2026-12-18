@@ -8,8 +8,11 @@
 //!
 //! View Bitmap shows the picture alone at 100% in the middle of the
 //! monitor, over the theme's desktop colour as jspaint draws it, until a
-//! key (not a held key's repeats) or a click. It shows the picture as
-//! composed, a floating selection in place, without marks.
+//! key (not a held key's repeats, nor Space) or a click. It shows the
+//! picture as composed, a floating selection in place, without marks.
+//! A picture larger than the monitor scrolls as the canvas does: the
+//! wheel, Shift+wheel and the tilt wheel, a middle-button drag, or a left
+//! drag with Space held; a pan that never moved is a click.
 
 use std::cell::RefCell;
 
@@ -21,15 +24,15 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowPlacement, HWND_TOP, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
     SetWindowPlacement, SetWindowPos, ShowWindow, WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_CAPTURECHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_THICKFRAME,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{PCWSTR, w};
 
@@ -146,6 +149,88 @@ struct Bitmap {
     view: View,
     background: u32,
     gdi: GdiPresenter,
+    /// Space is held: a left press pans.
+    space: bool,
+    /// A pan under way: the pointer's last client point, and whether it
+    /// has moved the picture (a pan that has not is a click).
+    pan: Option<((i32, i32), bool)>,
+    /// Wheel travel not yet a whole pixel, in 1/120 notch units.
+    wheel: (i32, i32),
+}
+
+fn with_bitmap<R>(f: impl FnOnce(&mut Bitmap) -> R) -> Option<R> {
+    BITMAP.with(|b| b.borrow_mut().as_mut().map(f))
+}
+
+/// Scrolls the picture by `(dx, dy)` screen pixels, repainting when it
+/// moved.
+fn scroll(dx: i32, dy: i32) -> bool {
+    let Some((hwnd, moved)) = with_bitmap(|b| {
+        let before = (b.view.scroll_x, b.view.scroll_y);
+        b.view.scroll_by(dx, dy);
+        (b.hwnd, before != (b.view.scroll_x, b.view.scroll_y))
+    }) else {
+        return false;
+    };
+    if moved {
+        // SAFETY: our own window.
+        let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false) };
+    }
+    moved
+}
+
+/// A wheel notch while View Bitmap shows: scrolls it, as `ui`'s wheel
+/// scrolls the canvas. Returns whether it took the message.
+pub fn bitmap_wheel(wp: WPARAM, horizontal: bool) -> bool {
+    let delta = (wp.0 >> 16) as u16 as i16 as i32;
+    let shift = wp.0 & 0x0004 != 0;
+    let along_x = horizontal || shift;
+    let Some((dx, dy)) = with_bitmap(|b| {
+        let len = if along_x { b.view.viewport_w } else { b.view.viewport_h };
+        let px = ui::notch_px(along_x, len, ui::scale());
+        let d = if horizontal { delta } else { -delta };
+        let acc = if along_x { &mut b.wheel.0 } else { &mut b.wheel.1 };
+        *acc += d * px;
+        let step = *acc / 120;
+        *acc -= step * 120;
+        if along_x { (step, 0) } else { (0, step) }
+    }) else {
+        return false;
+    };
+    scroll(dx, dy);
+    true
+}
+
+fn client_point(lp: LPARAM) -> (i32, i32) {
+    (lp.0 as u16 as i16 as i32, (lp.0 >> 16) as u16 as i16 as i32)
+}
+
+/// Starts a pan at client point `at`, holding the mouse.
+fn pan_start(hwnd: HWND, at: (i32, i32)) {
+    with_bitmap(|b| b.pan = Some((at, false)));
+    // SAFETY: our own window.
+    unsafe { SetCapture(hwnd) };
+    ui::pan_cursor();
+}
+
+/// A key while View Bitmap shows, in its window or the main one: Space
+/// readies a pan, any other key (but a held key's repeats) closes it.
+fn key(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
+    let space = wp.0 as u16 == VK_SPACE.0;
+    match msg {
+        WM_KEYDOWN if space => {
+            with_bitmap(|b| b.space = true);
+            ui::pan_cursor();
+        }
+        WM_KEYUP if space => {
+            with_bitmap(|b| b.space = false);
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN if lp.0 & (1 << 30) == 0 => {
+            close_bitmap();
+        }
+        _ => {}
+    }
+    true
 }
 
 thread_local! {
@@ -193,7 +278,7 @@ pub fn view_bitmap(main: HWND, background: u32) {
         CreateWindowExW(
             WS_EX_TOOLWINDOW,
             BITMAP_CLASS,
-            w!("View Bitmap"),
+            w!("Fullscreen Image"),
             WS_POPUP,
             m.left,
             m.top,
@@ -218,7 +303,10 @@ pub fn view_bitmap(main: HWND, background: u32) {
         )
     };
     let view = bitmap_view(iw, ih, w, h);
-    BITMAP.with(|b| *b.borrow_mut() = Some(Bitmap { hwnd, view, background, gdi: GdiPresenter::new() }));
+    BITMAP.with(|b| {
+        *b.borrow_mut() =
+            Some(Bitmap { hwnd, view, background, gdi: GdiPresenter::new(), space: false, pan: None, wheel: (0, 0) });
+    });
     // SAFETY: no arguments.
     let active = unsafe { GetForegroundWindow() } == main;
     // SAFETY: our own window; its messages are handled between borrows.
@@ -234,17 +322,15 @@ pub fn close_bitmap() -> bool {
     true
 }
 
-/// A message for the main window while View Bitmap shows: a key (but a
-/// held key's repeats) or a button closes it. Returns whether it took
-/// the message.
-pub fn bitmap_input(msg: u32, lp: LPARAM) -> bool {
+/// A message for the main window while View Bitmap shows: keys as in
+/// its own window ([`key`]), and a button closes it. Returns whether it
+/// took the message.
+pub fn bitmap_input(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
     if !showing_bitmap() {
         return false;
     }
-    let repeat = lp.0 & (1 << 30) != 0;
     match msg {
-        WM_KEYDOWN | WM_SYSKEYDOWN if !repeat => close_bitmap(),
-        WM_KEYDOWN | WM_SYSKEYDOWN => true,
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => key(msg, wp, lp),
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => close_bitmap(),
         _ => false,
     }
@@ -274,16 +360,49 @@ extern "system" fn bitmap_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     match msg {
         WM_PAINT => paint_bitmap(hwnd),
         WM_ERASEBKGND => return LRESULT(1),
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
-            if lp.0 & (1 << 30) == 0 {
-                close_bitmap();
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+            key(msg, wp, lp);
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            bitmap_wheel(wp, msg == WM_MOUSEHWHEEL);
+        }
+        WM_SETCURSOR if with_bitmap(|b| b.space || b.pan.is_some()) == Some(true) => {
+            ui::pan_cursor();
+            return LRESULT(1);
+        }
+        WM_MBUTTONDOWN => pan_start(hwnd, client_point(lp)),
+        WM_LBUTTONDOWN if with_bitmap(|b| b.space) == Some(true) => pan_start(hwnd, client_point(lp)),
+        WM_MOUSEMOVE => {
+            let (x, y) = client_point(lp);
+            let step = with_bitmap(|b| {
+                let ((lx, ly), _) = b.pan?;
+                b.pan = Some(((x, y), true));
+                Some((lx - x, ly - y))
+            })
+            .flatten();
+            if let Some((dx, dy)) = step {
+                scroll(dx, dy);
             }
         }
         // A press closes it when the button comes up, so the release
         // does not reach the canvas under it.
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_XBUTTONDOWN => {
             // SAFETY: our own window.
             unsafe { SetCapture(hwnd) };
+        }
+        WM_LBUTTONUP | WM_MBUTTONUP if with_bitmap(|b| b.pan.is_some()) == Some(true) => {
+            let moved = with_bitmap(|b| b.pan.is_some_and(|(_, m)| m)) == Some(true);
+            // SAFETY: a query with no arguments.
+            if unsafe { GetCapture() } == hwnd {
+                // SAFETY: no arguments; the pan is still set, so the
+                // WM_CAPTURECHANGED it sends ends the pan and closes
+                // nothing.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            with_bitmap(|b| b.pan = None);
+            if !moved {
+                close_bitmap();
+            }
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
             // SAFETY: no arguments; the WM_CAPTURECHANGED it sends closes
@@ -292,7 +411,11 @@ extern "system" fn bitmap_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             close_bitmap();
         }
         WM_CAPTURECHANGED => {
-            close_bitmap();
+            // Losing the mouse mid-pan ends the pan; otherwise a press's
+            // capture ending closes the view.
+            if with_bitmap(|b| b.pan.take().is_some()) != Some(true) {
+                close_bitmap();
+            }
         }
         WM_ACTIVATE if u32::from(wp.0 as u16) == WA_INACTIVE => {
             close_bitmap();

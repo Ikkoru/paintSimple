@@ -117,13 +117,21 @@ fn snap_45(from: (i32, i32), to: (i32, i32)) -> (i32, i32) {
 
 /// `to` moved so the box from `from` is a square, the shorter side
 /// winning (jspaint's rule for the box shapes).
-fn square(from: (i32, i32), to: (i32, i32)) -> (i32, i32) {
+pub(crate) fn square(from: (i32, i32), to: (i32, i32)) -> (i32, i32) {
     let (w, h) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
     if w < h {
         (to.0, if to.1 > from.1 { from.1 + w } else { from.1 - w })
     } else {
         (if to.0 > from.0 { from.0 + h } else { from.0 - h }, to.1)
     }
+}
+
+/// The far corner of a box dragged from `start`: the pointer, or with
+/// Shift held the corner that makes the box a square. The Select and
+/// Text tools' boxes take it, as the box shapes do (an addition to
+/// Paint, whose Shift does neither).
+pub(crate) fn box_corner(start: (i32, i32), p: Pointer) -> (i32, i32) {
+    if p.mods.shift { square(start, p.pos()) } else { p.pos() }
 }
 
 /// Where the pointer puts the point it moves, Shift's snapping applied:

@@ -759,6 +759,51 @@ impl<M> History<M> {
         self.go_to(doc, target)
     }
 
+    /// Calls `visit` with each tile whose pixels differ between states `a`
+    /// and `b`, and the XOR of the two there, row after row over
+    /// `doc.tile_rect(tile)`; stops when `visit` returns false. XOR deltas
+    /// compose, so the edges between the two states are folded per tile
+    /// and steps that undo each other leave nothing. `None`, before any
+    /// call, when an edge between them is not tile deltas (a whole-image
+    /// operation, a canvas change, a replacement): this does not apply
+    /// those. `doc` is the document in either state; its size is theirs.
+    pub fn for_each_difference(
+        &self,
+        doc: &Document,
+        a: NodeId,
+        b: NodeId,
+        mut visit: impl FnMut(u32, &[u32]) -> bool,
+    ) -> Option<()> {
+        let (up, down) = self.route(a, b);
+        let mut by_tile: BTreeMap<u32, Vec<(NodeId, TileData)>> = BTreeMap::new();
+        for &id in up.iter().chain(&down) {
+            let Edge::Tiles(tiles) = &self.node(id).edge else { return None };
+            for t in tiles {
+                by_tile.entry(t.tile).or_default().push((id, t.data));
+            }
+        }
+        let mut scratch = Scratch::default();
+        let mut xor = Vec::new();
+        for (tile, parts) in by_tile {
+            let r = doc.tile_rect(tile);
+            xor.clear();
+            xor.resize(r.w as usize * r.h as usize, 0u32);
+            for (id, data) in parts {
+                match data {
+                    TileData::Uniform(v) => xor.iter_mut().for_each(|p| *p ^= v),
+                    TileData::Blob(i) => {
+                        let px = self.node(id).blobs[i as usize].pixels(&mut scratch);
+                        xor.iter_mut().zip(px).for_each(|(p, d)| *p ^= d);
+                    }
+                }
+            }
+            if xor.iter().any(|&p| p != 0) && !visit(tile, &xor) {
+                break;
+            }
+        }
+        Some(())
+    }
+
     /// Makes `target` current: cancels any open operation, then undoes the
     /// edges up to the common ancestor and redoes those down to `target`,
     /// marking what they change dirty. `None` if `target` is no longer in

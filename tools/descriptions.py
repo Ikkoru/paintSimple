@@ -39,7 +39,9 @@ def rows():
     out = []
 
     def add(rel, text, m, group, item):
-        out.append((rel, line_of(text, m.start(group)), item, m.group(group)))
+        # The text as shown: a Rust string's escaped quotes unescaped,
+        # which `apply` escapes again to find it.
+        out.append((rel, line_of(text, m.start(group)), item, m.group(group).replace('\\"', '"')))
 
     rel = "crates/app/src/commands.rs"
     t = read(rel)
@@ -77,8 +79,8 @@ def rows():
 
     rel = "crates/app/src/ui.rs"
     t = read(rel)
-    for m in re.finditer(r'format!\("(Opacity of the [^"]*)"', t):
-        add(rel, t, m, 1, "Colour box > an opacity slider ({button} is left or right, {} the percent)")
+    for m in re.finditer(r'format!\("(Opacity of [^"]*)"', t):
+        add(rel, t, m, 1, "Color box > an opacity slider ({button} is left or right, {} the percent)")
 
     rel = "crates/app/src/files.rs"
     t = read(rel)

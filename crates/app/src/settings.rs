@@ -47,6 +47,8 @@ pub struct Settings {
     pub font: Font,
     /// Extras > Low-Latency Drawing.
     pub low_latency: bool,
+    /// Extras > Themes > Blank Image in Theme Color.
+    pub theme_blank: bool,
     /// Lines this version does not read, kept in order.
     unknown: Vec<(String, String)>,
 }
@@ -61,6 +63,7 @@ impl Default for Settings {
             palette: None,
             font: Font::default(),
             low_latency: true,
+            theme_blank: true,
             unknown: Vec::new(),
         }
     }
@@ -144,6 +147,7 @@ impl Settings {
                 "font-underline" => set(&mut s.font.underline),
                 "font-antialias" => set(&mut s.font.antialias),
                 "low-latency-drawing" => set(&mut s.low_latency),
+                "blank-in-theme-color" => set(&mut s.theme_blank),
                 "font" => {}
                 _ => s.unknown.push((key.to_string(), v.to_string())),
             }
@@ -186,6 +190,7 @@ impl Settings {
         put("font-underline", b(self.font.underline));
         put("font-antialias", b(self.font.antialias));
         put("low-latency-drawing", b(self.low_latency));
+        put("blank-in-theme-color", b(self.theme_blank));
         for (k, v) in &self.unknown {
             put(k, v);
         }
@@ -275,6 +280,7 @@ mod tests {
             palette: Some(vec![0xFF00_0000, 0x80FF_FFFF, 0xFF12_3456]),
             font: Font { family: "Comic Sans MS".into(), size_pt: 36, bold: true, ..Font::default() },
             low_latency: false,
+            theme_blank: false,
             unknown: vec![],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

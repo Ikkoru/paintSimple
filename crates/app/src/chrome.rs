@@ -27,11 +27,16 @@ use crate::art::{self, Sprite};
 use crate::shared::{Theme, colorref};
 use crate::ui::Parts;
 
-/// Tool buttons; the Zoom To Window button follows them.
+/// Tool buttons; the Zoom To Window button follows them, and the Normal
+/// Size button sits beside it.
 pub const TOOLS: usize = 16;
+/// The Normal Size button's index among the tool box's buttons.
+pub const NORMAL_SIZE: usize = TOOLS + 1;
 /// The status bar's text while the pointer is over the Zoom To Window
 /// button (jspaint's View > Zoom > Zoom To Window).
 pub const FIT_DESCRIPTION: &str = "Zooms the picture to fit within the view.";
+/// The same over the Normal Size button: View > Zoom > Normal Size's.
+pub const NORMAL_SIZE_DESCRIPTION: &str = "Zooms the picture to 100%.";
 const TOOLBOX_W: i32 = 56;
 /// The colour box: its rows (the current colours, the two rows of
 /// swatches, the opacity sliders) start `COLORBOX_TOP` down, and the
@@ -240,6 +245,8 @@ pub enum Hit {
     /// Tool button `i`, in `ToolId::ALL`'s order.
     Tool(usize),
     Fit,
+    /// The button beside Zoom To Window, which zooms to 100%.
+    NormalSize,
     /// Item `i` of the options box's chooser.
     Option(usize),
     /// The current colours, left of the palette: a click swaps them.
@@ -351,9 +358,13 @@ impl Layout {
     /// box.
     pub fn hit(&self, x: i32, y: i32, chooser: Chooser) -> Hit {
         if contains(&self.toolbox, x, y) {
-            for i in 0..=TOOLS {
+            for i in 0..=NORMAL_SIZE {
                 if contains(&self.tool(i), x, y) {
-                    return if i == TOOLS { Hit::Fit } else { Hit::Tool(i) };
+                    return match i {
+                        TOOLS => Hit::Fit,
+                        NORMAL_SIZE => Hit::NormalSize,
+                        _ => Hit::Tool(i),
+                    };
                 }
             }
             for i in 0..chooser.items().len() {
@@ -419,6 +430,26 @@ const FIT_GLYPH: [&str; 16] = [
     ".kk.k......k.kk.",
     ".kkk........kkk.",
     ".kkkk......kkkk.",
+    "................",
+];
+
+/// The Normal Size button's glyph, in [`FIT_GLYPH`]'s style: "1:1".
+const NORMAL_SIZE_GLYPH: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "..kk........kk..",
+    ".kkk.......kkk..",
+    "..kk...kk...kk..",
+    "..kk...kk...kk..",
+    "..kk........kk..",
+    "..kk...kk...kk..",
+    "..kk...kk...kk..",
+    "..kk........kk..",
+    ".kkkk......kkkk.",
+    "................",
+    "................",
+    "................",
     "................",
 ];
 
@@ -630,6 +661,8 @@ impl<'a, 'b> Painter<'a, 'b> {
         }
         let (x, y) = self.tool_button(l.tool(TOOLS), false);
         self.glyph(&FIT_GLYPH, x, y);
+        let (x, y) = self.tool_button(l.tool(NORMAL_SIZE), false);
+        self.glyph(&NORMAL_SIZE_GLYPH, x, y);
         self.options(l, st);
     }
 
@@ -1016,6 +1049,11 @@ mod tests {
             let r = l.tool(3);
             assert_eq!(l.hit(r.left, r.top, Chooser::Brush), Hit::Tool(3));
             assert_eq!(l.hit(l.tool(TOOLS).left, l.tool(TOOLS).top, Chooser::Brush), Hit::Fit);
+            // Normal Size sits right of Zoom To Window, inside the box.
+            let (f, n) = (l.tool(TOOLS), l.tool(NORMAL_SIZE));
+            assert_eq!((n.left, n.top), (f.right, f.top));
+            assert!(n.right <= l.toolbox.right);
+            assert_eq!(l.hit(n.right - 1, n.bottom - 1, Chooser::Brush), Hit::NormalSize);
             let c = l.current_colors();
             assert_eq!(l.hit(c.left, c.top, Chooser::Brush), Hit::Colors);
             assert_eq!(l.hit(c.right - 1, c.bottom - 1, Chooser::Brush), Hit::Colors);

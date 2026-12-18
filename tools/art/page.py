@@ -42,10 +42,10 @@ THEME_NAMES = {"light": "Classic Light", "dark": "Classic Dark", "occult": "Occu
 ICON_DIR = {"light": "", "dark": "dark/", "occult": "occult/"}
 
 MS = "Replaced: Microsoft's art from MS Paint, as jspaint ships it"
-MS_DARK = "Replaced: jspaint's grey version of Microsoft's icon"
 MS_OCCULT = "Replaced: jspaint's edit of Microsoft's icon"
 MS_SAME = "Replaced: Microsoft's icon, which jspaint's Occult keeps unchanged"
 JSP = "Keep: jspaint's own drawing (MIT)"
+DARK_PROPOSAL = "Proposed: the classic icon in colour, black in the text colour"
 SYS = "Keep: Windows' own cursor, loaded at run time"
 OWN = "Keep: drawn for paintSimple"
 CSS98 = "Keep: from 98.css (MIT)"
@@ -164,12 +164,15 @@ def build():
     for i, name in enumerate(sprites.TOOL_NAMES):
         r = [16 * i, 0, 16, 16]
         occult = JSP if i in sprites.KEEP_OCCULT else (MS_SAME if i in (2, 6) else MS_OCCULT)
+        old = dict(per_theme("tools.png", OLD), dark=img("tools.png", NEW))
         rows.append({"name": name, "where": "Tool box button",
-                     "old": [piece(per_theme("tools.png", OLD), r, "face")],
+                     "old": [piece(old, r, "face", {"light": "none", "dark": "ink", "occult": "none"})],
                      "new": [piece(per_theme("tools.png", NEW), r, "face")],
-                     "status": {"light": MS, "dark": MS_DARK, "occult": occult}})
+                     "status": {"light": MS, "dark": DARK_PROPOSAL, "occult": occult}})
     sections.append({"title": "Tool box", "note": "Each theme has its own set; Occult keeps five of "
-                     "jspaint's own drawings.", "rows": rows})
+                     "jspaint's own drawings. In Classic Dark the left column is a proposal, not "
+                     "jspaint's: the classic icons in colour, black turned to the theme's text colour, "
+                     "beside the grey set the app draws.", "rows": rows})
 
     strip_old = [piece(img("tools.png", OLD), [16 * i, 0, 16, 16], "window", "ink") for i in range(16)]
     strip_new = [piece(img("tools.png", NEW), [16 * i, 0, 16, 16], "window", "ink") for i in range(16)]
@@ -273,6 +276,8 @@ def build():
     rows = [
         {"name": "Zoom To Window", "where": "Tool box button",
          "old": [glyph("chrome.rs", "FIT_GLYPH", {"k": "text", "w": "#FFFFFF"}, "face")], "status": OWN},
+        {"name": "Normal Size", "where": "Tool box button",
+         "old": [glyph("chrome.rs", "NORMAL_SIZE_GLYPH", {"k": "text"}, "face")], "status": OWN},
         {"name": "Caption buttons", "where": "Title bar buttons",
          "old": [glyph("draw.rs", n, k_text, "face") for n in ("MINIMIZE", "MAXIMIZE", "RESTORE", "CLOSE",
                                                                  "SMALL_CLOSE")], "status": PLAIN},
@@ -364,7 +369,8 @@ async function load() {
 
 // One piece: a part of an image, or rows of letters, on the colour the
 // app draws it on; "ink" turns pure black into the theme's text colour,
-// "invert" flips every colour, as a chosen option's picture.
+// "invert" flips every colour, as a chosen option's picture. `src` and
+// `map` may each be one value or one per theme.
 function draw(p) {
   const bg = hex(colour(p.bg));
   let w, h, at;
@@ -377,6 +383,7 @@ function draw(p) {
     };
   } else {
     const src = typeof p.src === "string" ? p.src : p.src[theme];
+    const map = typeof p.map === "string" ? p.map : p.map[theme];
     const im = pixels[src];
     const [sx, sy] = p.rect;
     w = p.rect[2]; h = p.rect[3];
@@ -384,8 +391,8 @@ function draw(p) {
       const i = ((sy + y) * im.width + sx + x) * 4, d = im.data;
       if (d[i + 3] === 0) return null;
       let c = [d[i], d[i + 1], d[i + 2], d[i + 3]];
-      if (p.map === "ink" && c[0] === 0 && c[1] === 0 && c[2] === 0) c = [...hex(colour("text")), 255];
-      if (p.map === "invert") c = [255 - c[0], 255 - c[1], 255 - c[2], c[3]];
+      if (map === "ink" && c[0] === 0 && c[1] === 0 && c[2] === 0) c = [...hex(colour("text")), 255];
+      if (map === "invert") c = [255 - c[0], 255 - c[1], 255 - c[2], c[3]];
       return c;
     };
   }

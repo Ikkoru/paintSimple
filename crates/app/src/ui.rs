@@ -373,7 +373,12 @@ impl App {
         } else if let Some(m) = files::busy_message() {
             m
         } else if let Some(i) = self.hover_button {
-            ToolId::ALL.get(i).map_or(chrome::FIT_DESCRIPTION, |t| t.description()).to_string()
+            match i {
+                chrome::TOOLS => chrome::FIT_DESCRIPTION,
+                chrome::NORMAL_SIZE => chrome::NORMAL_SIZE_DESCRIPTION,
+                _ => ToolId::ALL[i].description(),
+            }
+            .to_string()
         } else if let Some(k) = self.hover_alpha {
             let c = ed.colors();
             let (button, sw) = if k == 0 { ("left", c.primary) } else { ("right", c.secondary) };
@@ -897,6 +902,11 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
             fit(&mut a.view, &a.scroll);
             Some(Then::Zoomed)
         }
+        // As View > Zoom > Normal Size does (`set_zoom`).
+        Hit::NormalSize => {
+            a.view.zoom_at(100, 0, 0);
+            Some(Then::Zoomed)
+        }
         Hit::Nothing => None,
     })
     .flatten();
@@ -936,6 +946,7 @@ fn on_chrome_move(hwnd: HWND, x: i32, y: i32, wp: WPARAM) {
         a.hover_button = match hit {
             Hit::Tool(i) => Some(i),
             Hit::Fit => Some(chrome::TOOLS),
+            Hit::NormalSize => Some(chrome::NORMAL_SIZE),
             _ => None,
         };
         a.hover_alpha = match hit {

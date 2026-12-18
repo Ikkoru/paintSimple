@@ -8,7 +8,8 @@ view's pixels and the window's rectangles:
 
 - Flip and Rotate's default (flip horizontal) mirrors a stroke, and a
   typed 360 degrees closes the dialog and changes nothing; Stretch and
-  Skew at 50% across halves it; Custom Zoom's 400% fills the view.
+  Skew at 50% across halves it; Custom Zoom's 400% fills the view, and
+  the tool box's Normal Size button brings it back to 100%.
 - The thumbnail shows a selection's outline.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
@@ -38,7 +39,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from appdrive import DIALOG, TOOL, VK_ESCAPE, VK_F11, VK_RETURN, App, capture_window, lparam, monitors, u32  # noqa: E402
+from appdrive import (  # noqa: E402
+    DIALOG, TOOL, TOOLS, VK_ESCAPE, VK_F11, VK_RETURN, App, capture_window, lparam, monitors, u32,
+)
 
 WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_LBUTTONUP, WM_SYSCOMMAND = 0x00A1, 0x00A3, 0x0202, 0x0112
 SC_MAXIMIZE, SC_RESTORE = 0xF030, 0xF120
@@ -146,6 +149,11 @@ def image_dialogs(run):
         # 16 times the pixels, clipped by the view: at least 8 times, or
         # most of the view.
         run.check("Custom Zoom 400% zooms", m >= min(8 * n, 0.8 * v.size[0] * v.size[1]), f"white pixels {n} -> {m}")
+        # The tool box's Normal Size button, right of Zoom To Window.
+        app.pick_tool(len(TOOLS) + 1)
+        time.sleep(0.3)
+        k = whites(app.capture(view_only=True))
+        run.check("The Normal Size button zooms back to 100%", k == n, f"white pixels {m} -> {k}, {n} at 100%")
     finally:
         app.close()
 

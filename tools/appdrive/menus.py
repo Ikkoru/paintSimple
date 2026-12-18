@@ -58,7 +58,7 @@ SHARED_RS = os.path.join(os.path.dirname(appdrive.COMMANDS_RS), "shared.rs")
 THEMES = [("classic-light", "CLASSIC_LIGHT", "c"), ("classic-dark", "CLASSIC_DARK", "d"), ("occult", "OCCULT", "o")]
 # Commands that would change the machine outside the test window: they
 # are highlighted, never chosen.
-HIGHLIGHT_ONLY = {"Cut", "Copy", "InstallIntegration", "UninstallIntegration", "HidePaintEdit"}
+HIGHLIGHT_ONLY = {"Cut", "Copy", "Integration", "HidePaintEdit"}
 # crates/app/src/chrome.rs (SCROLL: scrollbar.rs's SIZE), at 100%.
 TOOLBOX_W, COLORBOX_H, STATUS_H, SCROLL = 56, 38, 20, 16
 # The submenu delay is the system's (SPI_GETMENUSHOWDELAY, 400 ms by
@@ -494,7 +494,7 @@ ORDER = [
     "LowLatency", "LowLatency",
     "New", "Open", "Save", "SaveAs", "History", "Paste", "CopyTo", "PasteFrom", "ZoomCustom",
     "FlipRotate", "StretchSkew", "Attributes", "EditColors", "GetColors", "SaveColors", "About",
-    "Cut", "Copy", "InstallIntegration", "UninstallIntegration", "HidePaintEdit",
+    "Cut", "Copy", "Integration", "HidePaintEdit",
     "Exit",
 ]
 

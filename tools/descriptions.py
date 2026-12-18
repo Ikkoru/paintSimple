@@ -141,9 +141,14 @@ def apply(path):
         with open(full, encoding="utf-8", newline="") as f:
             src = f.read().split("\n")
         i = int(line) - 1
-        old_q, new_q = f'"{current}"', '"' + new.replace('"', '\\"') + '"'
-        if src[i].count(old_q) != 1:
-            sys.exit(f"{where}: the line no longer holds {old_q} once; re-run `list`")
+        old_q, new_q = ('"' + t.replace('"', '\\"') + '"' for t in (current, new))
+        if i >= len(src) or src[i].count(old_q) != 1:
+            # Edits since `list` move lines: the text found once elsewhere
+            # in the file is the same row.
+            hits = [j for j, l in enumerate(src) if old_q in l]
+            if len(hits) != 1 or src[hits[0]].count(old_q) != 1:
+                sys.exit(f"{where}: {old_q} is not in the file exactly once; re-run `list`")
+            i = hits[0]
         src[i] = src[i].replace(old_q, new_q)
         with open(full, "w", encoding="utf-8", newline="") as f:
             f.write("\n".join(src))

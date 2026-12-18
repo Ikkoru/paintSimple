@@ -57,8 +57,7 @@ pub enum Command {
     // Extras.
     Theme(ThemeId),
     LowLatency,
-    InstallIntegration,
-    UninstallIntegration,
+    Integration,
     HidePaintEdit,
     About,
     // Keyboard only: jspaint's Ctrl+, and Ctrl+., and Ctrl+[ and Ctrl+].
@@ -196,10 +195,9 @@ const EXTRAS: &[Item] = &[
     cmd(
         "&Add To Explorer",
         "",
-        Command::InstallIntegration,
-        "Adds Edit and Open With entries for images to File Explorer, for this user.",
+        Command::Integration,
+        "Adds Edit and Open With entries for images to File Explorer for this user, or removes them again.",
     ),
-    cmd("&Remove From Explorer", "", Command::UninstallIntegration, "Removes the entries Add To Explorer made."),
     cmd(
         "&Hide \"Edit with Paint\"",
         "",

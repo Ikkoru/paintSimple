@@ -300,9 +300,9 @@ The prototype and the measurements after it settled these questions; the figures
 - **Composed latency, flip-model against GDI.** Not equal: composed, the flip-model presenter with `Present(1)` shows a click 4.8-6.7 ms sooner at the median and 7.2-8.1 ms sooner at p95, on the two monitors.
 - **`Present(0)` against `Present(1)`, composed.** `Present(0)` is 1.3-2.7 ms faster at the median and 3.8-4.1 ms at p95, and costs nothing while idle, since frames are drawn only on change.
 
-Still open:
+Left unmeasured by the owner's choice:
 
-- Whether the rotation makes DWM compose the portrait monitor: HDR does not, since it stayed composed with HDR off.
-- The classic Paint behaviours listed in test (5) of section 8.2: not to be measured, since the comparison leaves classic Paint out (PLAN.md, milestone 7).
+- Whether the rotation makes DWM compose the portrait monitor (HDR does not, since it stayed composed with HDR off): the program cannot change how a monitor is set up, so the answer would change nothing in it.
+- The classic Paint behaviours listed in test (5) of section 8.2, since the comparison leaves classic Paint out (PLAN.md, milestone 7).
 
 Not found on the web (the shared web-search budget ran out before these could be pursued further): measured `WM_MOUSEMOVE` losses at 1, 4 and 8 kHz; mouse-to-`WM_MOUSEMOVE` latency; any measured GDI `BitBlt`/`StretchDIBits` throughput; the present model inside Direct2D's `HwndRenderTarget`; how DWM in Windows 11 handles per-monitor refresh rates; the UI stack of Windows 11 Paint; timings of classic Paint's fill, zoom and startup; a current `D3D11CreateDevice` cost; a launch-to-first-paint figure for a Win32 hello-world. Measured on this PC instead: the `D3D11CreateDevice` cost (above), a Win32 window's launch to first paint ([languages.md](languages.md)), DWM composing every monitor on one clock ([measurements.md](measurements.md)), and Windows 11 Paint's canvas as WinUI content in a `Microsoft.UI.Content.DesktopChildSiteBridge` child window, which ignores posted mouse messages, so other programs are measured with real input ([psh latency](../tools/harness/README.md#latency)).

@@ -1,4 +1,4 @@
-//! Extras > Add To Explorer and Remove From Explorer: the per-user Edit
+//! Extras > Add To Explorer, which adds or removes the per-user Edit
 //! verb on images and the Open With entry; and Extras > Hide "Edit with
 //! Paint", which hides Windows 11 Paint's own entry (PLAN.md, Windows
 //! integration).
@@ -16,7 +16,7 @@
 //!   that type's Open With list and lets the user make it the default
 //!   there (Windows lets only the user choose defaults).
 //!
-//! Remove deletes exactly these: our value in each `OpenWithProgids`, the
+//! Removing deletes exactly these: our value in each `OpenWithProgids`, the
 //! two keys, the `edit` verb if its command runs a paintSimple.exe, and
 //! then any key on those paths left empty. The `_at` functions take the
 //! root as a parameter, so the tests run them on a scratch key;
@@ -341,6 +341,11 @@ pub fn paint_edit_hidden() -> bool {
 
 /// Extras > Hide "Edit with Paint": hides the entry, or shows it again
 /// when it is hidden.
+/// File Explorer reads the Blocked list once, when it starts: a running
+/// one keeps its menus until then.
+const RESTART: &str = "File Explorer's menus change once File Explorer restarts (Task Manager, Windows Explorer, \
+     Restart) or you sign in again.";
+
 pub fn toggle_paint_edit(owner: HWND) {
     let _ = owner;
     let hide = !paint_edit_hidden();
@@ -348,14 +353,13 @@ pub fn toggle_paint_edit(owner: HWND) {
         .and_then(|root| if hide { hide_paint_edit_at(root.raw()) } else { show_paint_edit_at(root.raw()) });
     notify();
     let text = match (&r, hide) {
-        (Ok(()), true) => "Windows 11 Paint's \"Edit with Paint\" is hidden from File Explorer's menus for this user. \
-             Choose this item again to show it.\n\nA File Explorer window that still shows it shows the change \
-             once File Explorer restarts or you sign in again."
-            .to_string(),
-        (Ok(()), false) => "Windows 11 Paint's \"Edit with Paint\" is shown in File Explorer's menus again.\n\n\
-             A File Explorer window that still hides it shows the change once File Explorer restarts or you sign \
-             in again."
-            .to_string(),
+        (Ok(()), true) => format!(
+            "Windows 11 Paint's \"Edit with Paint\" is hidden from File Explorer's menus for this user. \
+             Choose this item again to show it.\n\n{RESTART}"
+        ),
+        (Ok(()), false) => {
+            format!("Windows 11 Paint's \"Edit with Paint\" is shown in File Explorer's menus again.\n\n{RESTART}")
+        }
         (Err(e), _) => format!("The change could not be made.\n\n{e}"),
     };
     files::ask(&text, Buttons::Ok, if r.is_ok() { Icon::Info } else { Icon::Error });
@@ -367,8 +371,14 @@ fn notify() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
+/// Extras > Add To Explorer, a check item: adds the entries, or removes
+/// them when they are there.
+pub fn toggle(owner: HWND) {
+    if is_installed() { uninstall(owner) } else { install(owner) }
+}
+
 /// Adds the entries for this user and tells the user what was done.
-pub fn install(owner: HWND) {
+fn install(owner: HWND) {
     let _ = owner;
     let r = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
         let root = Key::create(HKEY_CURRENT_USER, CLASSES)?;
@@ -395,7 +405,7 @@ pub fn install(owner: HWND) {
 }
 
 /// Removes what [`install`] added.
-pub fn uninstall(owner: HWND) {
+fn uninstall(owner: HWND) {
     let _ = owner;
     let r = match Key::open(HKEY_CURRENT_USER, CLASSES, KEY_READ | KEY_WRITE) {
         Some(root) => uninstall_at(root.raw(), &extensions()),

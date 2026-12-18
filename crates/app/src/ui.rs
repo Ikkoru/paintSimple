@@ -1248,7 +1248,7 @@ pub(crate) fn command_state(c: Command) -> commands::State {
         Command::BlendTransparency => check(blend),
         Command::Theme(t) => check(t == theme),
         Command::LowLatency => check(low_latency),
-        Command::UninstallIntegration => on(integration::is_installed()),
+        Command::Integration => check(integration::is_installed()),
         Command::HidePaintEdit => check(integration::paint_edit_hidden()),
         _ => on(true),
     }
@@ -1352,8 +1352,7 @@ pub(crate) fn run_command(c: Command) {
         Command::LowLatency => {
             with_app(|a| a.shared.low_latency.fetch_xor(true, Ordering::Relaxed));
         }
-        Command::InstallIntegration => integration::install(owner),
-        Command::UninstallIntegration => integration::uninstall(owner),
+        Command::Integration => integration::toggle(owner),
         Command::HidePaintEdit => integration::toggle_paint_edit(owner),
         Command::About => dialogs::about(owner),
         Command::RotateLeft => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Ccw90))),
@@ -1570,8 +1569,13 @@ fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
         }
         let mut ed = a.shared.editor.lock().unwrap();
         let r = ed.pointer_move(&mut a.view, p);
+        // The same choice as WM_SETCURSOR's: setting the tool's pointer
+        // here while Space is held would swap it with the pan pointer on
+        // every move.
         if files::busy() {
             busy_cursor();
+        } else if a.space_held {
+            pan_cursor();
         } else {
             set_cursor(ed.cursor());
         }

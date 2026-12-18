@@ -1,0 +1,55 @@
+<!-- audience: human -->
+# paintSimple
+
+**Classic Paint, as fast as it ever was, for Windows 11.**
+
+paintSimple is a native replacement for Microsoft Paint with the Windows 98 look: the same tools, menus and keyboard shortcuts, in a window that shows its first frame about 60 ms after you start it, where Windows 11 Paint takes over half a second ([measurements](research/measurements.md#against-windows-11-paint-and-jspaint)). It is written in Rust straight on Win32, with no browser engine and no GUI framework in between.
+
+It keeps classic Paint's behaviour, down to how its lines and curves are drawn, and adds what Paint 98 never had:
+
+- **Transparency**: pictures with alpha open, edit and save with it intact, and each colour has an opacity slider.
+- **Zoom with Ctrl+wheel** at the pointer, from 3% to 8000%, plus Zoom To Window and Normal Size buttons in the tool box.
+- **Panning** with a middle-button drag, or Space and a left drag.
+- **All eight canvas handles** resize the picture, top and left included.
+- **The colour under the pointer** in the status bar, as `#RRGGBB`.
+- **Pictures from anywhere**: drag one in from a browser or File Explorer, or paste a picture file you copied in Explorer. Opens every format Windows has a codec for, plus OpenEXR and SVG.
+- **Crash recovery**: unsaved work comes back after a crash.
+- **Three themes**: Classic Light, Classic Dark and Occult.
+
+## Getting it
+
+There is no release yet. To build it, install Rust with the MSVC toolchain, then in this folder run:
+
+```powershell
+cargo build --release
+```
+
+The program is `target\release\paintSimple.exe`, a single file that needs nothing installed beside it.
+
+**Extras > Add To Explorer** puts "Edit with paintSimple" on pictures' right-click menu and paintSimple in their Open With list, for your account only. Choose it again to remove both. **Extras > Hide "Edit with Paint"** hides Windows 11 Paint's own entry, and shows it again when chosen a second time. File Explorer picks up that change once it restarts.
+
+## Privacy
+
+paintSimple never connects to the internet. It doesn't download anything, even when a picture dragged in from a browser carries only a link.
+
+It writes only:
+
+- your settings and recent files, to `%APPDATA%\paintSimple\settings.ini`;
+- unsaved work, to `%LOCALAPPDATA%\paintSimple\recovery`, deleted once the picture is saved or its changes are discarded;
+- registry entries under your account, and only when you choose Add To Explorer or Hide "Edit with Paint". Choosing either again removes them.
+
+## Credits
+
+paintSimple's behaviour, dialogs and many algorithms are ported from [jspaint](https://github.com/1j01/jspaint) by Isaiah Odhner. The radio buttons and check marks are [98.css](https://github.com/jdan/98.css)'s, by Jordan Scales. Classic Dark's colours are tpenguinltg's [Vista-esque Midnight Green](https://www.deviantart.com/tpenguinltg/art/Vista-esque-Midnight-Green-563591910). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has every licence, and the About box shows them too. All other art is paintSimple's own; none of it comes from Microsoft's.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). © 2026 Ikkoru. Classic Dark's colour scheme is under CC BY-SA 3.0, as [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) explains.
+
+## Support
+
+This is free and stays free. If it saved you time and you'd like to say thanks, a tip is welcome but never expected:
+
+<a href="https://ko-fi.com/eepycoding"><img src=".github/support_me_on_kofi_blue.webp" alt="Support me on Ko-fi" width="245"></a>
+
+- or on [GitHub Sponsors](https://github.com/sponsors/Ikkoru)

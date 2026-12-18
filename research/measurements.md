@@ -106,7 +106,7 @@ PresentMon names the overlay plane `Hardware Composed: Independent Flip`, indepe
 
 **Its CPU cost.** A torn frame is not held to the refresh rate, so with pointer moves arriving faster than the refresh the app draws a frame per move. Pointer moves posted at 1000 per second for 5 s (a 1000 Hz mouse's rate), flip presenter on DISPLAY2, three alternated runs each, CPU time of the process over the drawing: 18.1% of one core at the median with `--no-tearing` (12.2-26.2%), 36.2% with the default (33.7-41.2%). The method is a scratch probe: `GetProcessTimes` before and after the moves.
 
-**DISPLAY1 is composed.** It is rotated 270°; with its HDR switched off DWM still composed every frame, so HDR is not the cause. The rotation is the likely one, not tested apart from the other differences (200%, DisplayPort).
+**DISPLAY1 is composed.** It is rotated 270°; with its HDR switched off DWM still composed every frame, so HDR is not the cause. The rotation is the likely one, not tested apart from the other differences (200%, DisplayPort), and left so ([performance.md](performance.md) section 9).
 
 **DXGI's own report.** The app's timing log marks the mode `GetFrameStatisticsMedia` reports. In every run here it reported independent flip for the first presents, then the overlay plane (DISPLAY2, at about 0.86 s) or composition (DISPLAY1, between 0.96 and 1.28 s), while PresentMon saw the frames on the overlay plane or composed from the start; with tearing on DISPLAY2 it reported the overlay plane where PresentMon saw independent flip. The first mark of a run is not evidence.
 

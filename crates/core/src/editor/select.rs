@@ -535,21 +535,27 @@ impl Editor {
 // ---- Changing the floating selection.
 
 /// Lifts the pixels of `rect` (inside the image) that `mask` marks into a
-/// floating selection, leaving the hole, as the soft step `name`.
+/// floating selection, leaving the hole, as the soft step `name`. A pixel
+/// the selection does not show ([`visible`]) stays in the image instead
+/// of becoming hole, so lifting changes nothing on screen: filling it
+/// would show the background colour where transparent paint was.
 fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Response) {
     ed.begin();
     let pixels = ed.doc.copy_rect(rect);
     let hole = hole_swatch(ed);
-    for (dy, row) in mask.chunks_exact(rect.w as usize).enumerate() {
+    let w = rect.w as usize;
+    for (dy, row) in mask.chunks_exact(w).enumerate() {
         let y = rect.y + dy as i32;
+        let src = &pixels[dy * w..(dy + 1) * w];
+        let take = |x: usize| row[x] && visible(src[x]);
         let mut x = 0;
         while x < row.len() {
-            if !row[x] {
+            if !take(x) {
                 x += 1;
                 continue;
             }
             let a = x;
-            while x < row.len() && row[x] {
+            while x < row.len() && take(x) {
                 x += 1;
             }
             Painter::new(&mut ed.doc, hole).span(y, rect.x + a as i32, rect.x + x as i32);
@@ -576,8 +582,13 @@ fn hole_swatch(ed: &Editor) -> Swatch {
 fn shown(f: &Floating, opaque: bool, background: u32) -> Layer {
     let img = &f.image;
     let cover =
-        img.pixels.iter().zip(&img.mask).map(|(&p, &m)| m && p >> 24 > 1 && (opaque || p != background)).collect();
+        img.pixels.iter().zip(&img.mask).map(|(&p, &m)| m && visible(p) && (opaque || p != background)).collect();
     Layer::from_parts(f.rect(), img.pixels.clone(), cover)
+}
+
+/// Whether a selection shows pixel `p` at all: not with alpha 0 or 1.
+fn visible(p: u32) -> bool {
+    p >> 24 > 1
 }
 
 /// Rebuilds the shown layer from the floating selection, repainting what
@@ -1620,6 +1631,20 @@ mod tests {
         let _ = t.ed.paste(&view, 1, 1, vec![RED]);
         assert_eq!(floating(&t), Some(Rect::new(5, 6, 1, 1)));
         assert_eq!((t.px(0, 0), t.px(1, 0)), (RED, BLACK), "the first paste was put down");
+    }
+
+    #[test]
+    fn lifting_leaves_transparent_paint_where_it_is() {
+        let mut t = numbered(4, 1);
+        let clear = 0x0012_3456;
+        let faint = 0x0100_00FF;
+        let half = 0x8000_FF00;
+        t.ed.doc_mut().put(1, 0, clear);
+        t.ed.doc_mut().put(2, 0, faint);
+        t.ed.doc_mut().put(3, 0, half);
+        let _ = t.ed.select_all();
+        assert_eq!(t.ed.doc().pixels(), &[WHITE, clear, faint, WHITE][..], "the hole");
+        shows(&t, Rect::new(0, 0, 4, 1), |x, _| [px(0, 0), clear, faint, half][x as usize]);
     }
 
     #[test]

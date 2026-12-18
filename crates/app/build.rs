@@ -12,6 +12,7 @@ fn main() {
     // /MANIFESTINPUT: linker argument breaks when the path holds a comma.
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.manifest");
+    println!("cargo:rerun-if-changed=assets/app.ico");
     embed_resource::compile("app.rc", embed_resource::NONE).manifest_required().unwrap();
     compile_shaders();
     delay_load();

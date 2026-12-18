@@ -59,6 +59,7 @@ pub enum Command {
     LowLatency,
     InstallIntegration,
     UninstallIntegration,
+    HidePaintEdit,
     About,
     // Keyboard only: jspaint's Ctrl+, and Ctrl+., and Ctrl+[ and Ctrl+].
     RotateLeft,
@@ -199,6 +200,12 @@ const EXTRAS: &[Item] = &[
         "Adds Edit and Open With entries for images to File Explorer, for this user.",
     ),
     cmd("&Remove From Explorer", "", Command::UninstallIntegration, "Removes the entries Add To Explorer made."),
+    cmd(
+        "&Hide \"Edit with Paint\"",
+        "",
+        Command::HidePaintEdit,
+        "Hides Windows 11 Paint's Edit with Paint entry from File Explorer's menus, or shows it again.",
+    ),
     Item::Separator,
     cmd("A&bout paintSimple", "", Command::About, "Displays information about this application."),
 ];

@@ -3,8 +3,9 @@
 //! alpha everywhere it is read, and as `CF_DIBV5` with straight alpha,
 //! from which Windows makes `CF_DIB` and `CF_BITMAP` for programs that ask
 //! for those. Paste takes "PNG" first, then `CF_DIBV5`, then `CF_DIB`
-//! (which Windows makes from a `CF_BITMAP`). With a text box open, Paste
-//! types the clipboard's text into it instead.
+//! (which Windows makes from a `CF_BITMAP`), then a picture file put there
+//! as a file (Explorer's Copy), read through `transfer`. With a text box
+//! open, Paste types the clipboard's text into it instead.
 //!
 //! Encoding and decoding run on a worker; the clipboard itself is opened
 //! only on the UI thread, with the main window as its owner.
@@ -19,7 +20,7 @@ use windows::Win32::System::DataExchange::{
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, OleGetClipboard};
 use windows::core::w;
 
 use crate::dialogs::{Answer, Buttons, Icon};
@@ -185,7 +186,19 @@ pub fn paste() {
     let dib = clip.bytes(u32::from(CF_DIBV5.0)).or_else(|| clip.bytes(u32::from(CF_DIB.0)));
     drop(clip);
     if png.is_none() && dib.is_none() {
-        files::ask("The information on the Clipboard can't be inserted into paintSimple.", Buttons::Ok, Icon::Error);
+        // SAFETY: OLE was started on this thread with the window
+        // (`transfer::register`); the data object is read and released here.
+        let taken = unsafe { OleGetClipboard() }.ok().and_then(|o| crate::transfer::read(&o));
+        match taken {
+            Some(t) => paste_transfer(t),
+            None => {
+                files::ask(
+                    "The information on the Clipboard can't be inserted into paintSimple.",
+                    Buttons::Ok,
+                    Icon::Error,
+                );
+            }
+        }
         return;
     }
     jobs::spawn(
@@ -208,6 +221,18 @@ pub fn paste() {
                     Icon::Error,
                 );
             }
+        },
+    );
+}
+
+/// Pastes a picture file, or a file's bytes, from the clipboard.
+fn paste_transfer(t: crate::transfer::Transfer) {
+    jobs::spawn(
+        Com::Yes,
+        move || files::decode_transfer(t),
+        |r| match r {
+            Ok(d) => paste_pixels(d.image),
+            Err(e) => files::refuse(e),
         },
     );
 }
@@ -249,5 +274,9 @@ pub fn can_paste() -> bool {
     if text_box {
         return available(u32::from(CF_UNICODETEXT.0));
     }
-    [png_format(), u32::from(CF_DIBV5.0), u32::from(CF_DIB.0), u32::from(CF_BITMAP.0)].into_iter().any(available)
+    // SAFETY: looks up a format by a static name.
+    let files = unsafe { RegisterClipboardFormatW(w!("FileGroupDescriptorW")) };
+    [png_format(), u32::from(CF_DIBV5.0), u32::from(CF_DIB.0), u32::from(CF_BITMAP.0), u32::from(CF_HDROP.0), files]
+        .into_iter()
+        .any(available)
 }

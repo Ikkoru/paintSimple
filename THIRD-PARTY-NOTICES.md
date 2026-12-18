@@ -1,10 +1,10 @@
 # Third-party notices
 
-paintSimple ports code from the projects below. Source files holding ported code say so at the top and refer here. The crates linked into `paintSimple.exe` are listed at the end.
+paintSimple ports code from the works below, and takes some pictures and colours from them. Source files holding ported code say so at the top and refer here. The crates linked into `paintSimple.exe` are listed at the end.
 
 ## jspaint
 
-Algorithms and behaviour, from https://github.com/1j01/jspaint, and five of jspaint's Occult tool icons (Free-Form Select, Line, Curve, Polygon, Ellipse in `crates/app/assets/art/occult/tools.png`, from jspaint's `images/occult/tools.png`). Its licence:
+Algorithms and behaviour, from https://github.com/1j01/jspaint, and five of jspaint's Occult tool icons (Free-Form Select, Line, Curve, Polygon, Ellipse in `crates/app/assets/art/occult/tools.png`, from jspaint's `images/occult/tools.png`), and the Occult theme's colours (`OCCULT` in `crates/app/src/shared.rs`, jspaint's "Red Wine" scheme in `styles/themes/red-wine.css`, which names no other source). Its licence:
 
 ```
 
@@ -58,6 +58,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Vista-esque Midnight Green
+
+The Classic Dark theme's colours (`CLASSIC_DARK` in `crates/app/src/shared.rs`) are the colour scheme "Vista-esque Midnight Green" by tpenguinltg, https://www.deviantart.com/tpenguinltg/art/Vista-esque-Midnight-Green-563591910, as jspaint ships it in `styles/themes/vista-esque-midnight-green.css`. Changed: the disabled-text colour, which in the scheme equals the button face, is a grey between the face and the highlight. The scheme is licensed under the Creative Commons Attribution-ShareAlike 3.0 Unported licence, https://creativecommons.org/licenses/by-sa/3.0/, and so is this adaptation of it; the rest of paintSimple is not.
 
 ## WPF's Bézier flattener
 

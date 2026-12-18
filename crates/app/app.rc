@@ -1,2 +1,4 @@
 #define RT_MANIFEST 24
 1 RT_MANIFEST "app.manifest"
+// The executable's icon, which Explorer shows for the file and its entries.
+1 ICON "assets/app.ico"

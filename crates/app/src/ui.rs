@@ -38,21 +38,22 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LEFT,
-    VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
+    GetCapture, GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+    VK_INSERT, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_SUBTRACT,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, HTCLIENT, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, KillTimer, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SC_KEYMENU, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SW_SHOW,
-    SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
+    GetMessageW, HTCLIENT, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, KillTimer, LoadCursorW, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SC_KEYMENU, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
+    SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
     TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_ACCEPTFILES, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_ACCEPTFILES, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
@@ -149,6 +150,18 @@ struct App {
     /// What the View menu shows: the boxes, the status bar, the tool
     /// windows and fullscreen.
     parts: Parts,
+    /// A pan is held: the view moves with the pointer (`pan_start`).
+    pan: Option<Pan>,
+    /// Space is held with no text box open: a left press pans.
+    space_held: bool,
+}
+
+/// A held pan: the pointer's last position in the view, and the release
+/// that ends it (the middle button's, or the left's for Space+drag).
+#[derive(Clone, Copy)]
+struct Pan {
+    last: (i32, i32),
+    up: u32,
 }
 
 /// Which parts of the window View shows.
@@ -391,10 +404,9 @@ impl App {
             // present mode go to `--timing-log`.
             String::new()
         };
-        let position = match self.cursor {
-            Some((x, y)) if !ed.resizing_canvas() => format!("{x},{y}"),
-            _ => String::new(),
-        };
+        let under = self.cursor.filter(|_| !ed.resizing_canvas());
+        let position = under.map_or(String::new(), |(x, y)| format!("{x},{y}"));
+        let color = under.and_then(|(x, y)| ed.doc().get(x, y)).map_or(String::new(), chrome::hex);
         let size = {
             let (w, h) = ed.shown_size();
             format!("{w}x{h}")
@@ -410,6 +422,7 @@ impl App {
             chosen,
             message,
             position,
+            color,
             size,
             zoom,
             primary: c.primary,
@@ -1236,6 +1249,7 @@ pub(crate) fn command_state(c: Command) -> commands::State {
         Command::Theme(t) => check(t == theme),
         Command::LowLatency => check(low_latency),
         Command::UninstallIntegration => on(integration::is_installed()),
+        Command::HidePaintEdit => check(integration::paint_edit_hidden()),
         _ => on(true),
     }
 }
@@ -1340,6 +1354,7 @@ pub(crate) fn run_command(c: Command) {
         }
         Command::InstallIntegration => integration::install(owner),
         Command::UninstallIntegration => integration::uninstall(owner),
+        Command::HidePaintEdit => integration::toggle_paint_edit(owner),
         Command::About => dialogs::about(owner),
         Command::RotateLeft => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Ccw90))),
         Command::RotateRight => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Cw90))),
@@ -1392,6 +1407,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 return LRESULT(0);
             }
             match msg {
+                WM_KEYDOWN if vk == VK_SPACE && on_space(true) => {}
                 WM_KEYDOWN if on_key(wp, false) => {}
                 // Alt+Backspace undoes, as in Windows edit controls and
                 // jspaint.
@@ -1404,6 +1420,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         // The default handler would start the system's menu loop on
         // Alt's and F10's release.
         WM_KEYUP | WM_SYSKEYUP => {
+            if msg == WM_KEYUP && VIRTUAL_KEY(wp.0 as u16) == VK_SPACE {
+                on_space(false);
+            }
             if !menu::key_up(wp.0 as u16) {
                 return default();
             }
@@ -1437,6 +1456,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_ACTIVATEAPP => {
             if wp.0 == 0 {
                 menu::cancel();
+                // Space's release goes to the window that has the focus.
+                with_app(|a| a.space_held = false);
             }
             return default();
         }
@@ -1464,6 +1485,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             return LRESULT(1);
         }
         WM_DESTROY => {
+            crate::transfer::revoke(hwnd);
             with_app(|a| {
                 a.shared.quit.store(true, std::sync::atomic::Ordering::Release);
                 a.shared.wake.set();
@@ -1560,6 +1582,107 @@ fn on_mouse_move(hwnd: HWND, wp: WPARAM, lp: LPARAM) {
     }
 }
 
+/// The pointer while panning, or while Space is held ready to pan: the
+/// system's four-way arrow, which follows the user's pointer settings.
+fn pan_cursor() {
+    // SAFETY: a shared system cursor, never freed.
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, IDC_SIZEALL) {
+            SetCursor(Some(c));
+        }
+    }
+}
+
+/// The pointer the view shows when no pan is held or ready.
+fn view_cursor() {
+    with_app(|a| {
+        if a.over_view {
+            set_cursor(a.shared.editor.lock().unwrap().cursor());
+        }
+    });
+}
+
+/// Middle-drag, and a left drag with Space held, pan the view: the
+/// picture follows the pointer (PLAN.md, Added). Not while a press of the
+/// editor's holds the capture, so a stroke is never cut short.
+fn pan_start(hwnd: HWND, x: i32, y: i32, up: u32) -> bool {
+    // SAFETY: a query with no side effects.
+    if unsafe { GetCapture() } == hwnd {
+        return false;
+    }
+    if with_app(|a| a.pan = Some(Pan { last: (x, y), up })).is_none() {
+        return false;
+    }
+    // SAFETY: our own window; the WM_CAPTURECHANGED it may send goes to a
+    // window that held no press.
+    unsafe { SetCapture(hwnd) };
+    pan_cursor();
+    true
+}
+
+/// Moves a held pan to the pointer; false when no pan is held.
+fn pan_move(x: i32, y: i32) -> bool {
+    let Some((dx, dy)) = with_app(|a| {
+        let p = a.pan.as_mut()?;
+        let d = (p.last.0 - x, p.last.1 - y);
+        p.last = (x, y);
+        Some(d)
+    })
+    .flatten() else {
+        return false;
+    };
+    if dx != 0 || dy != 0 {
+        scroll_by(dx, dy);
+    }
+    pan_cursor();
+    true
+}
+
+/// Ends a held pan on its own button's release; false when none ended.
+fn pan_end(msg: u32) -> bool {
+    let ended = with_app(|a| match a.pan {
+        Some(p) if p.up == msg => {
+            a.pan = None;
+            Some(a.space_held)
+        }
+        _ => None,
+    })
+    .flatten();
+    let Some(space_held) = ended else { return false };
+    // SAFETY: no arguments; the WM_CAPTURECHANGED it sends finds the pan
+    // already ended.
+    let _ = unsafe { ReleaseCapture() };
+    if space_held {
+        pan_cursor()
+    } else {
+        view_cursor()
+    }
+    true
+}
+
+/// Space on the main window: held, a left press pans; released, the
+/// tool's pointer comes back. A text box takes Space as a character.
+/// Returns whether the key was taken.
+fn on_space(down: bool) -> bool {
+    let taken = with_app(|a| {
+        if down && a.shared.editor.lock().unwrap().has_text_box() {
+            return None;
+        }
+        a.space_held = down;
+        Some((a.over_view, a.pan.is_some()))
+    })
+    .flatten();
+    match taken {
+        Some((over, panning)) => {
+            if over && !panning {
+                if down { pan_cursor() } else { view_cursor() }
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => paint_view(hwnd),
@@ -1567,14 +1690,35 @@ extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_SETCURSOR if u32::from(loword(lp.0 as usize)) == HTCLIENT => {
             if files::busy() {
                 busy_cursor();
+            } else if with_app(|a| a.pan.is_some() || a.space_held) == Some(true) {
+                pan_cursor();
             } else if with_app(|a| set_cursor(a.shared.editor.lock().unwrap().cursor())).is_none() {
                 // SAFETY: the default handler, with the message as received.
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             }
             return LRESULT(1);
         }
+        WM_MBUTTONDOWN => {
+            let (x, y) = point_from(lp);
+            pan_start(hwnd, x, y, WM_MBUTTONUP);
+        }
+        WM_MBUTTONUP => {
+            pan_end(msg);
+        }
+        WM_LBUTTONDOWN if with_app(|a| a.space_held) == Some(true) => {
+            let (x, y) = point_from(lp);
+            if !pan_start(hwnd, x, y, WM_LBUTTONUP) {
+                on_button(msg, wp, lp);
+            }
+        }
+        WM_LBUTTONUP if pan_end(msg) => {}
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP => on_button(msg, wp, lp),
-        WM_MOUSEMOVE => on_mouse_move(hwnd, wp, lp),
+        WM_MOUSEMOVE => {
+            let (x, y) = point_from(lp);
+            if !pan_move(x, y) {
+                on_mouse_move(hwnd, wp, lp);
+            }
+        }
         WM_MOUSELEAVE => {
             let r = with_app(|a| {
                 a.tracking_leave = false;
@@ -1599,6 +1743,8 @@ extern "system" fn view_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 apply(r);
             }
         }
+        // A pan lost to another window just ends.
+        WM_CAPTURECHANGED if with_app(|a| a.pan.take().is_some()) == Some(true) => {}
         WM_CAPTURECHANGED => {
             // Lost to another window, or released after a press ended
             // (then nothing is left to cancel).
@@ -1660,7 +1806,8 @@ pub fn run(shared: Arc<Shared>, args: Args, parts: Parts, hwnd_tx: Sender<Target
     ));
     let maximized = saved.is_some_and(|p| p.maximized);
     // Files dropped on the window, or on its children, come to it as
-    // WM_DROPFILES.
+    // WM_DROPFILES until the OLE drop target (transfer.rs) is registered,
+    // which then takes them; appdrive's posted drops keep coming this way.
     let mut ex = WS_EX_ACCEPTFILES;
     if args.topmost {
         ex |= WS_EX_TOPMOST;
@@ -1774,6 +1921,8 @@ pub fn run(shared: Arc<Shared>, args: Args, parts: Parts, hwnd_tx: Sender<Target
         area_buf: Backbuffer::new(),
         menu_status: None,
         parts,
+        pan: None,
+        space_held: false,
     };
     menu::init(main, app.shared.clone());
     APP.with(|cell| *cell.borrow_mut() = Some(app));

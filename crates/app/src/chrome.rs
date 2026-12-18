@@ -343,15 +343,17 @@ impl Layout {
     }
 
     /// Status bar panels, left to right: message, cursor position, the
-    /// size of what is being made or dragged or else of the picture, zoom.
-    pub fn status_panels(&self) -> [RECT; 4] {
+    /// colour under the pointer, the size of what is being made or dragged
+    /// or else of the picture, zoom.
+    pub fn status_panels(&self) -> [RECT; 5] {
         let s = self.scale;
         let (t, b) = (self.status.top + 2 * s, self.status.bottom);
         let zoom = rc(self.status.right - 64 * s, t, self.status.right - 2 * s, b);
         let size = rc(zoom.left - 98 * s, t, zoom.left - 2 * s, b);
-        let pos = rc(size.left - 98 * s, t, size.left - 2 * s, b);
+        let color = rc(size.left - 70 * s, t, size.left - 2 * s, b);
+        let pos = rc(color.left - 98 * s, t, color.left - 2 * s, b);
         let msg = rc(self.status.left + 2 * s, t, (pos.left - 2 * s).max(self.status.left + 2 * s), b);
-        [msg, pos, size, zoom]
+        [msg, pos, color, size, zoom]
     }
 
     /// What is at client point `(x, y)`, with `chooser` in the options
@@ -392,6 +394,16 @@ impl Layout {
     }
 }
 
+/// A pixel (0xAARRGGBB) as the status bar shows it: `#RRGGBB`, the form
+/// colour fields take, and `#RRGGBBAA` where it is not opaque.
+pub fn hex(argb: u32) -> String {
+    let rgb = argb & 0x00FF_FFFF;
+    match argb >> 24 {
+        255 => format!("#{rgb:06X}"),
+        a => format!("#{rgb:06X}{a:02X}"),
+    }
+}
+
 /// What the chrome shows that changes: the chosen tool and its options,
 /// the status bar's text and the current colours.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -403,6 +415,8 @@ pub struct State {
     pub chosen: Option<usize>,
     pub message: String,
     pub position: String,
+    /// The colour under the pointer, as [`hex`] writes it.
+    pub color: String,
     pub size: String,
     pub zoom: String,
     pub primary: Swatch,
@@ -863,7 +877,7 @@ pub fn paint(buf: &mut Backbuffer, l: &Layout, t: &Theme, font: HFONT, font_h: i
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, colorref(t.text));
     }
-    for (r, text) in panels.iter().zip([&st.message, &st.position, &st.size, &st.zoom]) {
+    for (r, text) in panels.iter().zip([&st.message, &st.position, &st.color, &st.size, &st.zoom]) {
         if r.right - r.left <= 2 * s {
             continue;
         }
@@ -1126,6 +1140,23 @@ mod tests {
             assert!(l.alpha_bar(0).bottom + 5 * s < l.alpha_bar(1).top, "the first arrow clears the second bar");
             assert!(l.alpha_bar(1).bottom + 6 * s <= l.colorbox.bottom, "the second arrow fits the box");
         }
+    }
+
+    #[test]
+    fn colours_show_as_hex_with_alpha_only_when_not_opaque() {
+        assert_eq!(hex(0xFF12_ABEF), "#12ABEF");
+        assert_eq!(hex(0x8000_00FF), "#0000FF80");
+        assert_eq!(hex(0x0000_0000), "#00000000");
+    }
+
+    #[test]
+    fn the_status_panels_are_in_order_and_apart() {
+        let l = Layout::new(1000, 600, 1, 20, &Parts::default());
+        let p = l.status_panels();
+        for w in p.windows(2) {
+            assert_eq!(w[1].left - w[0].right, 2, "{p:?}");
+        }
+        assert_eq!(p[2].right - p[2].left, 68, "the colour panel");
     }
 
     #[test]

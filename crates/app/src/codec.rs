@@ -515,7 +515,7 @@ fn store_format(b: &[u8]) -> Option<&'static str> {
 }
 
 /// Alpha-0 pixels made 0x00000000, and the translucency measured.
-fn finish(mut image: Pixels) -> Decoded {
+pub(crate) fn finish(mut image: Pixels) -> Decoded {
     let mut translucent = false;
     for p in &mut image.pixels {
         match *p >> 24 {
@@ -546,6 +546,14 @@ pub fn decode_file(path: &Path) -> Result<Decoded, Failure> {
 /// without an extension to fall back on.
 pub fn decode_bytes(bytes: &[u8]) -> Result<Decoded, String> {
     decode_any(bytes, None).map(finish).map_err(Error::opening)
+}
+
+/// Reads a file's bytes that came without the file (a browser's dragged
+/// picture), its name's extension the fallback `decode_file` takes from a
+/// path.
+pub fn decode_named(bytes: &[u8], name: &str) -> Result<Decoded, Failure> {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    decode_any(bytes, ext.as_deref()).map(finish).map_err(Error::failure)
 }
 
 /// `image` encoded as `format`, as `encode_file` writes it.

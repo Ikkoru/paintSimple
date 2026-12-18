@@ -35,6 +35,7 @@ mod shared;
 mod text;
 mod timing;
 mod toolwin;
+mod transfer;
 mod ui;
 mod widgets;
 

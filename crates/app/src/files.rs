@@ -57,6 +57,7 @@ use crate::jobs::{self, Com};
 use crate::recovery::{self, Action, Orphan, Schedule};
 use crate::settings::{self, Placement, Settings};
 use crate::shared::ThemeId;
+use crate::transfer::Transfer;
 use crate::{clipboard, ui};
 
 /// The main window's timer for [`on_timer`]: crash recovery and offers.
@@ -188,11 +189,12 @@ pub fn placement() -> Option<Placement> {
 }
 
 /// The window exists and has painted: results of jobs can come back to
-/// it, the timer starts, and a worker looks for a crash-recovery copy
+/// it, it takes drops from other programs, the timer starts, and a worker looks for a crash-recovery copy
 /// left by an earlier run, offered on the first tick after it is found
 /// while no file operation runs.
 pub fn window_started(main: HWND) {
     jobs::set_main_window(main);
+    crate::transfer::register(main);
     // SAFETY: a timer on our own window; it posts WM_TIMER.
     unsafe { SetTimer(Some(main), TIMER, TIMER_MS, None) };
     let Some((dir, id)) = with(|s| s.recovery_dir.clone().map(|d| (d, s.recovery_id.clone()))).flatten() else {
@@ -401,7 +403,7 @@ fn error(text: &str) {
 
 /// Says why a file could not be opened; where a Store extension would
 /// open it, offers the extension's page in the Store.
-fn refuse(f: codec::Failure) {
+pub(crate) fn refuse(f: codec::Failure) {
     let Some(extension) = f.extension else { return error(&f.text) };
     if ask(&f.text, Buttons::YesNo, Icon::Warning) == Answer::Yes {
         open_store(extension);
@@ -970,9 +972,7 @@ pub fn save_colors() {
 
 // ---- Files dropped on the window.
 
-/// `WM_DROPFILES`: the first file opens, if it is a picture, after asking
-/// to save unsaved changes; a file that is no picture is tried as a
-/// palette, as jspaint does.
+/// `WM_DROPFILES`: the first file opens as [`open_dropped`] opens it.
 pub fn dropped(hdrop: HDROP) {
     // SAFETY: `hdrop` came with WM_DROPFILES and is ours until DragFinish.
     let path = unsafe {
@@ -986,7 +986,15 @@ pub fn dropped(hdrop: HDROP) {
         DragFinish(hdrop);
         first
     };
-    let Some(path) = path else { return };
+    if let Some(path) = path {
+        open_dropped(path);
+    }
+}
+
+/// A dropped file opens, if it is a picture, after asking to save unsaved
+/// changes; a file that is no picture is tried as a palette, as jspaint
+/// does.
+fn open_dropped(path: PathBuf) {
     if busy() {
         return;
     }
@@ -1017,6 +1025,43 @@ pub fn dropped(hdrop: HDROP) {
             after_busy();
         },
     );
+}
+
+/// What another program dropped (`transfer`): a file opens as
+/// [`open_dropped`] opens it; a picture given only as bytes opens as a new
+/// picture with no file, after asking to save unsaved changes.
+pub fn open_transfer(t: Transfer) {
+    if busy() {
+        return;
+    }
+    let name = match t {
+        Transfer::File(path) => return open_dropped(path),
+        Transfer::Bytes { ref name, .. } => name.clone(),
+        Transfer::Png(_) | Transfer::Dib(_) => "the picture".to_string(),
+    };
+    set_busy(Some(format!("Opening {name}...")));
+    jobs::spawn(
+        Com::Yes,
+        move || decode_transfer(t).and_then(|d| Ok(to_document(d)?)),
+        |r| {
+            set_busy(None);
+            match r {
+                Ok((doc, t)) => confirm_discard(move || install(doc, t, None, false)),
+                Err(e) => refuse(e),
+            }
+            after_busy();
+        },
+    );
+}
+
+/// Decodes what a data object held; runs on a worker.
+pub(crate) fn decode_transfer(t: Transfer) -> Result<Decoded, codec::Failure> {
+    match t {
+        Transfer::File(path) => codec::decode_file(&path),
+        Transfer::Bytes { name, bytes } => codec::decode_named(&bytes, &name),
+        Transfer::Png(bytes) => Ok(codec::decode_bytes(&bytes)?),
+        Transfer::Dib(bytes) => Ok(codec::finish(paint_core::dib::decode(&bytes)?)),
+    }
 }
 
 /// Posts `WM_DROPFILES` for `path` to `main`, with an HDROP built here as

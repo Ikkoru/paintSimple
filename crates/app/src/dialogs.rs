@@ -739,8 +739,8 @@ pub fn about(owner: HWND) {
         Control::separator((60, 68, 292, 2)),
         Control::wrapped(
             0,
-            "Its behaviour, pictures and dialogs follow jspaint by Isaiah Odhner; its radio buttons and check \
-             marks are 98.css's, by Jordan Scales. Their licences:",
+            "Its behaviour and dialogs follow jspaint by Isaiah Odhner; its radio buttons and check marks are \
+             98.css's, by Jordan Scales; Classic Dark's colours are tpenguinltg's. Their licences:",
             (60, 76, 292, 40),
         ),
         Control::list(1, (60, 118, 292, 150), false),

@@ -189,7 +189,7 @@ def menu_tree():
     src = open(COMMANDS_RS, encoding="utf-8").read()
     blocks = dict(re.findall(r"const (\w+): &\[Item\] = &\[(.*?)\n\];", src, re.S))
     token = re.compile(
-        r'cmd\(\s*"([^"]*)",\s*"([^"]*)",\s*Command::(\w+(?:\(ThemeId::\w+\))?)'
+        r'cmd\(\s*"((?:[^"\\]|\\.)*)",\s*"([^"]*)",\s*Command::(\w+(?:\(ThemeId::\w+\))?)'
         r'|Item::Submenu \{ label: "([^"]*)", items: (\w+)'
         r"|Item::(Separator|RecentFiles)"
     )
@@ -198,7 +198,9 @@ def menu_tree():
         out = []
         for m in token.finditer(blocks[name]):
             if m.group(1) is not None:
-                out.append({"kind": "command", "label": m.group(1), "shortcut": m.group(2), "command": m.group(3)})
+                # A label's quotes are escaped in the Rust source.
+                label = m.group(1).replace('\\"', '"')
+                out.append({"kind": "command", "label": label, "shortcut": m.group(2), "command": m.group(3)})
             elif m.group(4) is not None:
                 out.append({"kind": "submenu", "label": m.group(4), "items": entries(m.group(5))})
             else:

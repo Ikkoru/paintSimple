@@ -28,6 +28,9 @@ view's pixels and the window's rectangles:
   and open no menu. (Only keys: a click posted to the disabled main
   window would still reach it, since PostMessage skips the enabled check
   that keeps real clicks out.)
+- Panning: a middle-drag and a left drag with Space held move the
+  stroke by the drag and draw nothing; with Space released a left drag
+  draws.
 
 Prints PASS or FAIL per check and exits 1 on a failure.
 """
@@ -154,6 +157,54 @@ def image_dialogs(run):
         time.sleep(0.3)
         k = whites(app.capture(view_only=True))
         run.check("The Normal Size button zooms back to 100%", k == n, f"white pixels {m} -> {k}, {n} at 100%")
+    finally:
+        app.close()
+
+
+def panning(run):
+    """Middle-drag and Space+drag move the picture with the pointer and
+    draw nothing; with Space released a left drag draws again."""
+    WM_KEYDOWN, WM_KEYUP, WM_MOUSEMOVE, WM_LBUTTONDOWN = 0x0100, 0x0101, 0x0200, 0x0201
+    WM_MBUTTONDOWN, WM_MBUTTONUP, MK_LBUTTON, MK_MBUTTON, VK_SPACE = 0x0207, 0x0208, 0x0001, 0x0010, 0x20
+    app = App(run.exe, monitor=run.monitor, args=("--size", "3000x2000"))
+    try:
+        app.pick_color(16)
+        app.stroke([(100, 100), (140, 100)])
+        ink = pixel(app, 120, 100)
+
+        def inked():
+            v = app.capture(view_only=True)
+            pts = [(x, y) for y in range(v.size[1]) for x in range(v.size[0]) if v.getpixel((x, y)) == ink]
+            return (min(pts), len(pts)) if pts else (None, 0)
+
+        def drag(down, up, held, a, b):
+            u32.PostMessageW(app.view, down, held, lparam(*a))
+            for t in (0.5, 1.0):
+                p = (round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t))
+                u32.PostMessageW(app.view, WM_MOUSEMOVE, held, lparam(*p))
+            u32.PostMessageW(app.view, up, 0, lparam(*b))
+            time.sleep(0.4)
+
+        s = app.scale
+        (p0, n0) = inked()
+        run.check("A stroke shows before panning", ink != WHITE and n0 > 0, f"ink {ink}, {n0} pixels")
+        drag(WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON, (400 * s, 300 * s), (350 * s, 260 * s))
+        (p1, n1) = inked()
+        want = None if p0 is None else (p0[0] - 50 * s, p0[1] - 40 * s)
+        run.check("Middle-drag pans the view and draws nothing", p1 == want and n1 == n0, f"{p0} -> {p1}, want {want}; ink {n0} -> {n1}")
+
+        u32.PostMessageW(app.main, WM_KEYDOWN, VK_SPACE, 1)
+        time.sleep(0.2)
+        drag(WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, (350 * s, 260 * s), (380 * s, 290 * s))
+        u32.PostMessageW(app.main, WM_KEYUP, VK_SPACE, 1 | (3 << 30))
+        time.sleep(0.3)
+        (p2, n2) = inked()
+        want = None if p1 is None else (p1[0] + 30 * s, p1[1] + 30 * s)
+        run.check("Space+drag pans the view and draws nothing", p2 == want and n2 == n0, f"{p1} -> {p2}, want {want}; ink {n0} -> {n2}")
+
+        drag(WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, (380 * s, 290 * s), (420 * s, 290 * s))
+        (_, n3) = inked()
+        run.check("With Space released a left drag draws", n3 > n2, f"ink {n2} -> {n3}")
     finally:
         app.close()
 
@@ -360,7 +411,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, panning, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

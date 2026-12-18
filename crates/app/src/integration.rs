@@ -1,11 +1,14 @@
 //! Extras > Add To Explorer and Remove From Explorer: the per-user Edit
-//! verb on images and the Open With entry (PLAN.md, Windows integration).
+//! verb on images and the Open With entry; and Extras > Hide "Edit with
+//! Paint", which hides Windows 11 Paint's own entry (PLAN.md, Windows
+//! integration).
 //!
 //! Under `HKCU\Software\Classes` (the "root" below):
 //!
-//! - `SystemFileAssociations\image\shell\edit\command`: Edit on every file
-//!   Windows perceives as an image runs this program with the file. An
-//!   `edit` verb another program put there is left alone.
+//! - `SystemFileAssociations\image\shell\edit`: "Edit with paintSimple"
+//!   (`MUIVerb`), with the program's icon, on every file Windows perceives
+//!   as an image, running this program with the file. An `edit` verb
+//!   another program put there is left alone.
 //! - `Applications\paintSimple.exe`: the program's name, its open command,
 //!   and `SupportedTypes`, the extensions it reads.
 //! - `paintSimple.Image`: a ProgID with the open command, listed in each
@@ -18,6 +21,12 @@
 //! then any key on those paths left empty. The `_at` functions take the
 //! root as a parameter, so the tests run them on a scratch key;
 //! `install`, `uninstall` and `is_installed` run them on HKCU.
+//!
+//! Paint's "Edit with Paint" is a packaged app's verb, which no `shell`
+//! key holds; Explorer leaves out a shell extension whose CLSID is a value
+//! under `HKCU\Software\Microsoft\Windows\CurrentVersion\Shell
+//! Extensions\Blocked`. Hiding adds that one value, showing deletes it
+//! (and the `Blocked` key if that leaves it empty).
 
 use std::path::Path;
 
@@ -38,6 +47,11 @@ const EDIT: &str = r"SystemFileAssociations\image\shell\edit";
 const APPLICATION: &str = r"Applications\paintSimple.exe";
 const PROGID: &str = "paintSimple.Image";
 const EXE: &str = "paintSimple.exe";
+const NAME: &str = "paintSimple";
+const CURRENT_VERSION: &str = r"Software\Microsoft\Windows\CurrentVersion";
+const BLOCKED: &str = r"Shell Extensions\Blocked";
+/// The CLSID of Windows 11 Paint's `EditInPaint` verb.
+const PAINT_EDIT: &str = "{2430F218-B743-4FD6-97BF-5C76541B4AE9}";
 
 /// An open registry key, closed when dropped.
 pub(crate) struct Key(HKEY);
@@ -193,6 +207,12 @@ fn command(exe: &Path) -> String {
     format!("\"{}\" \"%1\"", exe.display())
 }
 
+/// The program's icon, as registry values name it: the first icon in the
+/// executable (app.rc's icon 1).
+fn icon(exe: &Path) -> String {
+    format!("{},0", exe.display())
+}
+
 /// Whether a command line runs some paintSimple.exe.
 fn is_ours(cmd: &str) -> bool {
     cmd.to_ascii_lowercase().contains(&EXE.to_ascii_lowercase())
@@ -228,11 +248,14 @@ pub(crate) fn install_at(root: HKEY, exe: &Path, exts: &[String]) -> Result<Inst
     let foreign_edit = root_key.get(&format!(r"{EDIT}\command"), "").is_some_and(|c| !is_ours(&c));
     std::mem::forget(root_key);
     if !foreign_edit {
-        Key::create(root, &format!(r"{EDIT}\command"))?.set("", &cmd)?;
+        let verb = Key::create(root, EDIT)?;
+        verb.set("MUIVerb", &format!("Edit with {NAME}"))?;
+        verb.set("Icon", &icon(exe))?;
+        Key::create(verb.raw(), "command")?.set("", &cmd)?;
     }
 
     let app = Key::create(root, APPLICATION)?;
-    app.set("FriendlyAppName", "paintSimple")?;
+    app.set("FriendlyAppName", NAME)?;
     Key::create(app.raw(), r"shell\open\command")?.set("", &cmd)?;
     let supported = Key::create(app.raw(), "SupportedTypes")?;
     for e in exts {
@@ -240,7 +263,8 @@ pub(crate) fn install_at(root: HKEY, exe: &Path, exts: &[String]) -> Result<Inst
     }
 
     let progid = Key::create(root, PROGID)?;
-    progid.set("", "paintSimple image")?;
+    progid.set("", &format!("{NAME} image"))?;
+    Key::create(progid.raw(), "DefaultIcon")?.set("", &icon(exe))?;
     Key::create(progid.raw(), r"shell\open\command")?.set("", &cmd)?;
     for e in exts {
         Key::create(root, &format!(r"{e}\OpenWithProgids"))?.set_none(PROGID)?;
@@ -285,6 +309,56 @@ pub(crate) fn installed_at(root: HKEY) -> bool {
         || root_key.get(&format!(r"{EDIT}\command"), "").is_some_and(|c| is_ours(&c));
     std::mem::forget(root_key);
     r
+}
+
+/// Hides Paint's "Edit with Paint" under `root` (the `CurrentVersion` key).
+pub(crate) fn hide_paint_edit_at(root: HKEY) -> Result<(), String> {
+    Key::create(root, BLOCKED)?.set(PAINT_EDIT, &format!("Edit with Paint, hidden by {NAME}"))
+}
+
+/// Undoes [`hide_paint_edit_at`]; nothing else under `Blocked` changes.
+pub(crate) fn show_paint_edit_at(root: HKEY) -> Result<(), String> {
+    if let Some(k) = Key::open(root, BLOCKED, KEY_READ | KEY_WRITE) {
+        // SAFETY: an open key; a missing value is fine.
+        let e = unsafe { RegDeleteValueW(k.raw(), &HSTRING::from(PAINT_EDIT)) };
+        if e != ERROR_FILE_NOT_FOUND {
+            check(e)?;
+        }
+    }
+    prune(root, BLOCKED);
+    Ok(())
+}
+
+pub(crate) fn paint_edit_hidden_at(root: HKEY) -> bool {
+    Key::open(root, BLOCKED, KEY_READ)
+        .is_some_and(|k| k.value_names().iter().any(|n| n.eq_ignore_ascii_case(PAINT_EDIT)))
+}
+
+/// Whether Paint's "Edit with Paint" is hidden for this user.
+pub fn paint_edit_hidden() -> bool {
+    Key::open(HKEY_CURRENT_USER, CURRENT_VERSION, KEY_READ).is_some_and(|k| paint_edit_hidden_at(k.raw()))
+}
+
+/// Extras > Hide "Edit with Paint": hides the entry, or shows it again
+/// when it is hidden.
+pub fn toggle_paint_edit(owner: HWND) {
+    let _ = owner;
+    let hide = !paint_edit_hidden();
+    let r = Key::create(HKEY_CURRENT_USER, CURRENT_VERSION)
+        .and_then(|root| if hide { hide_paint_edit_at(root.raw()) } else { show_paint_edit_at(root.raw()) });
+    notify();
+    let text = match (&r, hide) {
+        (Ok(()), true) => "Windows 11 Paint's \"Edit with Paint\" is hidden from File Explorer's menus for this user. \
+             Choose this item again to show it.\n\nA File Explorer window that still shows it shows the change \
+             once File Explorer restarts or you sign in again."
+            .to_string(),
+        (Ok(()), false) => "Windows 11 Paint's \"Edit with Paint\" is shown in File Explorer's menus again.\n\n\
+             A File Explorer window that still hides it shows the change once File Explorer restarts or you sign \
+             in again."
+            .to_string(),
+        (Err(e), _) => format!("The change could not be made.\n\n{e}"),
+    };
+    files::ask(&text, Buttons::Ok, if r.is_ok() { Icon::Info } else { Icon::Error });
 }
 
 /// Tells Explorer the associations changed, so menus show the change.
@@ -388,6 +462,10 @@ mod tests {
         assert_eq!(s.key.get(&format!(r"{APPLICATION}\shell\open\command"), "").as_deref(), Some(want));
         assert_eq!(s.key.get(&format!(r"{PROGID}\shell\open\command"), "").as_deref(), Some(want));
         assert_eq!(s.key.get(APPLICATION, "FriendlyAppName").as_deref(), Some("paintSimple"));
+        assert_eq!(s.key.get(EDIT, "MUIVerb").as_deref(), Some("Edit with paintSimple"));
+        let icon = r"C:\Program Files\paintSimple\paintSimple.exe,0";
+        assert_eq!(s.key.get(EDIT, "Icon").as_deref(), Some(icon));
+        assert_eq!(s.key.get(&format!(r"{PROGID}\DefaultIcon"), "").as_deref(), Some(icon));
         let supported = Key::open(root, &format!(r"{APPLICATION}\SupportedTypes"), KEY_READ).unwrap();
         let mut names = supported.value_names();
         names.sort();
@@ -428,6 +506,28 @@ mod tests {
         assert_eq!(s.key.get(&format!(r"{EDIT}\command"), "").as_deref(), Some(theirs));
         assert!(Key::open(root, APPLICATION, KEY_READ).is_none());
         assert!(Key::open(root, PROGID, KEY_READ).is_none());
+    }
+
+    /// Hiding adds one value under `Blocked`; showing removes only it, and
+    /// the key when nothing else is there.
+    #[test]
+    fn paint_edit_hides_and_shows_again() {
+        let s = Scratch::new();
+        let root = s.key.raw();
+        assert!(!paint_edit_hidden_at(root));
+        hide_paint_edit_at(root).unwrap();
+        assert!(paint_edit_hidden_at(root));
+        assert_eq!(Key::open(root, BLOCKED, KEY_READ).unwrap().value_names(), [PAINT_EDIT]);
+        show_paint_edit_at(root).unwrap();
+        assert!(!paint_edit_hidden_at(root));
+        assert!(Key::open(root, BLOCKED, KEY_READ).is_none(), "the empty Blocked key goes");
+        show_paint_edit_at(root).unwrap();
+
+        let other = "{00000000-1111-2222-3333-444444444444}";
+        Key::create(root, BLOCKED).unwrap().set(other, "").unwrap();
+        hide_paint_edit_at(root).unwrap();
+        show_paint_edit_at(root).unwrap();
+        assert_eq!(Key::open(root, BLOCKED, KEY_READ).unwrap().value_names(), [other]);
     }
 
     #[test]

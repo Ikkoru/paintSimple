@@ -468,6 +468,7 @@ dependencies = [
  "paint-core",
  "resvg",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

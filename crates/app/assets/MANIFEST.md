@@ -2,6 +2,8 @@
 
 Every bitmap the app embeds, with where it came from. The files in [art/](art/) are paintSimple's own, drawn as code in [tools/art/sprites.py](../../../tools/art/sprites.py) (the function named in each row) and written there by running it. The one exception is five of the Occult tool icons, which are jspaint's own drawings (MIT, with jspaint's code: [THIRD-PARTY-NOTICES.md](../../../THIRD-PARTY-NOTICES.md)), copied from `images/occult/tools.png` of the jspaint clone at commit `53be67ab`. Nothing here derives from Microsoft's art; [research/jspaint-map.md](../../../research/jspaint-map.md) section 6 records the jspaint bitmaps these replaced and why.
 
+[app.ico](app.ico), the executable's icon (`crates/app/app.rc`), is `art/icon-16.png` and `art/icon-32.png` in one file, also written by `convert.py`.
+
 Each `X.png` has a generated `X.idx` beside it, which is what the app embeds (`include_bytes!` in [src/art.rs](../src/art.rs)): a palette and one index per pixel, so no PNG decoder runs at start-up. [convert.py](convert.py) writes them and refuses to run while a PNG in `art/` has no row here or a row names a missing file. After changing a drawing, review it with `tools/art/page.py`, then write the PNGs and their `.idx` files:
 
 ```powershell

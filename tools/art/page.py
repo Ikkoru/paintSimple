@@ -45,7 +45,7 @@ MS = "Replaced: Microsoft's art from MS Paint, as jspaint ships it"
 MS_OCCULT = "Replaced: jspaint's edit of Microsoft's icon"
 MS_SAME = "Replaced: Microsoft's icon, which jspaint's Occult keeps unchanged"
 JSP = "Keep: jspaint's own drawing (MIT)"
-DARK_PROPOSAL = "Proposed: the classic icon in colour, black in the text colour"
+DARK_DECLINED = "Declined: the classic icon in colour, black in the text colour; the app keeps the grey set"
 SYS = "Keep: Windows' own cursor, loaded at run time"
 OWN = "Keep: drawn for paintSimple"
 CSS98 = "Keep: from 98.css (MIT)"
@@ -168,11 +168,11 @@ def build():
         rows.append({"name": name, "where": "Tool box button",
                      "old": [piece(old, r, "face", {"light": "none", "dark": "ink", "occult": "none"})],
                      "new": [piece(per_theme("tools.png", NEW), r, "face")],
-                     "status": {"light": MS, "dark": DARK_PROPOSAL, "occult": occult}})
+                     "status": {"light": MS, "dark": DARK_DECLINED, "occult": occult}})
     sections.append({"title": "Tool box", "note": "Each theme has its own set; Occult keeps five of "
-                     "jspaint's own drawings. In Classic Dark the left column is a proposal, not "
-                     "jspaint's: the classic icons in colour, black turned to the theme's text colour, "
-                     "beside the grey set the app draws.", "rows": rows})
+                     "jspaint's own drawings. In Classic Dark the left column is not "
+                     "jspaint's but a declined alternative: the classic icons in colour, black turned "
+                     "to the theme's text colour, beside the grey set the app keeps.", "rows": rows})
 
     strip_old = [piece(img("tools.png", OLD), [16 * i, 0, 16, 16], "window", "ink") for i in range(16)]
     strip_new = [piece(img("tools.png", NEW), [16 * i, 0, 16, 16], "window", "ink") for i in range(16)]

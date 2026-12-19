@@ -292,7 +292,8 @@ def view_bitmap_scrolls(run):
 
 def thumbnail_outline(run):
     """The thumbnail shows a selection's outline, as jspaint's does."""
-    app = run.app()
+    # Larger than the thumbnail at any scale: a smaller picture is centred.
+    app = App(run.exe, monitor=run.monitor, args=("--size", "1200x900"))
     try:
         app.pick_tool("select")
         app.stroke([(10, 10), (60, 40)])

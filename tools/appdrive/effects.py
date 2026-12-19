@@ -66,6 +66,9 @@ DIALOG_ORIGIN, TOOL_ORIGIN = (3, 21), (4, 19)
 HISTORY_LIST, HISTORY_LINE = (10, 40), 20
 # crates/app/src/dialogs.rs: the threshold slider's left, top and width.
 SLIDER = (16, 24, 220)
+# crates/app/src/toolwin.rs (`open_fonts`): the middle of the Vertical
+# toggle.
+VERTICAL = (283 + 11, 3 + 11)
 # crates/app/src/colorpick.rs: the basic colours' grid (`GRID_X`, its
 # top) and `PITCH`.
 BASIC_GRID, PITCH = (9, 26), (25, 22)
@@ -205,6 +208,79 @@ def paste_enlarges(run):
         same = lambda a, b: a.tobytes() == b.tobytes()  # noqa: E731
         run.check("One undo takes back a paste that enlarged the canvas", not same(small, large) and same(small, undone))
         run.check("One redo brings it back", same(large, redone))
+    finally:
+        app.close()
+
+
+def palettes(run):
+    """Get Colors and Save Colors: a palette written elsewhere replaces the
+    colour box, and each extension writes its own format."""
+    app = run.app()
+    at = lambda name: os.path.join(app.data_dir, name)  # noqa: E731
+    starts = {"pal": b"RIFF", "psppalette": b"JASC-PAL", "gpl": b"GIMP Palette", "txt": b"; Paint.NET", "hex": b"123456",
+              "act": b"\x12\x34\x56", "aco": b"\x00\x01\x00\x02", "ase": b"ASEF"}
+    try:
+        with open(at("in.hex"), "w", encoding="ascii") as f:
+            f.write("123456\nff8000\n")
+        app.file(at("in.hex"))
+        app.command("get-colors")
+        app.pick_color(1)
+        app.stroke([(100, 100), (160, 100)])
+        got = pixel(app, 130, 100)
+        run.check("Get Colors: the file's second colour draws", got == (0xFF, 0x80, 0), f"{got}")
+        for ext, start in starts.items():
+            app.file(at("out." + ext))
+            app.command("save-colors", settle=0.3)
+            try:
+                with open(at("out." + ext), "rb") as f:
+                    data = f.read()
+            except OSError:
+                data = b""
+            run.check(f"Save Colors writes .{ext}", data.startswith(start), f"{data[:12]}")
+        # The colour box changed, then read back from the last one.
+        with open(at("in.hex"), "w", encoding="ascii") as f:
+            f.write("00ff00\n00ff00\n")
+        for path in (at("in.hex"), at("out.ase")):
+            app.file(path)
+            app.command("get-colors")
+        app.pick_color(1)
+        app.stroke([(100, 120), (160, 120)])
+        got = pixel(app, 130, 120)
+        run.check("Get Colors reads what Save Colors wrote", got == (0xFF, 0x80, 0), f"{got}")
+    finally:
+        app.close()
+
+
+def vertical_text(run):
+    """The Fonts toolbar's Vertical toggle: lines run down from the box's
+    right edge, the second left of the first, and are written as shown."""
+    app = run.app()
+    box = (100, 60, 220, 200)
+
+    def ink():
+        """The dark pixels' extent in the box's right half and its left."""
+        out = []
+        img = app.capture(view_only=True)
+        for x0, x1 in ((box[2] - 17, box[2] + 1), (box[2] - 34, box[2] - 17), (box[0] + 3, box[2] - 34)):
+            ys = [y for y in range(box[1], box[3] - 4) for x in range(x0, x1)
+                  if max(img.getpixel(app.image_to_view(x, y))) < 100]
+            out.append((min(ys) - box[1], max(ys) - box[1]) if ys else None)
+        return out
+
+    try:
+        app.pick_tool("text")
+        app.stroke([box[:2], box[2:]])
+        f = app.wait_window(TOOL)
+        app.click(f, *tool_point(app, *VERTICAL))
+        app.type_text("HHHHHHHH\nHH")
+        # The caret shows as a dark line: out of the way, at the end of a
+        # third line, which stays empty but for it.
+        app.type_text("\n")
+        first, second, rest = ink()
+        run.check("Vertical text: the first line runs down the right edge", first is not None and first[0] < 6 and first[1] > 80, f"{first}")
+        run.check("Vertical text: the second follows on its left", second is not None and 12 < second[1] < 40, f"{second}")
+        app.key(VK_ESCAPE)
+        run.check("Vertical text is written where it showed", ink() == [first, second, None], f"{ink()}, caret {rest}")
     finally:
         app.close()
 
@@ -541,7 +617,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, stretch_method, paste_enlarges, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

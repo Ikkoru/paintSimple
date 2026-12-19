@@ -54,12 +54,12 @@ Fill the New column for each text to change; leave it empty to keep the text. `p
 | crates/app/src/commands.rs:192 | Extras > Add To Explorer | Adds or removes "Edit with paintSimple" in File Explorer's context menu. | 11 |  |  |
 | crates/app/src/commands.rs:198 | Extras > Hide "Edit with Paint" | Removes or adds back default "Edit with Paint" from File Explorer's menu. | 12 |  |  |
 | crates/app/src/commands.rs:201 | Extras > About paintSimple | Displays information about paintSimple. | 4 |  |  |
-| crates/app/src/files.rs:290 | While a file is read or written ({} is its name) | Recovering the picture... | 3 |  |  |
-| crates/app/src/files.rs:599 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
-| crates/app/src/files.rs:723 | While a file is read or written ({} is its name) | Saving {}... | 2 |  |  |
-| crates/app/src/files.rs:915 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
-| crates/app/src/files.rs:1015 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
-| crates/app/src/files.rs:1052 | While a file is read or written ({} is its name) | Opening {name}... | 2 |  |  |
+| crates/app/src/files.rs:300 | While a file is read or written ({} is its name) | Recovering the picture... | 3 |  |  |
+| crates/app/src/files.rs:609 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
+| crates/app/src/files.rs:733 | While a file is read or written ({} is its name) | Saving {}... | 2 |  |  |
+| crates/app/src/files.rs:925 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
+| crates/app/src/files.rs:1049 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
+| crates/app/src/files.rs:1086 | While a file is read or written ({} is its name) | Opening {name}... | 2 |  |  |
 | crates/app/src/ui.rs:398 | Color box > an opacity slider ({button} is left or right, {} the percent) | Opacity of {button} mouse button's color: {}% | 7 |  |  |
 | crates/core/src/editor/mod.rs:111 | Tool box > Free Form Select | Click and drag to select outline of an area. | 9 |  |  |
 | crates/core/src/editor/mod.rs:112 | Tool box > Select | Click and drag to select a rectangular area. Hold Shift to select square. | 13 |  |  |

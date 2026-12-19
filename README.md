@@ -13,6 +13,7 @@ It keeps classic Paint's behaviour, down to how its lines and curves are drawn, 
 - **All eight canvas handles** resize the picture, top and left included.
 - **The colour under the pointer** in the status bar, as `#RRGGBB`.
 - **Pictures from anywhere**: drag one in from a browser or File Explorer, or paste a picture file you copied in Explorer. Opens every format Windows has a codec for, plus OpenEXR and SVG.
+- **Palettes** from GIMP, Paint.NET, Paint Shop Pro, Photoshop and other Adobe programs, and lists of hex codes, as well as Paint's own.
 - **Crash recovery**: unsaved work comes back after a crash.
 - **Three themes**: Classic Light, Classic Dark and Occult.
 

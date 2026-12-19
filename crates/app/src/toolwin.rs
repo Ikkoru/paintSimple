@@ -118,10 +118,26 @@ const BOLD: u32 = 3;
 const ITALIC: u32 = 4;
 const UNDERLINE: u32 = 5;
 const SMOOTH: u32 = 6;
+const VERTICAL: u32 = 7;
 /// The point sizes offered, as Paint's list; any from 8 to 72 can be typed.
 const SIZES: [u32; 16] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 const MIN_SIZE: u32 = 8;
 const MAX_SIZE: u32 = 72;
+
+/// The vertical text toggle's picture: an "A" on its side and an arrow
+/// down.
+const VERTICAL_ART: [&str; 10] = [
+    "..........k..",
+    "..........k..",
+    "k.........k..",
+    "kkk.......k..",
+    "..kkkk....k..",
+    "..k..kkk..k..",
+    "..kkkk....k..",
+    "kkk.....k.k.k",
+    "k........kkk.",
+    "..........k..",
+];
 
 /// The antialiasing toggle's picture: an "A" with grey edges.
 const SMOOTH_ART: [&str; 11] = [
@@ -205,6 +221,7 @@ impl FontsLogic {
         form.set_checked(BOLD, f.bold);
         form.set_checked(ITALIC, f.italic);
         form.set_checked(UNDERLINE, f.underline);
+        form.set_checked(VERTICAL, f.vertical);
         form.set_checked(SMOOTH, f.antialias);
     }
 }
@@ -252,6 +269,10 @@ impl Logic for FontsLogic {
                 font.underline = form.checked(UNDERLINE);
                 self.apply(form, font)
             }
+            (VERTICAL, Event::Click) => {
+                font.vertical = form.checked(VERTICAL);
+                self.apply(form, font)
+            }
             (SMOOTH, Event::Click) => {
                 font.antialias = form.checked(SMOOTH);
                 self.apply(form, font)
@@ -270,9 +291,10 @@ fn open_fonts(main: HWND, font: &Font) {
         Control::toggle(BOLD, (214, 3, 23, 22), tt(0), font.bold, "Bold"),
         Control::toggle(ITALIC, (237, 3, 23, 22), tt(1), font.italic, "Italic"),
         Control::toggle(UNDERLINE, (260, 3, 23, 22), tt(2), font.underline, "Underline"),
-        Control::toggle(SMOOTH, (289, 3, 23, 22), Art::Rows(&SMOOTH_ART), font.antialias, "Smooth"),
+        Control::toggle(VERTICAL, (283, 3, 23, 22), Art::Rows(&VERTICAL_ART), font.vertical, "Vertical"),
+        Control::toggle(SMOOTH, (312, 3, 23, 22), Art::Rows(&SMOOTH_ART), font.antialias, "Smooth"),
     ];
-    let spec = Spec::tool("Fonts", 316, 29, false);
+    let spec = Spec::tool("Fonts", 339, 29, false);
     let pos = place(FONTS, main, 72, 64);
     panel::open_tool(main, FONTS, spec, controls, Box::new(FontsLogic { shown: font.clone() }), pos);
 }

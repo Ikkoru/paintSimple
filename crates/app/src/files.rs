@@ -83,8 +83,18 @@ const SAVE_TYPES: [(SaveFormat, &str, &str, &str); 11] = [
     (SaveFormat::Cur, "Cursor", "Cursor (*.cur)", "*.cur"),
 ];
 
-const PALETTE_TYPES: [(palette::Format, &str, &str); 2] =
-    [(palette::Format::Riff, "Palette (*.pal)", "*.pal"), (palette::Format::Gimp, "GIMP Palette (*.gpl)", "*.gpl")];
+/// Colors > Save Colors' types, MS Paint's first; an extension two types
+/// share means the first of them unless the other is chosen.
+const PALETTE_TYPES: [(palette::Format, &str, &str); 8] = [
+    (palette::Format::Riff, "Palette (*.pal)", "*.pal"),
+    (palette::Format::PaintShopPro, "Paint Shop Pro Palette (*.pal;*.psppalette)", "*.pal;*.psppalette"),
+    (palette::Format::Gimp, "GIMP Palette (*.gpl)", "*.gpl"),
+    (palette::Format::PaintNet, "Paint.NET Palette (*.txt)", "*.txt"),
+    (palette::Format::ColorTable, "Adobe Color Table (*.act)", "*.act"),
+    (palette::Format::ColorSwatch, "Adobe Color Swatch (*.aco)", "*.aco"),
+    (palette::Format::SwatchExchange, "Adobe Swatch Exchange (*.ase)", "*.ase"),
+    (palette::Format::Hex, "Hex Color List (*.hex)", "*.hex"),
+];
 
 struct State {
     /// The picture's file; `None` while untitled.
@@ -933,12 +943,39 @@ fn palette_types() -> Vec<FileType> {
     PALETTE_TYPES.iter().map(|&(_, n, p)| (n.to_string(), p.to_string())).collect()
 }
 
+/// Colors > Get Colors' types: every palette file, then each format, then
+/// any file.
+fn palette_open_types() -> Vec<FileType> {
+    let types = palette_types();
+    let mut all: Vec<&str> = types.iter().flat_map(|(_, p)| p.split(';')).collect();
+    all.sort_unstable();
+    all.dedup();
+    let mut v = vec![("All Palette Files".to_string(), all.join(";"))];
+    v.extend(types);
+    v.push(("All Files (*.*)".to_string(), "*.*".to_string()));
+    v
+}
+
+/// The format Save Colors writes, from the dialog's path and its 1-based
+/// type: the type, if the name's extension is one of its own; else the
+/// format the extension names; else the type.
+fn palette_format(path: &Path, type_index: usize) -> palette::Format {
+    let chosen = PALETTE_TYPES[type_index.clamp(1, PALETTE_TYPES.len()) - 1];
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    std::iter::once(&chosen).chain(&PALETTE_TYPES).find(|t| extensions(t.2).any(|e| e == ext)).unwrap_or(&chosen).0
+}
+
+fn read_palette(path: &Path) -> Result<Vec<u32>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    palette::parse(&bytes, &path.extension().unwrap_or_default().to_string_lossy())
+}
+
 /// Colors > Get Colors: a palette file replaces the colour box.
 pub fn get_colors() {
     if busy() {
         return;
     }
-    if let Some(path) = open_dialog("Get Colors", &palette_types()) {
+    if let Some(path) = open_dialog("Get Colors", &palette_open_types()) {
         load_palette(path);
     }
 }
@@ -946,7 +983,7 @@ pub fn get_colors() {
 fn load_palette(path: PathBuf) {
     jobs::spawn(
         Com::No,
-        move || std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| palette::parse(&b)),
+        move || read_palette(&path),
         |r| match r {
             Ok(colors) => ui::editor_do(|ed, _| ed.set_palette(colors)),
             Err(e) => error(&format!("paintSimple cannot read this palette.\n\n{e}")),
@@ -960,16 +997,13 @@ pub fn save_colors() {
         return;
     }
     let Some((path, index)) = save_dialog("Save Colors", &palette_types(), 1, "untitled") else { return };
-    let format = match path.extension() {
-        Some(e) => palette::Format::for_extension(&e.to_string_lossy()),
-        None => PALETTE_TYPES[index.clamp(1, PALETTE_TYPES.len()) - 1].0,
-    };
+    let format = palette_format(&path, index);
     let Some(colors) = ui::with_editor(|ed, _| ed.palette_colors()) else { return };
     jobs::spawn(
         Com::No,
         move || {
             // The colour box's rows are 14 swatches.
-            let bytes = palette::write(&colors, format, APP, 14);
+            let bytes = palette::write(&colors, format, APP, 14)?;
             settings::write_atomic(&path, &bytes).map_err(|e| e.to_string())
         },
         |r| {
@@ -1018,7 +1052,7 @@ fn open_dropped(path: PathBuf) {
         Com::Yes,
         move || match decode_document(&p) {
             Ok((doc, t)) => Ok(Dropped::Picture(doc, t)),
-            Err(as_picture) => match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| palette::parse(&b)) {
+            Err(as_picture) => match read_palette(&p) {
                 Ok(colors) => Ok(Dropped::Palette(colors)),
                 Err(as_palette) => Err(format!(
                     "paintSimple cannot open this file.\n\nAs a picture: {as_picture}\nAs a palette: {as_palette}"
@@ -1190,6 +1224,20 @@ mod tests {
         assert_eq!(decide(true, || Answer::Yes), Proceed::AfterSave);
         assert_eq!(decide(true, || Answer::No), Proceed::Now);
         assert_eq!(decide(true, || Answer::Cancel), Proceed::Stop);
+    }
+
+    #[test]
+    fn save_colors_formats() {
+        use palette::Format::{Gimp, PaintShopPro, Riff, SwatchExchange};
+        let f = |p: &str, i| palette_format(Path::new(p), i);
+        // ".pal" is whichever of its two types is chosen, MS Paint's
+        // under any other.
+        assert_eq!((f("a.pal", 1), f("a.PAL", 2), f("a.pal", 3)), (Riff, PaintShopPro, Riff));
+        // A known extension wins over the type; otherwise the type holds.
+        assert_eq!((f("a.ase", 1), f("a", 3), f("a.v2", 3)), (SwatchExchange, Gimp, Gimp));
+        let open = palette_open_types();
+        assert_eq!(open[0].1, "*.aco;*.act;*.ase;*.gpl;*.hex;*.pal;*.psppalette;*.txt");
+        assert_eq!(open.len(), PALETTE_TYPES.len() + 2);
     }
 
     #[test]

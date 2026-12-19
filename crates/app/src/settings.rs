@@ -145,6 +145,7 @@ impl Settings {
                 "font-bold" => set(&mut s.font.bold),
                 "font-italic" => set(&mut s.font.italic),
                 "font-underline" => set(&mut s.font.underline),
+                "font-vertical" => set(&mut s.font.vertical),
                 "font-antialias" => set(&mut s.font.antialias),
                 "low-latency-drawing" => set(&mut s.low_latency),
                 "blank-in-theme-color" => set(&mut s.theme_blank),
@@ -188,6 +189,7 @@ impl Settings {
         put("font-bold", b(self.font.bold));
         put("font-italic", b(self.font.italic));
         put("font-underline", b(self.font.underline));
+        put("font-vertical", b(self.font.vertical));
         put("font-antialias", b(self.font.antialias));
         put("low-latency-drawing", b(self.low_latency));
         put("blank-in-theme-color", b(self.theme_blank));
@@ -278,7 +280,7 @@ mod tests {
             window: Some(Placement { x: -1900, y: 20, w: 900, h: 640, maximized: true }),
             recent: vec![PathBuf::from(r"C:\Pictures\a b.png"), PathBuf::from(r"D:\x=y\é.bmp")],
             palette: Some(vec![0xFF00_0000, 0x80FF_FFFF, 0xFF12_3456]),
-            font: Font { family: "Comic Sans MS".into(), size_pt: 36, bold: true, ..Font::default() },
+            font: Font { family: "Comic Sans MS".into(), size_pt: 36, bold: true, vertical: true, ..Font::default() },
             low_latency: false,
             theme_blank: false,
             unknown: vec![],

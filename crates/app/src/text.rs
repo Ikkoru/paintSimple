@@ -11,6 +11,15 @@
 //! with explicit advances), so the caret and the glyphs agree. The DC,
 //! the font and the bitmap are kept between calls and freed on drop.
 //!
+//! Vertical text is drawn lying down, for the editor to turn a quarter
+//! clockwise ([`TextRenderer`]). An East Asian font has a second face for
+//! it under its name with `@` before it, whose East Asian characters lie
+//! on their backs and whose other characters stand, so that the turn puts
+//! the first upright and the second on their sides. A font without one
+//! draws the other characters itself, and [`GdiText::segments`] takes the
+//! East Asian ones from fonts that have it: GDI would draw them from a
+//! linked font, but standing.
+//!
 //! Every measuring and drawing call holds one lock for the whole process
 //! ([`one_at_a_time`]): with two threads using the same font at once, each
 //! with its own DC, `GetTextExtentExPointW` returned other advances than
@@ -19,14 +28,14 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use paint_core::editor::{Font, TextImage, TextRenderer, TextRun};
-use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
+use paint_core::editor::{Font, TextImage, TextRenderer, TextRun, east_asian};
+use windows::Win32::Foundation::{COLORREF, LPARAM, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateCompatibleDC,
     CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET, DIB_RGB_COLORS, DeleteDC, DeleteObject, ETO_CLIPPED,
-    ExtTextOutW, FW_BOLD, FW_NORMAL, GdiFlush, GetTextExtentExPointW, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ,
-    LOGFONTW, NONANTIALIASED_QUALITY, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW,
-    TRANSPARENT,
+    EnumFontFamiliesExW, ExtTextOutW, FW_BOLD, FW_NORMAL, GGI_MARK_NONEXISTING_GLYPHS, GdiFlush, GetGlyphIndicesW,
+    GetTextExtentExPointW, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ, LOGFONTW, NONANTIALIASED_QUALITY,
+    OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::core::PCWSTR;
 
@@ -38,10 +47,26 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Fonts present on every Windows 11 that have a face for vertical text,
+/// for the characters a vertical font without one leaves to others:
+/// Japanese, Chinese, Korean.
+const UPRIGHT: [&str; 3] = ["Yu Gothic UI", "Microsoft YaHei UI", "Malgun Gothic"];
+
+/// A font made for [`GdiText`]: the cell's height centres one font's
+/// characters on another's.
+#[derive(Clone, Copy)]
+struct Face {
+    font: HFONT,
+    height: i32,
+}
+
 pub struct GdiText {
     dc: HDC,
-    /// The font selected into `dc`, made for this `Font`.
-    font: Option<(Font, HFONT)>,
+    /// What `faces` were made for.
+    font: Option<Font>,
+    /// The font's own face, then, for a vertical font without a face for
+    /// vertical text, the ones its upright characters come from.
+    faces: Vec<Face>,
     /// The DC's own font and bitmap, put back before ours are deleted.
     first_font: HGDIOBJ,
     first_bmp: HGDIOBJ,
@@ -74,6 +99,7 @@ impl GdiText {
         Self {
             dc,
             font: None,
+            faces: Vec::new(),
             first_font: HGDIOBJ::default(),
             first_bmp: HGDIOBJ::default(),
             line_height: 1,
@@ -86,12 +112,99 @@ impl GdiText {
         }
     }
 
-    /// Selects `font` into the DC, making it unless it is the one already
-    /// there.
+    /// Makes `font`'s faces unless they are the ones already there, and
+    /// selects the first.
     fn select(&mut self, font: &Font) {
-        if self.font.as_ref().is_some_and(|(f, _)| f == font) {
-            return;
+        if self.font.as_ref() != Some(font) {
+            self.free_faces();
+            let turned = |family: &str| format!("@{family}");
+            if !font.vertical {
+                self.add_face(font, &font.family);
+            } else if self.has_family(&turned(&font.family)) {
+                self.add_face(font, &turned(&font.family));
+            } else {
+                self.add_face(font, &font.family);
+                for family in UPRIGHT.map(turned) {
+                    if self.has_family(&family) {
+                        self.add_face(font, &family);
+                    }
+                }
+            }
+            self.line_height = self.faces.first().map_or(font.size_px(), |f| f.height).max(1);
+            self.font = Some(font.clone());
         }
+        self.select_face(0);
+    }
+
+    /// Selects one of `faces`; a font that could not be made leaves the
+    /// DC's own.
+    fn select_face(&self, i: usize) {
+        if let Some(f) = self.faces.get(i) {
+            // SAFETY: both handles are live.
+            unsafe { SelectObject(self.dc, f.font.into()) };
+        }
+    }
+
+    /// Whether a font family, or one's `@` face, is installed; by name
+    /// alone, GDI would put another font in its place.
+    fn has_family(&self, family: &str) -> bool {
+        unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: LPARAM) -> i32 {
+            // SAFETY: `lp` is the address of the bool below, alive for the
+            // enumeration.
+            unsafe { *(lp.0 as *mut bool) = true };
+            0
+        }
+        let mut lf = LOGFONTW { lfCharSet: DEFAULT_CHARSET, ..Default::default() };
+        set_name(&mut lf, family);
+        let mut any = false;
+        // SAFETY: the DC is live, `lf` complete, and the callback writes
+        // only to `any`.
+        unsafe { EnumFontFamiliesExW(self.dc, &lf, Some(found), LPARAM(&raw mut any as isize), 0) };
+        any
+    }
+
+    /// `text`'s characters in stretches of one face: each stretch's end as
+    /// a character index, and its face's index in `faces`. One stretch but
+    /// for a vertical font that takes its upright characters elsewhere.
+    fn segments(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for (i, c) in text.chars().enumerate() {
+            let face = match c {
+                c if self.faces.len() > 1 && east_asian(c) => {
+                    (1..self.faces.len()).find(|&f| self.has_glyph(f, c)).unwrap_or(1)
+                }
+                _ => 0,
+            };
+            match out.last_mut() {
+                Some(last) if last.1 == face => last.0 = i + 1,
+                _ => out.push((i + 1, face)),
+            }
+        }
+        out
+    }
+
+    /// Whether a face has `c` itself. One outside the basic plane counts
+    /// as missing: `GetGlyphIndicesW` takes single UTF-16 units.
+    fn has_glyph(&self, face: usize, c: char) -> bool {
+        self.select_face(face);
+        let mut unit = [0u16; 2];
+        let unit = c.encode_utf16(&mut unit);
+        let mut glyph = [0u16; 2];
+        // SAFETY: the pointers hold `unit.len()` elements each.
+        unsafe {
+            GetGlyphIndicesW(
+                self.dc,
+                PCWSTR(unit.as_ptr()),
+                unit.len() as i32,
+                glyph.as_mut_ptr(),
+                GGI_MARK_NONEXISTING_GLYPHS,
+            )
+        };
+        unit.len() == 1 && glyph[0] != 0xFFFF
+    }
+
+    /// Makes `font` with the family `family` and adds it to `faces`.
+    fn add_face(&mut self, font: &Font, family: &str) {
         let mut lf = LOGFONTW {
             lfHeight: -font.size_px(),
             lfWeight: if font.bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32,
@@ -103,30 +216,36 @@ impl GdiText {
             lfQuality: if font.antialias { ANTIALIASED_QUALITY } else { NONANTIALIASED_QUALITY },
             ..Default::default()
         };
-        for (d, s) in lf.lfFaceName.iter_mut().zip(font.family.encode_utf16().take(31)) {
-            *d = s;
-        }
-        // SAFETY: `lf` is a complete LOGFONTW; the face name stays
-        // null-terminated (at most 31 units of 32).
+        set_name(&mut lf, family);
+        // SAFETY: `lf` is a complete LOGFONTW, its face name
+        // null-terminated.
         let hf = unsafe { CreateFontIndirectW(&lf) };
         if hf.is_invalid() {
             return;
         }
-        // SAFETY: both handles are live; the font this replaces is deleted
-        // only once it is no longer selected.
+        // SAFETY: both handles are live.
         let prev = unsafe { SelectObject(self.dc, hf.into()) };
-        match self.font.take() {
-            Some((_, old)) => {
-                // SAFETY: ours, deselected just above.
-                let _ = unsafe { DeleteObject(old.into()) };
-            }
-            None => self.first_font = prev,
+        if self.faces.is_empty() {
+            self.first_font = prev;
         }
         let mut tm = TEXTMETRICW::default();
         // SAFETY: `tm` is a local the call fills.
         let ok = unsafe { GetTextMetricsW(self.dc, &mut tm) };
-        self.line_height = if ok.as_bool() { tm.tmHeight.max(1) } else { font.size_px().max(1) };
-        self.font = Some((font.clone(), hf));
+        let height = if ok.as_bool() { tm.tmHeight } else { font.size_px() };
+        self.faces.push(Face { font: hf, height });
+    }
+
+    fn free_faces(&mut self) {
+        self.font = None;
+        if self.faces.is_empty() {
+            return;
+        }
+        // SAFETY: the DC's own font goes back before ours are deleted.
+        unsafe { SelectObject(self.dc, self.first_font) };
+        for f in self.faces.drain(..) {
+            // SAFETY: ours, and no longer selected.
+            let _ = unsafe { DeleteObject(f.font.into()) };
+        }
     }
 
     /// Makes the DIB section at least `w` x `h`; returns whether it is.
@@ -222,22 +341,32 @@ impl GdiText {
                 self.dx.push(run.xs.get(i + 1).zip(run.xs.get(i)).map_or(0, |(b, a)| b - a));
                 self.dx.resize(self.units.len(), 0);
             }
-            let x = run.xs.first().copied().unwrap_or(0);
-            let dx = placed.then_some(self.dx.as_ptr());
-            // SAFETY: `units` holds the string's units and `dx` one advance
-            // per unit; `clip` is a local.
-            let _ = unsafe {
-                ExtTextOutW(
-                    self.dc,
-                    x,
-                    run.y,
-                    ETO_CLIPPED,
-                    Some(&clip),
-                    PCWSTR(self.units.as_ptr()),
-                    self.units.len() as u32,
-                    dx,
-                )
-            };
+            // Each stretch of one face at its first character's x, centred
+            // on the line.
+            let mut chars = run.text.chars();
+            let (mut first, mut unit) = (0, 0);
+            for (end, face) in self.segments(run.text) {
+                self.select_face(face);
+                let n: usize = chars.by_ref().take(end - first).map(char::len_utf16).sum();
+                let x = run.xs.get(first).copied().unwrap_or(0);
+                let y = run.y + (self.line_height - self.faces.get(face).map_or(self.line_height, |f| f.height)) / 2;
+                let (units, dx) = (&self.units[unit..unit + n], &self.dx[unit..unit + n]);
+                // SAFETY: `units` holds the stretch's units and `dx` one
+                // advance per unit; `clip` is a local.
+                let _ = unsafe {
+                    ExtTextOutW(
+                        self.dc,
+                        x,
+                        y,
+                        ETO_CLIPPED,
+                        Some(&clip),
+                        PCWSTR(units.as_ptr()),
+                        n as u32,
+                        placed.then_some(dx.as_ptr()),
+                    )
+                };
+                (first, unit) = (end, unit + n);
+            }
         }
         // SAFETY: no arguments; GDI finishes drawing before the pixels are
         // read.
@@ -249,6 +378,15 @@ impl GdiText {
             coverage.extend(row[..w as usize].iter().map(|&p| (p >> 8) as u8));
         }
         TextImage { w, h, coverage }
+    }
+}
+
+/// Puts `family` into `lf`, cut to the 31 units that leave it its closing
+/// null.
+fn set_name(lf: &mut LOGFONTW, family: &str) {
+    lf.lfFaceName = [0; 32];
+    for (d, s) in lf.lfFaceName.iter_mut().zip(family.encode_utf16().take(31)) {
+        *d = s;
     }
 }
 
@@ -268,30 +406,40 @@ impl TextRenderer for GdiText {
         self.select(font);
         self.units.clear();
         self.units.extend(text.encode_utf16());
-        self.dx.clear();
-        self.dx.resize(self.units.len(), 0);
-        let mut size = SIZE::default();
-        // SAFETY: `units` and `dx` hold units.len() elements each; GDI
-        // writes one extent per unit into `dx`.
-        let ok = unsafe {
-            GetTextExtentExPointW(
-                self.dc,
-                PCWSTR(self.units.as_ptr()),
-                self.units.len() as i32,
-                0,
-                None,
-                Some(self.dx.as_mut_ptr()),
-                &mut size,
-            )
-        };
-        if !ok.as_bool() {
-            self.dx.fill(0);
-        }
-        // The extent after a character is the one at its last unit.
-        let mut u = 0;
-        for c in text.chars() {
-            u += c.len_utf16();
-            out.push(self.dx[u - 1]);
+        let mut chars = text.chars();
+        // The stretch's first character and unit, and where it starts.
+        let (mut first, mut unit, mut x) = (0, 0, 0);
+        for (end, face) in self.segments(text) {
+            self.select_face(face);
+            let lens: Vec<usize> = chars.by_ref().take(end - first).map(char::len_utf16).collect();
+            let units = &self.units[unit..unit + lens.iter().sum::<usize>()];
+            self.dx.clear();
+            self.dx.resize(units.len(), 0);
+            let mut size = SIZE::default();
+            // SAFETY: `units` and `dx` hold units.len() elements each; GDI
+            // writes one extent per unit into `dx`.
+            let ok = unsafe {
+                GetTextExtentExPointW(
+                    self.dc,
+                    PCWSTR(units.as_ptr()),
+                    units.len() as i32,
+                    0,
+                    None,
+                    Some(self.dx.as_mut_ptr()),
+                    &mut size,
+                )
+            };
+            if !ok.as_bool() {
+                self.dx.fill(0);
+            }
+            // The extent after a character is the one at its last unit.
+            let mut u = 0;
+            for len in lens {
+                u += len;
+                out.push(x + self.dx[u - 1]);
+            }
+            x = out.last().copied().unwrap_or(0);
+            (first, unit) = (end, unit + units.len());
         }
     }
 
@@ -304,13 +452,7 @@ impl Drop for GdiText {
     fn drop(&mut self) {
         let _one = one_at_a_time();
         self.free_bitmap();
-        if let Some((_, hf)) = self.font.take() {
-            // SAFETY: the DC's own font goes back before ours is deleted.
-            unsafe {
-                SelectObject(self.dc, self.first_font);
-                let _ = DeleteObject(hf.into());
-            }
-        }
+        self.free_faces();
         // SAFETY: made in new, deleted once.
         let _ = unsafe { DeleteDC(self.dc) };
     }
@@ -431,6 +573,60 @@ mod tests {
                 assert!(split == placed, "{f:?}: a line drawn in two pieces differs");
             }
         }
+    }
+
+    /// The faces of a vertical font: an East Asian font's own, or, for
+    /// Arial, others for the characters that stand upright.
+    #[test]
+    fn a_vertical_fonts_upright_characters_lie_on_their_backs() {
+        let mut g = GdiText::new();
+        for family in ["Arial", "MS Gothic"] {
+            for antialias in [false, true] {
+                let flat = Font { antialias, ..font(family, 24) };
+                let f = Font { vertical: true, ..flat.clone() };
+                // A character much wider than high, drawn lying: much
+                // higher than wide. U+4E00, "one", is a single bar.
+                let one = "\u{4E00}";
+                let mut bar = |f: &Font| {
+                    let xs = bounds(&mut g, f, one);
+                    let img = g.render(f, &[TextRun { text: one, y: 0, xs: &xs }], 60, 60);
+                    let (x0, y0, x1, y1) = ink_box(&img).expect("the bar is drawn");
+                    (x1 - x0, y1 - y0)
+                };
+                let (w, h) = bar(&flat);
+                assert!(w > 4 * h, "{family}, horizontal: {w}x{h}");
+                let (w, h) = bar(&f);
+                assert!(h > 4 * w, "{family}, vertical: {w}x{h}");
+                // Latin letters stay as they are.
+                let xs = bounds(&mut g, &flat, "Ag");
+                assert_eq!(xs, bounds(&mut g, &f, "Ag"), "{family}");
+                let run = [TextRun { text: "Ag", y: 0, xs: &xs }];
+                assert!(g.render(&flat, &run, 80, 60) == g.render(&f, &run, 80, 60), "{family}");
+            }
+        }
+    }
+
+    /// Mixed text across faces: every character has an advance, and one
+    /// outside the basic plane counts as one character.
+    #[test]
+    fn vertical_text_measures_and_draws_across_faces() {
+        let mut g = GdiText::new();
+        let f = Font { vertical: true, ..font("Arial", 24) };
+        let text = "A\u{3042}\u{20B9F}b\u{D55C}";
+        let xs = bounds(&mut g, &f, text);
+        assert_eq!(xs.len(), 6);
+        assert!(xs.windows(2).all(|p| p[1] > p[0]), "{xs:?}");
+        assert!(g.faces.len() > 1, "Arial has no face for vertical text");
+        assert_eq!(g.segments(text).iter().map(|s| s.0).collect::<Vec<_>>()[..2], [1, 3]);
+        let lh = g.line_height(&f) as u32;
+        let img = g.render(&f, &[TextRun { text, y: 0, xs: &xs }], xs[5] as u32, lh);
+        for (i, c) in text.chars().enumerate() {
+            let ink = (xs[i]..xs[i + 1]).any(|x| (0..lh).any(|y| img.coverage[(y * img.w + x as u32) as usize] > 0));
+            assert!(ink, "{c} is drawn in its cell");
+        }
+        // Back to a horizontal font: the other faces are gone.
+        assert_eq!(bounds(&mut g, &font("Arial", 24), "A")[1], xs[1]);
+        assert_eq!(g.faces.len(), 1);
     }
 
     #[test]

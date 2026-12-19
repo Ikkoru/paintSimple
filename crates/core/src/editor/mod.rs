@@ -35,7 +35,7 @@ pub use colors::{DEFAULT_PALETTE, monochrome_palette};
 pub use layer::{DASH, Handle, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
 pub use ops::{Attributes, FlipRotate, Pixels, StretchSkew};
 pub use resample::Resampling;
-pub use text::{Font, TextImage, TextRenderer, TextRun};
+pub use text::{Font, TextImage, TextRenderer, TextRun, east_asian};
 
 use crate::brush::{MAX_PENCIL_SIZE, MAX_SIZE, Shape};
 pub use crate::paint::{Pattern, Swatch};

@@ -15,6 +15,12 @@
 //! (GDI there). Lines are broken here from those advances, and the
 //! renderer draws each character at the x the layout gave it, so the
 //! caret, clicks and glyphs agree whatever the font does.
+//!
+//! Vertical text (jspaint's `writing-mode: vertical-rl`) is the same
+//! layout turned a quarter clockwise: lines run down, and follow each
+//! other from the box's right edge to its left. Layout, caret positions
+//! and drawing all work along the line and across the lines, and only
+//! [`TextBox::to_line`], [`turned`] and [`marks`] turn them.
 
 use super::{
     Button, Cursor, Editor, Handle, HandleKind, Key, Layer, Mark, MarkStyle, Mods, Pointer, Press, Response, ToolId,
@@ -34,6 +40,9 @@ pub struct Font {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Lines run downwards, from right to left across the box: East Asian
+    /// characters upright, the others turned a quarter clockwise.
+    pub vertical: bool,
     /// Grayscale antialiasing; off, glyphs are aliased as in classic
     /// Paint. Never ClearType, whose colour fringes would be painted into
     /// the image.
@@ -42,7 +51,15 @@ pub struct Font {
 
 impl Default for Font {
     fn default() -> Self {
-        Self { family: "Arial".into(), size_pt: 12, bold: false, italic: false, underline: false, antialias: false }
+        Self {
+            family: "Arial".into(),
+            size_pt: 12,
+            bold: false,
+            italic: false,
+            underline: false,
+            vertical: false,
+            antialias: false,
+        }
     }
 }
 
@@ -75,7 +92,10 @@ pub struct TextRun<'a> {
 }
 
 /// Measures and draws text for the text tool; the app's implementation
-/// uses GDI.
+/// uses GDI. All of it is in lines running right and following each other
+/// downwards: for a vertical font the editor turns the image a quarter
+/// clockwise, so the renderer draws the characters that stand upright in
+/// vertical text lying on their backs, a quarter anticlockwise.
 pub trait TextRenderer: Send {
     /// How far apart lines of `font` are, in pixels; also the caret's
     /// height.
@@ -100,7 +120,7 @@ const FRAME_GRAB: i32 = 10;
 const HANDLE_GRAB: i32 = 3;
 
 /// A line of the box's text as laid out: each character boundary, as a
-/// byte offset into the text and as pixels from the box's left.
+/// byte offset into the text and as pixels along the line from its start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Line {
     /// From the line's first character to past its last; a `'\n'` ending
@@ -122,10 +142,37 @@ impl Line {
     }
 }
 
+/// Whether `c` belongs to the East Asian scripts, their punctuation and
+/// the full-width forms: such a character stands upright in vertical text
+/// (Unicode's `Vertical_Orientation`) and a line may end beside it.
+pub fn east_asian(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x11FF
+        | 0x2E80..=0xA4CF
+        | 0xA960..=0xA97F
+        | 0xAC00..=0xD7FF
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF01..=0xFF60
+        | 0xFFE0..=0xFFE7
+        | 0x1F200..=0x1F2FF
+        | 0x20000..=0x3FFFF)
+}
+
+/// Whether a line may end between `a` and `b`: after a space, and beside
+/// an East Asian character, except before punctuation that closes and
+/// after a bracket that opens.
+fn may_break(a: char, b: char) -> bool {
+    const CLOSING: &str = "、。，．：；！？）］｝」』】〕〉》〗〙〛・々ゝゞヽヾ!?,.:;)]}";
+    const OPENING: &str = "（［｛「『【〔〈《〖〘〚([{";
+    a == ' ' || ((east_asian(a) || east_asian(b)) && !CLOSING.contains(b) && !OPENING.contains(a))
+}
+
 /// Breaks `text` into lines no wider than `width`, as a textarea wraps:
-/// after the last space that fits, with the spaces that follow it hanging
-/// past the edge; inside a word only when the word alone is wider than
-/// the box. Every paragraph makes at least one line.
+/// at the last place that fits where [`may_break`] allows it, with the
+/// spaces that follow hanging past the edge; inside a word only when the
+/// word alone is wider than the box. Every paragraph makes at least one
+/// line.
 fn layout(renderer: &mut dyn TextRenderer, font: &Font, text: &str, width: i32, adv: &mut Vec<i32>) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut base = 0;
@@ -149,8 +196,8 @@ fn layout(renderer: &mut dyn TextRenderer, font: &Font, text: &str, width: i32, 
                     while e < n && chars[e].1 == ' ' {
                         e += 1;
                     }
-                } else if let Some(k) = (s..e).rev().find(|&k| chars[k].1 == ' ') {
-                    e = k + 1;
+                } else if let Some(k) = (s + 1..=e).rev().find(|&k| may_break(chars[k - 1].1, chars[k].1)) {
+                    e = k;
                 } else {
                     e = e.max(s + 1);
                 }
@@ -203,20 +250,30 @@ impl TextBox {
             .unwrap_or(self.lines.len().saturating_sub(1))
     }
 
-    /// The caret's top, from the box's top-left.
+    /// The caret's place: along its line, and its line's top across the
+    /// lines.
     fn caret_xy(&self) -> (i32, i32) {
         let k = self.caret_line();
         let x = self.lines.get(k).and_then(|l| l.offs.iter().position(|&o| o == self.caret).map(|j| l.xs[j]));
         (x.unwrap_or(0), k as i32 * self.line_h)
     }
 
-    /// The line at `y` pixels from the box's top, clamped to the lines.
+    /// Image point `p` as pixels along the lines from their start and
+    /// across them from the first line's top.
+    fn to_line(&self, p: Pointer, vertical: bool) -> (i32, i32) {
+        match vertical {
+            false => (p.x - self.rect.x, p.y - self.rect.y),
+            true => (p.y - self.rect.y, self.rect.right() - 1 - p.x),
+        }
+    }
+
+    /// The line at `y` pixels across the lines, clamped to the lines.
     fn line_at(&self, y: i32) -> usize {
         y.div_euclid(self.line_h).clamp(0, self.lines.len() as i32 - 1) as usize
     }
 
-    /// The caret position on line `k` nearest `x2 / 2` pixels from the
-    /// box's left (doubled, so a pixel's centre is exact); at the end of
+    /// The caret position on line `k` nearest `x2 / 2` pixels from its
+    /// start (doubled, so a pixel's centre is exact); at the end of
     /// a line that wraps, the caret stays on that line.
     fn index_at(&self, k: usize, x2: i32) -> (usize, bool) {
         let l = &self.lines[k];
@@ -235,12 +292,13 @@ impl TextBox {
     }
 
     /// Puts the caret at the character boundary nearest image point `p`.
-    fn place_caret(&mut self, p: Pointer) {
+    fn place_caret(&mut self, p: Pointer, vertical: bool) {
         if self.lines.is_empty() {
             return;
         }
-        let k = self.line_at(p.y - self.rect.y);
-        let at = self.index_at(k, 2 * (p.x - self.rect.x) + 1);
+        let (along, across) = self.to_line(p, vertical);
+        let k = self.line_at(across);
+        let at = self.index_at(k, 2 * along + 1);
         self.set_caret(at);
         self.goal_x = None;
     }
@@ -411,14 +469,32 @@ struct Saved {
 
 /// Lays the open box's text out at its width and grows the box to fit:
 /// at least three ems wide and as tall as its lines (jspaint's
-/// `auto_size`; it never shrinks to the text).
+/// `auto_size`; it never shrinks to the text). Vertical, its height is
+/// what the lines run along, and it grows to the left.
 fn fit(st: &mut State) {
     let State { renderer, font, open, advances, .. } = st;
     let Some(b) = open else { return };
-    b.rect.w = b.rect.w.max(3 * font.size_px()).max(1);
+    let along = if font.vertical { &mut b.rect.h } else { &mut b.rect.w };
+    *along = (*along).max(3 * font.size_px()).max(1);
     b.line_h = renderer.line_height(font).max(1);
-    b.lines = layout(renderer.as_mut(), font, &b.text, b.rect.w, advances);
-    b.rect.h = b.rect.h.max(b.lines.len() as i32 * b.line_h);
+    b.lines = layout(renderer.as_mut(), font, &b.text, *along, advances);
+    let across = b.lines.len() as i32 * b.line_h;
+    if font.vertical {
+        let grow = (across - b.rect.w).max(0);
+        b.rect = Rect::new(b.rect.x - grow, b.rect.y, b.rect.w + grow, b.rect.h);
+    } else {
+        b.rect.h = b.rect.h.max(across);
+    }
+}
+
+/// `img` turned a quarter clockwise: its left edge becomes the top.
+fn turned(img: &TextImage) -> TextImage {
+    let (w, h) = (img.h, img.w);
+    let mut coverage = Vec::with_capacity(img.coverage.len());
+    for y in 0..h {
+        coverage.extend((0..w).map(|x| img.coverage[((w - 1 - x) * img.w + y) as usize]));
+    }
+    TextImage { w, h, coverage }
 }
 
 /// Draws the open box's glyphs at its size.
@@ -435,11 +511,14 @@ fn draw_glyphs(st: &mut State) {
         .map(|(k, l)| TextRun { text: &b.text[l.start()..l.end()], y: k as i32 * b.line_h, xs: &l.xs })
         .collect();
     let (w, h) = (b.rect.w as u32, b.rect.h as u32);
-    let img = renderer.render(font, &runs, w, h);
-    *glyphs = if img.w == w && img.h == h && img.coverage.len() == (w * h) as usize {
-        img
-    } else {
+    let (along, across) = if font.vertical { (h, w) } else { (w, h) };
+    let img = renderer.render(font, &runs, along, across);
+    *glyphs = if img.w != along || img.h != across || img.coverage.len() != (w * h) as usize {
         TextImage { w, h, coverage: vec![0; (w * h) as usize] }
+    } else if font.vertical {
+        turned(&img)
+    } else {
+        img
     };
 }
 
@@ -530,10 +609,19 @@ fn edit(ed: &mut Editor, r: &mut Response, f: impl FnOnce(&mut TextBox)) {
     r.status = true;
 }
 
-fn move_caret(b: &mut TextBox, key: Key, ctrl: bool) {
+/// Moves the caret. Vertical, the arrows keep pointing where the caret
+/// goes: Down is the next character and Left the next line.
+fn move_caret(b: &mut TextBox, key: Key, ctrl: bool, vertical: bool) {
     if b.lines.is_empty() {
         return;
     }
+    let key = match key {
+        Key::Down if vertical => Key::Right,
+        Key::Up if vertical => Key::Left,
+        Key::Left if vertical => Key::Down,
+        Key::Right if vertical => Key::Up,
+        k => k,
+    };
     let k = b.caret_line();
     if !matches!(key, Key::Up | Key::Down) {
         b.goal_x = None;
@@ -672,8 +760,12 @@ pub(crate) fn drag(ed: &mut Editor, _view: &mut View, p: Pointer, press: Press, 
                 // Grown to its minimum, the box keeps the edge opposite
                 // the handle where it was rather than moving.
                 let (gx, gy) = handle.grid();
-                if gx == 0 {
-                    b.rect.x = b.rect.x.min(from.right() - b.rect.w);
+                match gx {
+                    0 => b.rect.x = b.rect.x.min(from.right() - b.rect.w),
+                    2 => b.rect.x = from.x,
+                    // Vertical text grown by more lines keeps its right
+                    // edge, as while typing.
+                    _ => {}
                 }
                 if gy == 0 {
                     b.rect.y = b.rect.y.min(from.bottom() - b.rect.h);
@@ -683,8 +775,9 @@ pub(crate) fn drag(ed: &mut Editor, _view: &mut View, p: Pointer, press: Press, 
             compose(ed, r);
         }
         Some(Drag::Caret) => {
+            let vertical = ed.text.font.vertical;
             if let Some(b) = ed.text.open.as_mut() {
-                b.place_caret(p);
+                b.place_caret(p, vertical);
             }
         }
         None => {}
@@ -735,10 +828,11 @@ pub(crate) fn grab(ed: &mut Editor, view: &mut View, p: Pointer, button: Button,
     if button != Button::Left {
         return true;
     }
+    let vertical = ed.text.font.vertical;
     let Some(b) = ed.text.open.as_mut() else { return false };
     ed.text.drag = Some(match h {
         Hit::Text => {
-            b.place_caret(p);
+            b.place_caret(p, vertical);
             Drag::Caret
         }
         Hit::Handle(handle) => Drag::Resize { handle, from: b.rect },
@@ -837,7 +931,7 @@ pub(crate) fn key(ed: &mut Editor, _view: &mut View, key: Key, mods: Mods, r: &m
         }),
         Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
             if let Some(b) = ed.text.open.as_mut() {
-                move_caret(b, key, mods.ctrl);
+                move_caret(b, key, mods.ctrl, ed.text.font.vertical);
             }
         }
     }
@@ -880,10 +974,15 @@ pub(crate) fn marks(ed: &Editor, out: &mut Vec<Mark>) {
     out.push(Mark::Handles { rect: f, kind: HandleKind::Selection });
     let (cx, cy) = b.caret_xy();
     // Spaces hanging past the edge leave the caret at the box's last
-    // column.
-    let x = f.x + cx.clamp(0, f.w - 1);
-    let y = f.y + cy;
-    out.push(Mark::Path { points: vec![(x, y), (x, y + b.line_h - 1)], closed: false, style: MarkStyle::Invert });
+    // column (vertical: its last row).
+    let points = if ed.text.font.vertical {
+        let (x, y) = (f.right() - 1 - cy, f.y + cx.clamp(0, f.h - 1));
+        vec![(x, y), (x - b.line_h + 1, y)]
+    } else {
+        let (x, y) = (f.x + cx.clamp(0, f.w - 1), f.y + cy);
+        vec![(x, y), (x, y + b.line_h - 1)]
+    };
+    out.push(Mark::Path { points, closed: false, style: MarkStyle::Invert });
 }
 
 pub(crate) fn snapshot(ed: &Editor) -> Snapshot {
@@ -1242,6 +1341,21 @@ mod tests {
     }
 
     #[test]
+    fn east_asian_text_wraps_between_characters() {
+        let mut t = rig();
+        // Eight cells to a line.
+        t.drag(&[(10, 10), (57, 21)], Button::Left);
+        typed(&mut t, "Paint 縦書きのテスト");
+        assert_eq!(lines(&t), ["Paint 縦書", "きのテスト"]);
+        // Closing punctuation stays with what it closes, an opening
+        // bracket with what it opens, and Latin words whole.
+        let _ = t.ed.commit_pending();
+        t.drag(&[(10, 10), (57, 21)], Button::Left);
+        typed(&mut t, "一二三四五六七八。一二三四五「六七wordword");
+        assert_eq!(lines(&t), ["一二三四五六七", "八。一二三四五", "「六七", "wordword"]);
+    }
+
+    #[test]
     fn the_box_grows_downwards_as_the_text_fills_it() {
         let mut t = rig();
         t.drag(&[(10, 30), (69, 41)], Button::Left);
@@ -1255,6 +1369,114 @@ mod tests {
             let _ = key(&mut t, Key::Backspace);
         }
         assert_eq!(tb(&t).rect.h, 2 * LH);
+    }
+
+    /// A box with vertical text: 36 pixels wide, three lines, and 48 high,
+    /// eight cells to a line.
+    fn vertical_rig() -> Rig {
+        let mut t = rig();
+        let font = Font { vertical: true, ..t.ed.font().clone() };
+        let _ = t.ed.set_font(font);
+        t.drag(&[(100, 10), (135, 57)], Button::Left);
+        assert_eq!(tb(&t).rect, Rect::new(100, 10, 36, 48));
+        t
+    }
+
+    /// As `inked`, in vertical text: lines from the right edge leftwards.
+    fn inked_down(t: &Rig, col: i32, line: i32) -> bool {
+        let r = tb(t).rect;
+        t.shown(r.right() - 1 - line * LH - 6, r.y + col * CW + 3) == BLACK
+    }
+
+    /// As `caret_cell`, in vertical text.
+    fn caret_down(t: &Rig) -> (i32, i32) {
+        let ((x, y), r) = (caret(t), tb(t).rect);
+        ((y - r.y) / CW, (r.right() - 1 - x) / LH)
+    }
+
+    #[test]
+    fn vertical_text_runs_down_and_its_lines_leftwards() {
+        let mut t = vertical_rig();
+        assert_eq!(caret(&t), (135, 10), "an empty box's caret is at the top right");
+        typed(&mut t, "ab cdefgh");
+        assert_eq!(lines(&t), ["ab ", "cdefgh"]);
+        assert!(inked_down(&t, 0, 0) && inked_down(&t, 1, 0) && !inked_down(&t, 2, 0) && !inked_down(&t, 3, 0));
+        assert!(inked_down(&t, 0, 1) && inked_down(&t, 5, 1) && !inked_down(&t, 6, 1) && !inked_down(&t, 0, 2));
+        assert_eq!(caret_down(&t), (6, 1));
+        // The caret lies across its line.
+        let path = box_marks(&t).into_iter().find_map(|m| match m {
+            Mark::Path { points, .. } => Some(points),
+            _ => None,
+        });
+        assert_eq!(path, Some(vec![(123, 46), (112, 46)]));
+        // A fourth and fifth line widen the box to the left.
+        typed(&mut t, "\n\n\nx");
+        assert_eq!(tb(&t).rect, Rect::new(76, 10, 60, 48));
+        assert!(inked_down(&t, 0, 4));
+        let _ = t.ed.commit_pending();
+        assert_eq!(t.ed.doc().get(129, 13), Some(BLACK), "written where it showed");
+        assert_eq!(t.ed.doc().get(81, 13), Some(BLACK));
+    }
+
+    #[test]
+    fn vertical_text_takes_keys_and_clicks_where_they_point() {
+        let mut t = vertical_rig();
+        typed(&mut t, "abcd\nef");
+        assert_eq!(caret_down(&t), (2, 1));
+        let _ = key(&mut t, Key::Up);
+        assert_eq!(caret_down(&t), (1, 1), "Up: the character before");
+        let _ = key(&mut t, Key::Right);
+        assert_eq!(caret_down(&t), (1, 0), "Right: the line before");
+        let _ = key(&mut t, Key::Down);
+        assert_eq!(caret_down(&t), (2, 0), "Down: the next character");
+        let _ = key(&mut t, Key::End);
+        assert_eq!(caret_down(&t), (4, 0));
+        let _ = key(&mut t, Key::Left);
+        assert_eq!(caret_down(&t), (2, 1), "Left: the next line, at its end");
+        let _ = ctrl_key(&mut t, Key::Up);
+        assert_eq!(caret_down(&t), (0, 1), "Ctrl+Up: the word's start");
+        // The second line is 12 to 23 pixels from the right edge; pixel 9
+        // down is nearer the boundary at 12 than 6.
+        t.drag(&[(120, 19)], Button::Left);
+        assert_eq!(caret_down(&t), (2, 1));
+        t.drag(&[(130, 12)], Button::Left);
+        assert_eq!(caret_down(&t), (0, 0));
+    }
+
+    #[test]
+    fn a_vertical_box_resizes_from_the_opposite_edge() {
+        let mut t = vertical_rig();
+        typed(&mut t, "a\nb\nc");
+        // The right handle pulled in past the lines: the left edge stays.
+        t.drag(&[(138, 34), (110, 34)], Button::Left);
+        assert_eq!(tb(&t).rect, Rect::new(100, 10, 36, 48));
+        // The left one: the right edge does.
+        t.drag(&[(97, 34), (130, 34)], Button::Left);
+        assert_eq!(tb(&t).rect, Rect::new(100, 10, 36, 48));
+        // The bottom one: never shorter than three ems.
+        t.drag(&[(118, 60), (118, 20)], Button::Left);
+        assert_eq!(tb(&t).rect, Rect::new(100, 10, 36, 48));
+        // The right one outwards widens it.
+        t.drag(&[(138, 34), (148, 34)], Button::Left);
+        assert_eq!(tb(&t).rect, Rect::new(100, 10, 46, 48));
+    }
+
+    #[test]
+    fn turning_an_open_box_vertical_lays_it_out_again_and_the_history_keeps_it() {
+        let mut t = rig();
+        t.drag(&[(100, 10), (147, 57)], Button::Left);
+        typed(&mut t, "abc\nd");
+        assert!(inked(&t, 2, 0) && inked(&t, 0, 1));
+        let font = Font { vertical: true, ..t.ed.font().clone() };
+        let _ = t.ed.set_font(font);
+        assert!(inked_down(&t, 2, 0) && inked_down(&t, 0, 1));
+        let _ = t.ed.commit_pending();
+        let font = Font { vertical: false, ..t.ed.font().clone() };
+        let _ = t.ed.set_font(font);
+        let soft = t.ed.history().parent(t.ed.history().current()).expect("the soft Text step");
+        let _ = t.ed.go_to(soft);
+        assert!(t.ed.font().vertical, "the reopened box's font");
+        assert!(inked_down(&t, 2, 0) && inked_down(&t, 0, 1));
     }
 
     #[test]

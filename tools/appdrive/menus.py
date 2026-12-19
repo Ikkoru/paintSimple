@@ -435,7 +435,8 @@ def check_view_bitmap(run, before, how):
     else:
         # The test window has no activation, so the key goes to the main
         # window, which hands it on.
-        run.app.key(appdrive.VK_SHIFT)
+        # Escape: Space and the modifiers leave it open.
+        run.app.key(appdrive.VK_ESCAPE)
     time.sleep(0.4)
     run.expect(not [h for h, c in run.others().items() if c == BITMAP_CLASS], f"{how} ViewBitmap: a {'click' if how == 'mouse' else 'key'} closes it")
 

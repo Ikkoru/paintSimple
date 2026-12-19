@@ -1223,10 +1223,10 @@ fn blank_changed(old: u32) {
     let on = theme_blank();
     let new = blank_color(theme(), on);
     let recolor = crate::files::has_no_file();
-    editor_do(|ed, _| {
-        ed.set_blank(on.then_some(new));
-        if recolor { ed.recolor_blank(old, new).1 } else { Response::default() }
-    });
+    editor_do(|ed, _| ed.set_blank(on.then_some(new)));
+    if recolor {
+        editor_do(|ed, _| ed.recolor_blank(old, new).1);
+    }
 }
 
 pub(crate) fn set_theme(id: ThemeId) {

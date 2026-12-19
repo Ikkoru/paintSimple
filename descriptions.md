@@ -27,7 +27,7 @@ Fill the New column for each text to change; leave it empty to keep the text. `p
 | crates/app/src/commands.rs:131 | View > Zoom > Zoom To Window | Zooms image to fit within the view. | 7 |  |  |
 | crates/app/src/commands.rs:132 | View > Zoom > Custom... | Zooms image. | 2 |  |  |
 | crates/app/src/commands.rs:134 | View > Zoom > Show Grid | Shows or hides grid. | 4 |  |  |
-| crates/app/src/commands.rs:135 | View > Zoom > Show Thumbnail | Shows or hides thumbnail view of the image. | 8 |  |  |
+| crates/app/src/commands.rs:135 | View > Zoom > Show Thumbnail | Shows or hides thumbnail view of image. | 7 |  |  |
 | crates/app/src/commands.rs:139 | View > Tool Box | Shows or hides tool box. | 5 |  |  |
 | crates/app/src/commands.rs:140 | View > Color Box | Shows or hides color box. | 5 |  |  |
 | crates/app/src/commands.rs:141 | View > Status Bar | Shows or hides status bar. | 5 |  |  |
@@ -37,23 +37,23 @@ Fill the New column for each text to change; leave it empty to keep the text. `p
 | crates/app/src/commands.rs:146 | View > Fullscreen Paint | Makes paintSimple take up the entire screen. | 7 |  |  |
 | crates/app/src/commands.rs:150 | Image > Flip/Rotate... | Flips or rotates image or selection. | 6 |  |  |
 | crates/app/src/commands.rs:151 | Image > Stretch/Skew... | Stretches or skews image or selection. | 6 |  |  |
-| crates/app/src/commands.rs:152 | Image > Invert Colors | Inverts colors of the image or a selection. | 8 |  |  |
-| crates/app/src/commands.rs:153 | Image > Attributes... | Changes attributes of the image. | 5 |  |  |
-| crates/app/src/commands.rs:154 | Image > Clear Image | Deletes image. | 2 |  |  |
+| crates/app/src/commands.rs:152 | Image > Invert Colors | Inverts colors of image or selection. | 6 |  |  |
+| crates/app/src/commands.rs:153 | Image > Attributes... | Changes attributes of image. | 4 |  |  |
+| crates/app/src/commands.rs:154 | Image > Clear Image | Fills image with blank color. | 5 |  |  |
 | crates/app/src/commands.rs:155 | Image > Draw Opaque | Makes current selection either opaque or transparent. | 7 |  |  |
 | crates/app/src/commands.rs:159 | Colors > Edit Colors... | Creates new color. | 3 |  |  |
 | crates/app/src/commands.rs:160 | Colors > Get Colors... | Uses previously saved palette of colors. | 6 |  |  |
 | crates/app/src/commands.rs:161 | Colors > Save Colors... | Saves current palette of colors to a file. | 8 |  |  |
 | crates/app/src/commands.rs:167 | Colors > Blend Transparency | Lays translucent colors over image instead of replacing it. | 9 |  |  |
-| crates/app/src/commands.rs:176 | Extras > Themes > Classic Light | Appearance of MS Paint from Windows 98. | 7 |  |  |
-| crates/app/src/commands.rs:182 | Extras > Themes > Classic Dark | Appearance of MS Paint from Windows 98, but dark. | 9 |  |  |
-| crates/app/src/commands.rs:184 | Extras > Themes > Occult | Starts the ritual. | 3 | jspaint |  |
-| crates/app/src/commands.rs:190 | Extras > Themes > Blank Image in Theme Color | Makes new and cleared images white, black or red to match the theme. | 13 |  |  |
-| crates/app/src/commands.rs:195 | Extras > Themes (submenu) | Changes how paintSimple looks. | 4 |  |  |
-| crates/app/src/commands.rs:200 | Extras > Low-Latency Drawing | Shows changes faster; Turn off on weaker machines. | 8 |  |  |
-| crates/app/src/commands.rs:207 | Extras > Add To Explorer | Adds or removes "Edit with paintSimple" to File Explorer's context menu. | 11 |  |  |
-| crates/app/src/commands.rs:213 | Extras > Hide "Edit with Paint" | Removes or adds back default "Edit with Paint" from File Explorer's menu. | 12 |  |  |
-| crates/app/src/commands.rs:216 | Extras > About paintSimple | Displays information about paintSimple. | 4 |  |  |
+| crates/app/src/commands.rs:172 | Extras > Themes > Classic Light | Appearance of MS Paint from Windows 98. | 7 |  |  |
+| crates/app/src/commands.rs:173 | Extras > Themes > Classic Dark | Appearance of MS Paint from Windows 98, but dark. | 9 |  |  |
+| crates/app/src/commands.rs:174 | Extras > Themes > Occult | Starts the ritual. | 3 | jspaint |  |
+| crates/app/src/commands.rs:180 | Extras > Themes > Blank Image in Theme Color | Makes new and cleared images white, black or red to match the theme. | 13 |  |  |
+| crates/app/src/commands.rs:185 | Extras > Themes (submenu) | Changes how paintSimple looks. | 4 |  |  |
+| crates/app/src/commands.rs:186 | Extras > Low-Latency Drawing | Shows changes faster. Turn off on weaker machines. | 8 |  |  |
+| crates/app/src/commands.rs:192 | Extras > Add To Explorer | Adds or removes "Edit with paintSimple" in File Explorer's context menu. | 11 |  |  |
+| crates/app/src/commands.rs:198 | Extras > Hide "Edit with Paint" | Removes or adds back default "Edit with Paint" from File Explorer's menu. | 12 |  |  |
+| crates/app/src/commands.rs:201 | Extras > About paintSimple | Displays information about paintSimple. | 4 |  |  |
 | crates/app/src/files.rs:290 | While a file is read or written ({} is its name) | Recovering the picture... | 3 |  |  |
 | crates/app/src/files.rs:599 | While a file is read or written ({} is its name) | Opening {}... | 2 |  |  |
 | crates/app/src/files.rs:723 | While a file is read or written ({} is its name) | Saving {}... | 2 |  |  |
@@ -63,17 +63,17 @@ Fill the New column for each text to change; leave it empty to keep the text. `p
 | crates/app/src/ui.rs:398 | Color box > an opacity slider ({button} is left or right, {} the percent) | Opacity of {button} mouse button's color: {}% | 7 |  |  |
 | crates/core/src/editor/mod.rs:109 | Tool box > Free Form Select | Click and drag to select outline of an area. | 9 |  |  |
 | crates/core/src/editor/mod.rs:110 | Tool box > Select | Click and drag to select a rectangular area. Hold Shift to select square. | 13 |  |  |
-| crates/core/src/editor/mod.rs:111 | Tool box > Eraser | Click and drag to erase. | 5 |  |  |
-| crates/core/src/editor/mod.rs:112 | Tool box > Fill | Left or right click to fill an area with the primary or secondary color. | 14 |  |  |
-| crates/core/src/editor/mod.rs:113 | Tool box > Pick Color | Left or right click to set primary or secondary color. | 10 |  |  |
-| crates/core/src/editor/mod.rs:114 | Tool box > Magnifier | Left or right click to zoom in or out. | 9 |  |  |
-| crates/core/src/editor/mod.rs:115 | Tool box > Pencil | Left or right click to draw one-pixel wide with the primary or secondary color. | 14 |  |  |
-| crates/core/src/editor/mod.rs:116 | Tool box > Brush | Left or right click to draw using the selected brush with the primary or secondary color. | 16 |  |  |
-| crates/core/src/editor/mod.rs:117 | Tool box > Airbrush | Left or right click to draw using the selected airbrush with the primary or secondary color. | 16 |  |  |
-| crates/core/src/editor/mod.rs:118 | Tool box > Text | Click and drag to select a rectangular area to insert text in. Hold Shift to select square. | 17 |  |  |
-| crates/core/src/editor/mod.rs:119 | Tool box > Line | Left or right click and drag to draw a straight line of the primary or secondary color. Hold Shift to constrain. | 21 |  |  |
-| crates/core/src/editor/mod.rs:120 | Tool box > Curve | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, left click to curve. | 24 |  |  |
-| crates/core/src/editor/mod.rs:121 | Tool box > Rectangle | Left or right click and drag to draw a rectangle of the primary or secondary color. Hold Shift to draw a square. | 22 |  |  |
-| crates/core/src/editor/mod.rs:122 | Tool box > Polygon | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click again to continue. Click next to the beginning to complete. | 31 |  |  |
-| crates/core/src/editor/mod.rs:123 | Tool box > Ellipse | Left or right click and drag to draw an ellipse of the primary or secondary color. Hold Shift to draw a circle. | 22 |  |  |
-| crates/core/src/editor/mod.rs:124 | Tool box > Rounded Rectangle | Left or right click and drag to draw a rounded rectangle of the primary or secondary color. Hold Shift to draw a rounded square. | 24 |  |  |
+| crates/core/src/editor/mod.rs:112 | Tool box > Eraser | Left click and drag to erase. Right click and drag to replace primary color with secondary. | 16 |  |  |
+| crates/core/src/editor/mod.rs:114 | Tool box > Fill | Left or right click to fill an area with the primary or secondary color. | 14 |  |  |
+| crates/core/src/editor/mod.rs:115 | Tool box > Pick Color | Left or right click to set primary or secondary color. | 10 |  |  |
+| crates/core/src/editor/mod.rs:116 | Tool box > Magnifier | Hold Ctrl and scroll up or down to zoom in or out. | 12 |  |  |
+| crates/core/src/editor/mod.rs:118 | Tool box > Pencil | Left or right click and drag to draw one-pixel wide with the primary or secondary color. | 16 |  |  |
+| crates/core/src/editor/mod.rs:121 | Tool box > Brush | Left or right click and drag to draw using the selected brush with the primary or secondary color. | 18 |  |  |
+| crates/core/src/editor/mod.rs:124 | Tool box > Airbrush | Left or right click and drag to draw using the selected airbrush with the primary or secondary color. | 18 |  |  |
+| crates/core/src/editor/mod.rs:127 | Tool box > Text | Click and drag to select a rectangular area to insert text in. Hold Shift to select square. | 17 |  |  |
+| crates/core/src/editor/mod.rs:130 | Tool box > Line | Left or right click and drag to draw a straight line of the primary or secondary color. Hold Shift to constrain. | 21 |  |  |
+| crates/core/src/editor/mod.rs:133 | Tool box > Curve | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click up to twice to bend. | 26 |  |  |
+| crates/core/src/editor/mod.rs:136 | Tool box > Rectangle | Left or right click and drag to draw a rectangle of the primary or secondary color. Hold Shift to draw a square. | 22 |  |  |
+| crates/core/src/editor/mod.rs:139 | Tool box > Polygon | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click again to continue. Click next to the beginning or double-click to complete. | 33 |  |  |
+| crates/core/src/editor/mod.rs:142 | Tool box > Ellipse | Left or right click and drag to draw an ellipse of the primary or secondary color. Hold Shift to draw a circle. | 22 |  |  |
+| crates/core/src/editor/mod.rs:145 | Tool box > Rounded Rectangle | Left or right click and drag to draw a rounded rectangle of the primary or secondary color. Hold Shift to draw a rounded square. | 24 |  |  |

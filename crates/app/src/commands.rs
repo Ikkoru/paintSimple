@@ -132,7 +132,7 @@ const ZOOM: &[Item] = &[
     cmd("C&ustom...", "", Command::ZoomCustom, "Zooms image."),
     Item::Separator,
     cmd("Show &Grid", "Ctrl+G", Command::ShowGrid, "Shows or hides grid."),
-    cmd("Show T&humbnail", "", Command::ShowThumbnail, "Shows or hides thumbnail view of the image."),
+    cmd("Show T&humbnail", "", Command::ShowThumbnail, "Shows or hides thumbnail view of image."),
 ];
 
 const VIEW: &[Item] = &[
@@ -149,9 +149,9 @@ const VIEW: &[Item] = &[
 const IMAGE: &[Item] = &[
     cmd("&Flip/Rotate...", "Ctrl+R", Command::FlipRotate, "Flips or rotates image or selection."),
     cmd("&Stretch/Skew...", "Ctrl+W", Command::StretchSkew, "Stretches or skews image or selection."),
-    cmd("&Invert Colors", "Ctrl+I", Command::InvertColors, "Inverts colors of the image or a selection."),
-    cmd("&Attributes...", "Ctrl+E", Command::Attributes, "Changes attributes of the image."),
-    cmd("&Clear Image", "Ctrl+Shift+N", Command::ClearImage, "Deletes image."),
+    cmd("&Invert Colors", "Ctrl+I", Command::InvertColors, "Inverts colors of image or selection."),
+    cmd("&Attributes...", "Ctrl+E", Command::Attributes, "Changes attributes of image."),
+    cmd("&Clear Image", "Ctrl+Shift+N", Command::ClearImage, "Fills image with blank color."),
     cmd("&Draw Opaque", "", Command::DrawOpaque, "Makes current selection either opaque or transparent."),
 ];
 
@@ -183,13 +183,13 @@ const THEMES: &[Item] = &[
 
 const EXTRAS: &[Item] = &[
     Item::Submenu { label: "&Themes", items: THEMES, description: "Changes how paintSimple looks." },
-    cmd("&Low-Latency Drawing", "", Command::LowLatency, "Shows changes faster; Turn off on weaker machines."),
+    cmd("&Low-Latency Drawing", "", Command::LowLatency, "Shows changes faster. Turn off on weaker machines."),
     Item::Separator,
     cmd(
         "&Add To Explorer",
         "",
         Command::Integration,
-        "Adds or removes \"Edit with paintSimple\" to File Explorer's context menu.",
+        "Adds or removes \"Edit with paintSimple\" in File Explorer's context menu.",
     ),
     cmd(
         "&Hide \"Edit with Paint\"",

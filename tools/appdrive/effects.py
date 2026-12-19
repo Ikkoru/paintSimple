@@ -270,6 +270,13 @@ def view_bitmap_scrolls(run):
         time.sleep(0.3)
         p = first_ink()
         run.check("Space and a left drag pan it, and it stays open", p == at(-20, -10) and u32.IsWindow(bm), f"stroke at {p}, want {at(-20, -10)}")
+        # Shift, Ctrl and Alt, as Shift+wheel needs, leave it open.
+        WM_SYSKEYDOWN, WM_SYSKEYUP, VK_SHIFT, VK_CONTROL, VK_MENU = 0x0104, 0x0105, 0x10, 0x11, 0x12
+        for down, up, vk in ((WM_KEYDOWN, WM_KEYUP, VK_SHIFT), (WM_KEYDOWN, WM_KEYUP, VK_CONTROL), (WM_SYSKEYDOWN, WM_SYSKEYUP, VK_MENU)):
+            u32.PostMessageW(app.main, down, vk, 1)
+            u32.PostMessageW(app.main, up, vk, 1 | (3 << 30))
+        time.sleep(0.4)
+        run.check("Shift, Ctrl and Alt leave it open", u32.IsWindow(bm))
         u32.PostMessageW(bm, WM_LBUTTONDOWN, MK_LBUTTON, lparam(10, 10))
         u32.PostMessageW(bm, WM_LBUTTONUP, 0, lparam(10, 10))
         time.sleep(0.4)

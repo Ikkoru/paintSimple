@@ -265,11 +265,11 @@ impl Editor {
         self.reset_colors_for_new_document()
     }
 
-    /// jspaint's `reset_selected_colors` on File > New and Open: black on
-    /// white, no ternary colour; in black-and-white mode, the palette's
-    /// base colours.
+    /// jspaint's `reset_selected_colors` on File > New and Open: the
+    /// default colours ([`Editor::default_colors`]), no ternary colour; in
+    /// black-and-white mode, the palette's base colours.
     fn reset_colors_for_new_document(&mut self) -> Response {
-        if self.colorbox.monochrome { self.reset_colors() } else { self.set_colors(Colors::solid(BLACK, WHITE, None)) }
+        if self.colorbox.monochrome { self.reset_colors() } else { self.set_colors(self.default_colors()) }
     }
 }
 

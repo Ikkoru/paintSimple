@@ -46,7 +46,7 @@ pub(crate) struct State {
     layer: Layer,
     /// Draw Opaque and the secondary colour `layer` was made with (a
     /// pattern's at its origin, the colour jspaint leaves out).
-    shown_with: (bool, u32),
+    shown_with: (bool, u32, bool),
     action: Action,
 }
 
@@ -356,14 +356,20 @@ pub(crate) fn before_history_move(ed: &mut Editor, moves: bool) -> Response {
     r
 }
 
-/// The colours or Draw Opaque changed: drawn transparent, the selection
-/// hides the pixels of the secondary colour.
+/// The colours, Draw Opaque or Blend Transparency changed: drawn
+/// transparent, the selection hides the pixels of the secondary colour,
+/// and blending, those with alpha 0 or 1.
 pub(crate) fn options_changed(ed: &mut Editor) -> Response {
     let mut r = Response::default();
-    if ed.select.floating.is_some() && ed.select.shown_with != (ed.options.draw_opaque, ed.colors.secondary.color()) {
+    if ed.select.floating.is_some() && ed.select.shown_with != shown_key(ed) {
         reshow(ed, &mut r);
     }
     r
+}
+
+/// What the shown layer depends on besides the selection itself.
+fn shown_key(ed: &Editor) -> (bool, u32, bool) {
+    (ed.options.draw_opaque, ed.colors.secondary.color(), ed.options.blend)
 }
 
 /// jspaint's keys for a floating selection (`app.js`): the arrows nudge it
@@ -535,19 +541,22 @@ impl Editor {
 // ---- Changing the floating selection.
 
 /// Lifts the pixels of `rect` (inside the image) that `mask` marks into a
-/// floating selection, leaving the hole, as the soft step `name`. A pixel
-/// the selection does not show ([`visible`]) stays in the image instead
-/// of becoming hole, so lifting changes nothing on screen: filling it
-/// would show the background colour where transparent paint was.
+/// floating selection, leaving the hole, as the soft step `name`. When
+/// blending, a pixel the selection does not show ([`visible`]) stays in
+/// the image instead of becoming hole, so lifting changes nothing on
+/// screen: filling it would show the background colour where transparent
+/// paint was. Not blending, the selection replaces what is under it, its
+/// transparent pixels too, so they lift with the rest.
 fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Response) {
     ed.begin();
     let pixels = ed.doc.copy_rect(rect);
     let hole = hole_swatch(ed);
+    let blend = ed.options.blend;
     let w = rect.w as usize;
     for (dy, row) in mask.chunks_exact(w).enumerate() {
         let y = rect.y + dy as i32;
         let src = &pixels[dy * w..(dy + 1) * w];
-        let take = |x: usize| row[x] && visible(src[x]);
+        let take = |x: usize| row[x] && (!blend || visible(src[x]));
         let mut x = 0;
         while x < row.len() {
             if !take(x) {
@@ -576,14 +585,21 @@ fn hole_swatch(ed: &Editor) -> Swatch {
 }
 
 /// The floating selection as shown, and as placed when put down, stamped
-/// or smeared: its pixels inside its outline, except those with alpha 0 or
-/// 1 (jspaint's `update_tool_transparent_mode` drops them) and, drawn
-/// transparent, those exactly of the secondary colour.
-fn shown(f: &Floating, opaque: bool, background: u32) -> Layer {
+/// or smeared: its pixels inside its outline, except, drawn transparent,
+/// those exactly of the secondary colour. With Blend Transparency on, the
+/// pixels are laid over the image by their alpha and those with alpha 0
+/// or 1 are dropped, as jspaint's `update_tool_transparent_mode` drops
+/// them; off, every pixel replaces the image's, as a tool's write does,
+/// so a pasted picture's transparent parts stay transparent.
+fn shown(f: &Floating, (opaque, background, blend): (bool, u32, bool)) -> Layer {
     let img = &f.image;
-    let cover =
-        img.pixels.iter().zip(&img.mask).map(|(&p, &m)| m && visible(p) && (opaque || p != background)).collect();
-    Layer::from_parts(f.rect(), img.pixels.clone(), cover)
+    let cover = img
+        .pixels
+        .iter()
+        .zip(&img.mask)
+        .map(|(&p, &m)| m && (!blend || visible(p)) && (opaque || p != background))
+        .collect();
+    Layer::from_parts(f.rect(), img.pixels.clone(), cover).blended(blend)
 }
 
 /// Whether a selection shows pixel `p` at all: not with alpha 0 or 1.
@@ -596,9 +612,9 @@ fn visible(p: u32) -> bool {
 fn reshow(ed: &mut Editor, r: &mut Response) {
     let old = std::mem::take(&mut ed.select.layer);
     ed.touch(old.rect(), r);
-    let key = (ed.options.draw_opaque, ed.colors.secondary.color());
+    let key = shown_key(ed);
     if let Some(f) = &ed.select.floating {
-        ed.select.layer = shown(f, key.0, key.1);
+        ed.select.layer = shown(f, key);
     }
     ed.select.shown_with = key;
     let rect = ed.select.layer.rect();
@@ -629,7 +645,13 @@ fn place(ed: &mut Editor) -> Rect {
         if let Some((a, out)) = doc.span_mut(y, x0, x0 + px.len() as i32) {
             let from = (a - x0) as usize;
             let n = out.len();
-            out.copy_from_slice(&px[from..from + n]);
+            if layer.blends() {
+                for (o, &p) in out.iter_mut().zip(&px[from..from + n]) {
+                    *o = crate::paint::blend(p, *o);
+                }
+            } else {
+                out.copy_from_slice(&px[from..from + n]);
+            }
             touched = union(touched, Rect::new(a, y, n as i32, 1));
         }
     }
@@ -1368,15 +1390,24 @@ mod tests {
         let _ = t.ed.set_transparent(true);
         select(&mut t, (2, 2), (5, 5));
         assert_eq!(t.px(3, 3), 0, "opaque: the hole is transparent");
-        // A selection over part of that hole: its fully transparent
-        // pixels are neither shown nor placed.
+        // A selection over part of that hole carries its transparent
+        // pixels and puts them down with the rest.
         t.drag(&[(3, 3), (13, 3)], LEFT);
         select(&mut t, (0, 2), (3, 5));
-        assert_eq!(t.ed.selection_layer().unwrap().get(2, 3), None);
+        assert_eq!(t.ed.selection_layer().unwrap().get(2, 3), Some(0));
         t.drag(&[(1, 3), (1, 13)], LEFT);
         let _ = key(&mut t, Key::Enter);
-        assert_eq!(t.px(2, 13), px(2, 13), "the transparent part left the document as it was");
+        assert_eq!(t.px(2, 13), 0, "the transparent part replaced what was there");
         assert_eq!(t.px(0, 13), px(0, 3));
+        // Blending, they are neither shown nor placed.
+        let _ = t.ed.set_options(Options { blend: true, ..t.ed.options() });
+        select(&mut t, (0, 12), (3, 15));
+        assert_eq!(t.ed.selection_layer().unwrap().get(2, 13), None);
+        t.drag(&[(1, 13), (11, 13)], LEFT);
+        let _ = key(&mut t, Key::Enter);
+        assert_eq!(t.px(12, 13), px(12, 13), "the transparent part left the document as it was");
+        assert_eq!(t.px(10, 13), px(0, 3));
+        let _ = t.ed.set_options(Options { blend: false, ..t.ed.options() });
         // Drawn transparent, jspaint fills the hole with the background
         // colour even here.
         let _ = t.ed.set_options(Options { draw_opaque: false, ..t.ed.options() });
@@ -1644,17 +1675,54 @@ mod tests {
     }
 
     #[test]
-    fn lifting_leaves_transparent_paint_where_it_is() {
-        let mut t = numbered(4, 1);
+    fn lifting_transparent_paint_changes_nothing_on_screen() {
         let clear = 0x0012_3456;
         let faint = 0x0100_00FF;
         let half = 0x8000_FF00;
-        t.ed.doc_mut().put(1, 0, clear);
-        t.ed.doc_mut().put(2, 0, faint);
-        t.ed.doc_mut().put(3, 0, half);
-        let _ = t.ed.select_all();
-        assert_eq!(t.ed.doc().pixels(), &[WHITE, clear, faint, WHITE][..], "the hole");
+        let rig = |blend: bool| {
+            let mut t = numbered(4, 1);
+            let _ = t.ed.set_options(Options { blend, ..t.ed.options() });
+            t.ed.doc_mut().put(1, 0, clear);
+            t.ed.doc_mut().put(2, 0, faint);
+            t.ed.doc_mut().put(3, 0, half);
+            let _ = t.ed.select_all();
+            t
+        };
+        // Replacing: every pixel lifts, and the selection shows them all.
+        let t = rig(false);
+        assert_eq!(t.ed.doc().pixels(), &[WHITE; 4][..], "the hole");
         shows(&t, Rect::new(0, 0, 4, 1), |x, _| [px(0, 0), clear, faint, half][x as usize]);
+        // Blending: the pixels it would not show stay in the image, and a
+        // translucent one is laid over the hole, as jspaint draws it.
+        let t = rig(true);
+        assert_eq!(t.ed.doc().pixels(), &[WHITE, clear, faint, WHITE][..], "the hole");
+        shows(&t, Rect::new(0, 0, 4, 1), |x, _| [px(0, 0), clear, faint, crate::paint::blend(half, WHITE)][x as usize]);
+    }
+
+    #[test]
+    fn a_pasted_pictures_transparent_part_follows_blend_transparency() {
+        let half = 0x8000_00FF;
+        let picture = vec![RED, 0, half, RED];
+        let rig = |blend: bool| {
+            let mut t = numbered(4, 4);
+            let _ = t.ed.set_options(Options { blend, ..t.ed.options() });
+            let view = t.view;
+            let _ = t.ed.paste(&view, 2, 2, picture.clone());
+            t
+        };
+        // Replacing: the picture as it is, its transparent pixel included,
+        // on screen and once put down.
+        let mut t = rig(false);
+        shows(&t, Rect::new(0, 0, 2, 2), |x, y| picture[(y * 2 + x) as usize]);
+        let _ = key(&mut t, Key::Enter);
+        assert_eq!([t.px(0, 0), t.px(1, 0), t.px(0, 1), t.px(1, 1)], [RED, 0, half, RED]);
+        assert_eq!(t.px(2, 0), px(2, 0), "nothing outside it changed");
+        // Blending: laid over the image, which shows through.
+        let mut t = rig(true);
+        let over = [RED, px(1, 0), crate::paint::blend(half, px(0, 1)), RED];
+        shows(&t, Rect::new(0, 0, 2, 2), |x, y| over[(y * 2 + x) as usize]);
+        let _ = key(&mut t, Key::Enter);
+        assert_eq!([t.px(0, 0), t.px(1, 0), t.px(0, 1), t.px(1, 1)], over);
     }
 
     #[test]

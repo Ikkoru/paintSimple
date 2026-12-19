@@ -8,7 +8,7 @@
 //!
 //! View Bitmap shows the picture alone at 100% in the middle of the
 //! monitor, over the theme's desktop colour as jspaint draws it, until a
-//! key (not a held key's repeats, nor Space) or a click. It shows the
+//! key (not a held key's repeats, nor Space or a modifier) or a click. It shows the
 //! picture as composed, a floating selection in place, without marks.
 //! A picture larger than the monitor scrolls as the canvas does: the
 //! wheel, Shift+wheel and the tilt wheel, a middle-button drag, or a left
@@ -24,7 +24,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowPlacement, HWND_TOP, IDC_ARROW, LoadCursorW, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE,
@@ -214,10 +216,14 @@ fn pan_start(hwnd: HWND, at: (i32, i32)) {
 }
 
 /// A key while View Bitmap shows, in its window or the main one: Space
-/// readies a pan, any other key (but a held key's repeats) closes it.
+/// readies a pan, Shift, Ctrl, Alt and Windows do nothing (Shift+wheel
+/// scrolls), any other key (but a held key's repeats) closes it.
 fn key(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
-    let space = wp.0 as u16 == VK_SPACE.0;
+    let vk = wp.0 as u16;
+    let space = vk == VK_SPACE.0;
+    let modifier = [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| k.0 == vk);
     match msg {
+        _ if modifier => {}
         WM_KEYDOWN if space => {
             with_bitmap(|b| b.space = true);
             ui::pan_cursor();

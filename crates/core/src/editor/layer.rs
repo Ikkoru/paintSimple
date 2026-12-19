@@ -8,27 +8,29 @@ use crate::{Document, Rect, Sink};
 
 /// Image pixels shown over the document: a rectangle of pixels, each
 /// covering the document's pixel or not. A covered pixel replaces the
-/// document's, alpha included, as a tool's write would: layers show what
+/// document's, alpha included, as a tool's write would, or, in a layer
+/// [`Layer::blended`], is laid over it by its alpha: layers show what
 /// committing them will write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layer {
     rect: Rect,
     pixels: Vec<u32>,
     cover: Vec<bool>,
+    blend: bool,
 }
 
 impl Layer {
     /// An empty layer over `rect` (image pixels): nothing covered yet.
     pub fn new(rect: Rect) -> Self {
         let n = (rect.w.max(0) * rect.h.max(0)) as usize;
-        Self { rect, pixels: vec![0; n], cover: vec![false; n] }
+        Self { rect, pixels: vec![0; n], cover: vec![false; n], blend: false }
     }
 
     /// A layer of `rect` covering every pixel with `pixels`, row after row.
     pub fn opaque(rect: Rect, pixels: Vec<u32>) -> Self {
         assert_eq!(pixels.len(), (rect.w.max(0) * rect.h.max(0)) as usize);
         let n = pixels.len();
-        Self { rect, pixels, cover: vec![true; n] }
+        Self { rect, pixels, cover: vec![true; n], blend: false }
     }
 
     /// A layer of `rect` from its pixels and which of them cover, both row
@@ -36,7 +38,28 @@ impl Layer {
     pub fn from_parts(rect: Rect, pixels: Vec<u32>, cover: Vec<bool>) -> Self {
         let n = (rect.w.max(0) * rect.h.max(0)) as usize;
         assert!(pixels.len() == n && cover.len() == n, "a pixel and a cover flag for each pixel of the rectangle");
-        Self { rect, pixels, cover }
+        Self { rect, pixels, cover, blend: false }
+    }
+
+    /// The layer with its pixels laid over the document's by their alpha
+    /// (`paint::blend`) where `on`, instead of replacing them.
+    pub fn blended(mut self, on: bool) -> Self {
+        self.blend = on;
+        self
+    }
+
+    /// Whether the layer is laid over the document ([`Layer::blended`]).
+    pub fn blends(&self) -> bool {
+        self.blend
+    }
+
+    /// The pixel shown at `(x, y)` over the document's pixel `under`.
+    pub fn over(&self, x: i32, y: i32, under: u32) -> u32 {
+        match self.get(x, y) {
+            Some(p) if self.blend => paint::blend(p, under),
+            Some(p) => p,
+            None => under,
+        }
     }
 
     /// The area the layer can cover; nothing outside it is shown.
@@ -101,7 +124,8 @@ impl Layer {
     }
 
     /// Overwrites `out`, the composed pixels `x0..x0 + out.len()` of image
-    /// row `y`, where the layer covers them.
+    /// row `y`, where the layer covers them, or lays its pixels over them
+    /// in a blended layer.
     pub fn compose_row(&self, y: i32, x0: i32, out: &mut [u32]) {
         let r = self.rect;
         if y < r.y || y >= r.bottom() {
@@ -116,7 +140,8 @@ impl Layer {
         for x in a..b {
             let i = row + (x - r.x) as usize;
             if self.cover[i] {
-                out[(x - x0) as usize] = self.pixels[i];
+                let o = &mut out[(x - x0) as usize];
+                *o = if self.blend { paint::blend(self.pixels[i], *o) } else { self.pixels[i] };
             }
         }
     }

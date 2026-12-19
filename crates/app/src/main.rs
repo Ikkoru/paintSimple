@@ -54,7 +54,7 @@ fn main() {
     let (w, h) = args.size;
     let blank = ui::blank_color(settings.theme, settings.theme_blank);
     let mut editor = Editor::new(Document::new(w, h, blank), Box::new(text::GdiText::new()));
-    editor.set_blank(settings.theme_blank.then_some(blank));
+    let _ = editor.set_blank(settings.theme_blank.then_some(blank));
     editor.history_mut().set_budget(history_budget());
     if let Some(p) = settings.palette.clone() {
         let _ = editor.set_palette(p);

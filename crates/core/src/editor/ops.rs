@@ -19,7 +19,7 @@
 //! before and after.
 
 use super::transform::{self, Raster};
-use super::{Editor, MAX_PIXELS, Meta, Response, select, shapes, text};
+use super::{Colors, Editor, MAX_PIXELS, Meta, Response, select, shapes, text};
 use crate::paint::{Painter, Swatch};
 use crate::{Document, History, ImageOp, Sink, Turn};
 
@@ -278,9 +278,26 @@ impl Editor {
     }
 
     /// The colour Clear Image fills an opaque picture with; `None` for the
-    /// background colour, as in Paint.
-    pub fn set_blank(&mut self, color: Option<u32>) {
+    /// background colour, as in Paint. A black blank makes the default
+    /// colours, which File > New and Open reset to, white on black; colours
+    /// still at the old default change with it.
+    pub fn set_blank(&mut self, color: Option<u32>) -> Response {
+        let old = self.default_colors();
         self.blank = color;
+        let new = self.default_colors();
+        if new != old && self.colors == old && !self.is_monochrome() {
+            self.set_colors(new)
+        } else {
+            Response::default()
+        }
+    }
+
+    /// The primary and secondary colours a picture starts with: black on
+    /// white, or white on black on a black blank.
+    pub(crate) fn default_colors(&self) -> Colors {
+        const BLACK: u32 = 0xFF00_0000;
+        const WHITE: u32 = 0xFFFF_FFFF;
+        if self.blank == Some(BLACK) { Colors::solid(WHITE, BLACK, None) } else { Colors::solid(BLACK, WHITE, None) }
     }
 
     /// Recolours a picture that is still the blank it started as: nothing
@@ -507,7 +524,7 @@ impl Editor {
         }
         let Some(saved) = self.saved.filter(|&s| self.history.contains(s)) else { return true };
         let layer = self.select.layer();
-        let shown = |x: i32, y: i32| layer.get(x, y).or_else(|| self.doc.get(x, y)).unwrap_or(0);
+        let shown = |x: i32, y: i32| layer.over(x, y, self.doc.get(x, y).unwrap_or(0));
         // Whether tile `t` as shown differs from the saved pixels, which
         // are the document's XOR `xor` (no `xor`: the document's own).
         let tile_differs = |t: u32, xor: Option<&[u32]>| {
@@ -816,7 +833,7 @@ mod tests {
     fn a_blank_takes_the_theme_colour_until_touched() {
         let red = 0xFFFF_0000;
         let mut t = Rig::new(10, 10);
-        t.ed.set_blank(Some(BLACK));
+        let _ = t.ed.set_blank(Some(BLACK));
         let _ = t.ed.clear_image();
         assert_eq!(t.ed.doc().pixels(), &[BLACK; 100][..], "Clear Image takes the blank colour");
         assert!(!t.ed.recolor_blank(BLACK, red).0, "a step was taken");
@@ -825,9 +842,27 @@ mod tests {
         assert!(t.ed.recolor_blank(WHITE, red).0);
         assert_eq!(t.ed.doc().pixels(), &[red; 100][..]);
         assert!(!t.ed.is_modified() && !t.ed.history().can_undo(), "no step");
-        t.ed.set_blank(None);
+        let _ = t.ed.set_blank(None);
         let _ = t.ed.clear_image();
         assert_eq!(t.ed.doc().pixels(), &[WHITE; 100][..], "without one, the background colour");
+    }
+
+    #[test]
+    fn a_black_blank_draws_white_on_black() {
+        let red = 0xFFFF_0000;
+        let mut t = Rig::new(10, 10);
+        let solid = |p, s| Colors::solid(p, s, None);
+        let _ = t.ed.set_blank(Some(BLACK));
+        assert_eq!(t.ed.colors(), solid(WHITE, BLACK), "the default colours swap");
+        let _ = t.ed.set_blank(Some(red));
+        assert_eq!(t.ed.colors(), solid(BLACK, WHITE), "and swap back on another blank");
+        let _ = t.ed.set_blank(Some(BLACK));
+        let _ = t.ed.set_colors(solid(red, BLACK));
+        let _ = t.ed.set_blank(None);
+        assert_eq!(t.ed.colors(), solid(red, BLACK), "colours the user chose stay");
+        let _ = t.ed.set_blank(Some(BLACK));
+        let _ = t.ed.replace_document(Document::new(4, 4, BLACK), false);
+        assert_eq!(t.ed.colors(), solid(WHITE, BLACK), "File > New resets to them");
     }
 
     #[test]

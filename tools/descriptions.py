@@ -72,7 +72,8 @@ def rows():
     rel = "crates/core/src/editor/mod.rs"
     t = read(rel)
     body = re.search(r"pub fn description\(self\) -> &'static str \{(.*?)\n    \}", t, re.S)
-    for m in re.finditer(r"ToolId::(\w+) => " + STR, body.group(1)):
+    # rustfmt puts a long text in a block on a line of its own.
+    for m in re.finditer(r"ToolId::(\w+) => (?:\{\s*)?" + STR, body.group(1)):
         pos = body.start(1) + m.start(2)
         out.append((rel, line_of(t, pos), "Tool box > " + re.sub(r"(?<!^)(?=[A-Z])", " ", m.group(1)),
                     m.group(2)))

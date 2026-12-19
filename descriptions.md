@@ -68,8 +68,8 @@ Fill the New column for each text to change; leave it empty to keep the text. `p
 | crates/core/src/editor/mod.rs:115 | Tool box > Pick Color | Left or right click to set primary or secondary color. | 10 |  |  |
 | crates/core/src/editor/mod.rs:116 | Tool box > Magnifier | Hold Ctrl and scroll up or down to zoom in or out. | 12 |  |  |
 | crates/core/src/editor/mod.rs:118 | Tool box > Pencil | Left or right click and drag to draw one-pixel wide with the primary or secondary color. | 16 |  |  |
-| crates/core/src/editor/mod.rs:121 | Tool box > Brush | Left or right click and drag to draw using the selected brush with the primary or secondary color. | 18 |  |  |
-| crates/core/src/editor/mod.rs:124 | Tool box > Airbrush | Left or right click and drag to draw using the selected airbrush with the primary or secondary color. | 18 |  |  |
+| crates/core/src/editor/mod.rs:121 | Tool box > Brush | Left or right click and drag to draw using selected brush with the primary or secondary color. | 17 |  |  |
+| crates/core/src/editor/mod.rs:124 | Tool box > Airbrush | Left or right click and drag to draw using selected airbrush with the primary or secondary color. | 17 |  |  |
 | crates/core/src/editor/mod.rs:127 | Tool box > Text | Click and drag to select a rectangular area to insert text in. Hold Shift to select square. | 17 |  |  |
 | crates/core/src/editor/mod.rs:130 | Tool box > Line | Left or right click and drag to draw a straight line of the primary or secondary color. Hold Shift to constrain. | 21 |  |  |
 | crates/core/src/editor/mod.rs:133 | Tool box > Curve | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click up to twice to bend. | 26 |  |  |

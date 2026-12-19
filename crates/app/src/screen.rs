@@ -423,8 +423,13 @@ extern "system" fn bitmap_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 close_bitmap();
             }
         }
+        // The Windows key and Alt+Tab leave it open, under whatever comes
+        // forward. Closing it here destroys the window while Windows is
+        // moving the activation away from it, and the main window's
+        // shortcuts may then stay dead. Space's release goes to the
+        // window that has the focus.
         WM_ACTIVATE if u32::from(wp.0 as u16) == WA_INACTIVE => {
-            close_bitmap();
+            with_bitmap(|b| b.space = false);
         }
         // SAFETY: the default handler, with the message as received.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

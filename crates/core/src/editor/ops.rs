@@ -443,14 +443,15 @@ impl Editor {
 
     /// The selection's pixels as shown, for Edit > Copy and Copy To, as
     /// jspaint copies the selection's canvas: pixels outside a free-form
-    /// outline, those of alpha 0 or 1, and, drawn transparent, those of the
-    /// secondary colour come out as `0x00000000`. `None` without a
+    /// outline, fully transparent ones, and, drawn transparent, those of
+    /// the secondary colour come out as `0x00000000`: a program that
+    /// ignores alpha would show whatever colour they kept. `None` without a
     /// selection.
     pub fn copy_selection(&self) -> Option<Pixels> {
         let layer = self.selection_layer()?;
         let rect = layer.rect();
         let pixels = (rect.y..rect.bottom())
-            .flat_map(|y| (rect.x..rect.right()).map(move |x| layer.get(x, y).unwrap_or(0)))
+            .flat_map(|y| (rect.x..rect.right()).map(move |x| layer.get(x, y).filter(|p| p >> 24 > 0).unwrap_or(0)))
             .collect();
         Some(Pixels { width: rect.w as u32, height: rect.h as u32, pixels })
     }

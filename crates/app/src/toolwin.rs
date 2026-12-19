@@ -509,7 +509,7 @@ impl Logic for ThumbnailLogic {
 }
 
 fn open_thumbnail(main: HWND) {
-    let mut spec = Spec::tool("Thumbnail", 108, 92, true);
+    let mut spec = Spec::tool("Thumbnail", 256, 256, true);
     spec.min_size = (52, 36);
     let pos = place(THUMBNAIL, main, 420, 90);
     let logic = ThumbnailLogic { buf: Vec::new() };

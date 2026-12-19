@@ -118,10 +118,10 @@ impl ToolId {
                 "Left or right click and drag to draw one-pixel wide with the primary or secondary color."
             }
             ToolId::Brush => {
-                "Left or right click and drag to draw using the selected brush with the primary or secondary color."
+                "Left or right click and drag to draw using selected brush with the primary or secondary color."
             }
             ToolId::Airbrush => {
-                "Left or right click and drag to draw using the selected airbrush with the primary or secondary color."
+                "Left or right click and drag to draw using selected airbrush with the primary or secondary color."
             }
             ToolId::Text => {
                 "Click and drag to select a rectangular area to insert text in. Hold Shift to select square."

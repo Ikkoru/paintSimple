@@ -277,6 +277,11 @@ def view_bitmap_scrolls(run):
             u32.PostMessageW(app.main, up, vk, 1 | (3 << 30))
         time.sleep(0.4)
         run.check("Shift, Ctrl and Alt leave it open", u32.IsWindow(bm))
+        # What the Windows key and Alt+Tab bring: another window active.
+        WM_ACTIVATE, WA_INACTIVE = 0x0006, 0
+        u32.PostMessageW(bm, WM_ACTIVATE, WA_INACTIVE, 0)
+        time.sleep(0.4)
+        run.check("Losing the activation leaves it open", u32.IsWindow(bm))
         u32.PostMessageW(bm, WM_LBUTTONDOWN, MK_LBUTTON, lparam(10, 10))
         u32.PostMessageW(bm, WM_LBUTTONUP, 0, lparam(10, 10))
         time.sleep(0.4)

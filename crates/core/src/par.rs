@@ -29,9 +29,16 @@ fn bands(elems: usize, rows: usize) -> usize {
 /// `out`, rows of `row_len` elements; on a large `out` the bands run in
 /// parallel. Returns when every band is done.
 pub(crate) fn rows<T: Send>(out: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    rows_costing(out, row_len, 0, f);
+}
+
+/// [`rows`] for a pass that reads `reads` elements, which counts where
+/// they are more than it writes: shrinking a large picture pays for
+/// threads however small the result.
+pub(crate) fn rows_costing<T: Send>(out: &mut [T], row_len: usize, reads: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     assert!(row_len > 0 && out.len().is_multiple_of(row_len), "whole rows");
     let rows = out.len() / row_len;
-    let n = bands(out.len(), rows);
+    let n = bands(out.len().max(reads), rows);
     if n <= 1 {
         f(0, out);
         return;
@@ -54,10 +61,22 @@ pub(crate) fn rows2<A: Send, B: Send>(
     b_len: usize,
     f: impl Fn(usize, &mut [A], &mut [B]) + Sync,
 ) {
+    rows2_costing(a, a_len, b, b_len, 0, f);
+}
+
+/// [`rows2`] for a pass that reads `reads` elements, as [`rows_costing`].
+pub(crate) fn rows2_costing<A: Send, B: Send>(
+    a: &mut [A],
+    a_len: usize,
+    b: &mut [B],
+    b_len: usize,
+    reads: usize,
+    f: impl Fn(usize, &mut [A], &mut [B]) + Sync,
+) {
     assert!(a_len > 0 && b_len > 0 && a.len().is_multiple_of(a_len), "whole rows");
     let rows = a.len() / a_len;
     assert_eq!(b.len(), rows * b_len, "the same rows");
-    let n = bands(a.len(), rows);
+    let n = bands(a.len().max(reads), rows);
     if n <= 1 {
         f(0, a, b);
         return;

@@ -18,7 +18,8 @@
 //! and skews, whose edges land exactly (tools/jspaint-oracle; the GPU's
 //! rounding decides a rotation's near-ties either way). Where the browser
 //! antialiases the edges of a turned image, this keeps them hard: a pixel
-//! is the image's when its centre is.
+//! is the image's when its centre is. Stretch/Skew's smooth methods are
+//! `resample`'s.
 
 use std::f64::consts::TAU;
 
@@ -130,12 +131,15 @@ pub(crate) struct Warp {
     /// The source point under the result's point `(X, Y)` is
     /// `(m[0] X + m[1] Y + m[2], m[3] X + m[4] Y + m[5])`; `None` when the
     /// transform flattens the image to a line, which then covers nothing.
-    m: Option<[f64; 6]>,
+    pub(super) m: Option<[f64; 6]>,
+    /// How far apart the stretch alone puts the result's pixels in the
+    /// source, across and down.
+    pub(super) steps: (f64, f64),
     /// A stretch without skew, by these percentages: mapped in whole
     /// numbers, so that a centre landing exactly on the edge between two
     /// source pixels is seen to, where floating point could land on either
     /// side.
-    stretch: Option<(u32, u32)>,
+    pub(super) stretch: Option<(u32, u32)>,
     src_w: i32,
     src_h: i32,
 }
@@ -217,7 +221,7 @@ pub(crate) fn rotation(w: i32, h: i32, degrees: f64) -> Option<Warp> {
     // translate(-min_x, -min_y), then rotate(a).
     let (s, c) = a.sin_cos();
     let m = invert(c, s, -s, c, -min_x, -min_y);
-    Some(Warp { w: nw, h: nh, m, stretch: None, src_w: w, src_h: h })
+    Some(Warp { w: nw, h: nh, m, steps: (1.0, 1.0), stretch: None, src_w: w, src_h: h })
 }
 
 /// jspaint's `stretch_and_skew`: the image drawn `stretch` percent of its
@@ -239,7 +243,7 @@ pub(crate) fn stretch_skew(w: i32, h: i32, s: StretchSkew) -> Option<Warp> {
     let (kx, ky) = (sw / f64::from(w), sh / f64::from(h));
     let m = invert(kx, tv * kx, th * ky, ky, -min_x, -min_y);
     let stretch = (s.skew_x == 0 && s.skew_y == 0).then_some((s.stretch_x, s.stretch_y));
-    Some(Warp { w: nw, h: nh, m, stretch, src_w: w, src_h: h })
+    Some(Warp { w: nw, h: nh, m, steps: (1.0 / kx, 1.0 / ky), stretch, src_w: w, src_h: h })
 }
 
 /// jspaint's `invert_rgb`: red, green and blue inverted, alpha kept. A
@@ -447,7 +451,13 @@ mod tests {
     #[test]
     fn stretch_scales_by_nearest_neighbour() {
         let src = numbered(4, 3);
-        let s = |sx, sy, kx, ky| StretchSkew { stretch_x: sx, stretch_y: sy, skew_x: kx, skew_y: ky };
+        let s = |sx, sy, kx, ky| StretchSkew {
+            stretch_x: sx,
+            stretch_y: sy,
+            skew_x: kx,
+            skew_y: ky,
+            ..StretchSkew::default()
+        };
         let warp = stretch_skew(4, 3, s(200, 100, 0, 0)).unwrap();
         assert_eq!((warp.w, warp.h), (8, 3));
         let out = warp.apply(&src, Some(Swatch::Color(0)));
@@ -481,7 +491,13 @@ mod tests {
         let src = numbered(w, h);
         let mut masked = src.clone();
         masked.mask = Some((0..w * h).map(|i| i % 3 != 0).collect());
-        let s = |sx, sy, kx, ky| StretchSkew { stretch_x: sx, stretch_y: sy, skew_x: kx, skew_y: ky };
+        let s = |sx, sy, kx, ky| StretchSkew {
+            stretch_x: sx,
+            stretch_y: sy,
+            skew_x: kx,
+            skew_y: ky,
+            ..StretchSkew::default()
+        };
         for st in [s(150, 70, 0, 0), s(100, 100, 20, -10)] {
             let warp = stretch_skew(w, h, st).unwrap();
             for (img, fill) in [(&src, Some(Swatch::Color(7))), (&masked, None)] {
@@ -505,7 +521,12 @@ mod tests {
     #[test]
     fn skew_slants_rows_and_grows_the_box() {
         let src = numbered(4, 4);
-        let warp = stretch_skew(4, 4, StretchSkew { stretch_x: 100, stretch_y: 100, skew_x: 45, skew_y: 0 }).unwrap();
+        let warp = stretch_skew(
+            4,
+            4,
+            StretchSkew { stretch_x: 100, stretch_y: 100, skew_x: 45, skew_y: 0, ..StretchSkew::default() },
+        )
+        .unwrap();
         // tan 45 comes out a hair under 1, but 4 + 4 tan 45 rounds to 8.
         assert_eq!((warp.w, warp.h), (8, 4));
         let out = warp.apply(&src, Some(Swatch::Color(0)));

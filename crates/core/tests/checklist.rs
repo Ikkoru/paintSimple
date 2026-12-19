@@ -14,7 +14,7 @@ use std::time::Duration;
 use paint_core::brush::{AIRBRUSH_TICK, Brush, Eraser, Shape};
 use paint_core::editor::{
     Attributes, ColorSlot, Colors, FillStyle, FlipRotate, Font, Handle, HandleKind, Mark, MarkStyle, Options,
-    StretchSkew, Swatch, TextImage, TextRenderer, TextRun,
+    Resampling, StretchSkew, Swatch, TextImage, TextRenderer, TextRun,
 };
 use paint_core::render::handle_rects;
 use paint_core::{Button, Document, Editor, Key, Mask, Mods, Pointer, Rect, Response, ToolId, Turn, View};
@@ -887,7 +887,13 @@ fn stretch_and_skew() {
     let mut t = T::on(numbered(4, 3));
     t.colors(BLACK, GREEN, None);
     let start = t.state();
-    let s = |stretch_x, stretch_y, skew_x, skew_y| StretchSkew { stretch_x, stretch_y, skew_x, skew_y };
+    let s = |stretch_x, stretch_y, skew_x, skew_y| StretchSkew {
+        stretch_x,
+        stretch_y,
+        skew_x,
+        skew_y,
+        ..StretchSkew::default()
+    };
 
     assert_eq!(t.ed.stretch_skew_size(s(200, 100, 0, 0)), Some((8, 3)));
     let _ = t.ed.stretch_skew(s(200, 100, 0, 0));
@@ -937,6 +943,48 @@ fn stretch_and_skew() {
     assert!(t.soft());
     assert_eq!(t.floating(), Some(Rect::new(8, 8, 8, 6)));
     assert_eq!((t.shown(8, 8), t.shown(15, 13)), (nb(10, 10), nb(13, 11)));
+}
+
+/// PLAN's resampling choice: a smooth method averages what nearest
+/// neighbour skips, on the picture and on a selection, undoes and redoes
+/// exactly, makes no step at 100%, and gives way to nearest neighbour in
+/// black-and-white mode.
+#[test]
+fn stretch_with_a_smooth_method() {
+    let half = |method| StretchSkew { stretch_x: 50, stretch_y: 50, method, ..StretchSkew::default() };
+    let stripes = || {
+        let mut doc = Document::new(8, 8, WHITE);
+        for i in 0..64 {
+            if i % 2 == 1 {
+                doc.put(i % 8, i / 8, BLACK);
+            }
+        }
+        T::on(doc)
+    };
+    const GREY: u32 = 0xFF80_8080;
+    let mut t = stripes();
+    let start = t.state();
+    let _ = t.ed.stretch_skew(half(Resampling::Box));
+    assert_eq!((t.last_step(), t.state()), ("Stretch", (4, 4, vec![GREY; 16])));
+    let _ = t.ed.undo();
+    assert_eq!(t.state(), start);
+    let _ = t.ed.redo();
+    assert_eq!(t.state(), (4, 4, vec![GREY; 16]));
+    let steps = t.steps();
+    let _ = t.ed.stretch_skew(StretchSkew { method: Resampling::Mitchell, ..StretchSkew::default() });
+    assert_eq!(t.steps(), steps, "100% by any method changes nothing");
+
+    let mut t = stripes();
+    t.tool(ToolId::Select);
+    t.drag(&[(2, 2), (5, 5)]);
+    let _ = t.ed.stretch_skew(half(Resampling::Box));
+    assert_eq!((t.last_step(), t.floating()), ("Stretch (Selection)", Some(Rect::new(3, 3, 2, 2))));
+    assert_eq!((t.shown(3, 3), t.shown(4, 4), t.shown(1, 0)), (GREY, GREY, BLACK));
+
+    let mut t = stripes();
+    let _ = t.ed.set_attributes(Attributes { monochrome: true, ..t.ed.attributes() });
+    let _ = t.ed.stretch_skew(half(Resampling::Box));
+    assert!(t.pixels().iter().all(|&p| p == WHITE || p == BLACK));
 }
 
 /// jspaint-map 2.1 Image > Invert Colors: red, green and blue inverted,
@@ -1274,7 +1322,13 @@ fn transforms_match_jspaint() {
                 4
             }
             "stretch" => {
-                let s = StretchSkew { stretch_x: n(3) as u32, stretch_y: n(4) as u32, skew_x: n(5), skew_y: n(6) };
+                let s = StretchSkew {
+                    stretch_x: n(3) as u32,
+                    stretch_y: n(4) as u32,
+                    skew_x: n(5),
+                    skew_y: n(6),
+                    ..StretchSkew::default()
+                };
                 let _ = t.ed.stretch_skew(s);
                 7
             }

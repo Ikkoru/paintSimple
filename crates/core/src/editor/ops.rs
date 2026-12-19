@@ -18,6 +18,7 @@
 //! pixels; rotation by other angles and Stretch/Skew store the images
 //! before and after.
 
+use super::resample::{self, Resampling};
 use super::transform::{self, Raster};
 use super::{Colors, Editor, MAX_PIXELS, Meta, Response, select, shapes, text};
 use crate::paint::{Painter, Swatch};
@@ -40,18 +41,20 @@ pub enum FlipRotate {
 
 /// Image > Stretch/Skew's fields: stretch in percent of the current size,
 /// 1 to 5000, skew in degrees, -90 to 90 (jspaint's limits, to which
-/// other values are clamped).
+/// other values are clamped), and how the new pixels are computed, where
+/// jspaint has nearest neighbour only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StretchSkew {
     pub stretch_x: u32,
     pub stretch_y: u32,
     pub skew_x: i32,
     pub skew_y: i32,
+    pub method: Resampling,
 }
 
 impl Default for StretchSkew {
     fn default() -> Self {
-        Self { stretch_x: 100, stretch_y: 100, skew_x: 0, skew_y: 0 }
+        Self { stretch_x: 100, stretch_y: 100, skew_x: 0, skew_y: 0, method: Resampling::NearestNeighbor }
     }
 }
 
@@ -62,7 +65,13 @@ impl StretchSkew {
             stretch_y: self.stretch_y.clamp(1, 5000),
             skew_x: self.skew_x.clamp(-90, 90),
             skew_y: self.skew_y.clamp(-90, 90),
+            method: self.method,
         }
+    }
+
+    /// 100% and no skew, which no method changes anything by.
+    fn changes_nothing(self) -> bool {
+        self == Self { method: self.method, ..Self::default() }
     }
 
     /// jspaint's step name.
@@ -201,22 +210,28 @@ impl Editor {
     /// Image > Stretch/Skew, on the selection or the whole picture, as one
     /// undo step. Nothing for 100% and no skew, or when the result would
     /// be larger than the editor takes (see
-    /// [`stretch_skew_size`](Self::stretch_skew_size)).
+    /// [`stretch_skew_size`](Self::stretch_skew_size)). In
+    /// black-and-white mode always by nearest neighbour, since the other
+    /// methods make greys.
     pub fn stretch_skew(&mut self, s: StretchSkew) -> Response {
         let s = s.clamped();
-        if s == StretchSkew::default() {
+        if s.changes_nothing() {
             return Response::default();
         }
         let mut r = self.cancel_press();
         let (w, h) = self.target_size();
         let Some(warp) = transform::stretch_skew(w, h, s) else { return self.finish(r) };
+        let nearest = s.method == Resampling::NearestNeighbor || self.is_monochrome();
+        let make = |src: &Raster, fill: Option<Swatch>| {
+            if nearest { warp.apply(src, fill) } else { resample::apply(&warp, src, fill, s.method) }
+        };
         if let Some(src) = select::raster(self) {
-            let out = warp.apply(&src, self.selection_fill());
+            let out = make(&src, self.selection_fill());
             select::replace(self, out, &format!("{} (Selection)", s.name()), &mut r);
             return self.finish(r);
         }
         r.merge(self.commit_pending());
-        let out = warp.apply(&self.picture(), Some(self.erase_swatch()));
+        let out = make(&self.picture(), Some(self.erase_swatch()));
         self.replace_picture(out, s.name(), &mut r);
         self.finish(r)
     }
@@ -824,10 +839,13 @@ mod tests {
         assert_eq!(name(FlipRotate::RotateDegrees(270.0)).as_deref(), Some("Rotate by angle 270 Degrees"));
         assert_eq!(flip_rotate_change(FlipRotate::RotateDegrees(450.0)).unwrap().1, Change::Turn(Turn::Cw90));
         assert_eq!(name(FlipRotate::RotateDegrees(-360.0)), None);
-        let s = |sx, sy, kx, ky| StretchSkew { stretch_x: sx, stretch_y: sy, skew_x: kx, skew_y: ky }.name();
+        let s = |sx, sy, kx, ky| {
+            StretchSkew { stretch_x: sx, stretch_y: sy, skew_x: kx, skew_y: ky, ..StretchSkew::default() }.name()
+        };
         assert_eq!((s(150, 100, 0, 0), s(100, 100, 0, 5), s(100, 99, 0, 5)), ("Stretch", "Skew", "Stretch and Skew"));
-        let c = StretchSkew { stretch_x: 0, stretch_y: 9000, skew_x: -100, skew_y: 100 }.clamped();
-        assert_eq!(c, StretchSkew { stretch_x: 1, stretch_y: 5000, skew_x: -90, skew_y: 90 });
+        let c = StretchSkew { stretch_x: 0, stretch_y: 9000, skew_x: -100, skew_y: 100, ..StretchSkew::default() }
+            .clamped();
+        assert_eq!(c, StretchSkew { stretch_x: 1, stretch_y: 5000, skew_x: -90, skew_y: 90, ..StretchSkew::default() });
     }
 
     #[test]

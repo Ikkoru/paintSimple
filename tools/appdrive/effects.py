@@ -8,9 +8,11 @@ view's pixels and the window's rectangles:
 
 - Flip and Rotate's default (flip horizontal) mirrors a stroke, and a
   typed 360 degrees closes the dialog and changes nothing; Stretch and
-  Skew at 50% across halves it; Custom Zoom's 400% fills the view, and
+  Skew at 50% across halves it, and by Area Averaging mixes a line with
+  what is beside it; Custom Zoom's 400% fills the view, and
   the tool box's Normal Size button brings it back to 100%.
 - The thumbnail shows a selection's outline.
+- A paste that enlarges the canvas is undone and redone in one step.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
 - Attributes > Black and white asks for a threshold: the slider's right
@@ -41,6 +43,8 @@ import os
 import sys
 import time
 
+from PIL import Image
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from appdrive import (  # noqa: E402
     DIALOG, TOOL, TOOLS, VK_ESCAPE, VK_F11, VK_RETURN, App, capture_window, lparam, monitors, u32, window_rect,
@@ -50,6 +54,7 @@ WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_LBUTTONUP, WM_SYSCOMMAND = 0x00A1, 0x00
 SC_MAXIMIZE, SC_RESTORE = 0xF030, 0xF120
 HTCLIENT, HTCAPTION, HTMAXBUTTON, HTCLOSE = 1, 2, 9, 20
 WHITE, BLACK = (255, 255, 255), (0, 0, 0)
+VK_END, VK_F4 = 0x23, 0x73
 # crates/app/src/frame.rs, at 100%: the border, the caption's height, a
 # caption button's size, and the gaps right of Close and between
 # Maximise and Close.
@@ -157,6 +162,49 @@ def image_dialogs(run):
         time.sleep(0.3)
         k = whites(app.capture(view_only=True))
         run.check("The Normal Size button zooms back to 100%", k == n, f"white pixels {m} -> {k}, {n} at 100%")
+    finally:
+        app.close()
+
+
+def stretch_method(run):
+    """The Method list of Stretch and Skew, chosen from by keyboard."""
+    app = App(run.exe, monitor=run.monitor, args=("--size", "200x120"))
+    try:
+        app.stroke([(20, 10), (20, 60)])
+        line = pixel(app, 20, 30)
+        d = app.open_dialog("stretch-skew")
+        app.char(d, "50")
+        app.mnemonic(d, "m")
+        app.key(VK_F4, hwnd=d)
+        app.key(VK_END, hwnd=d)
+        app.key(VK_RETURN, hwnd=d)  # Takes Area Averaging, the last.
+        close_dialog(app, d, VK_RETURN)
+        app.image = (100, 120)
+        got = pixel(app, 10, 30)
+        run.check("Area Averaging at 50% mixes a line with the white beside it", line == BLACK and got == (128, 128, 128), f"{line} -> {got}")
+    finally:
+        app.close()
+
+
+def paste_enlarges(run):
+    """A pasted picture larger than the canvas, undone and redone."""
+    app = App(run.exe, monitor=run.monitor, args=("--size", "60x40"))
+    path = os.path.join(app.data_dir, "pasted.png")
+    Image.new("RGB", (160, 90), (200, 30, 60)).save(path)
+    try:
+        app.pick_tool("select")
+        small = app.capture(view_only=True)
+        app.file(path)
+        app.answer("yes")
+        app.command("paste-from")
+        large = app.capture(view_only=True)
+        app.key(ord("Z"), ctrl=True)
+        undone = app.capture(view_only=True)
+        app.key(ord("Y"), ctrl=True)
+        redone = app.capture(view_only=True)
+        same = lambda a, b: a.tobytes() == b.tobytes()  # noqa: E731
+        run.check("One undo takes back a paste that enlarged the canvas", not same(small, large) and same(small, undone))
+        run.check("One redo brings it back", same(large, redone))
     finally:
         app.close()
 
@@ -493,7 +541,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

@@ -22,6 +22,7 @@ mod colors;
 mod fill;
 mod freehand;
 mod ops;
+mod resample;
 mod saved;
 mod select;
 mod shapes;
@@ -33,6 +34,7 @@ use std::time::Duration;
 pub use colors::{DEFAULT_PALETTE, monochrome_palette};
 pub use layer::{DASH, Handle, HandleKind, Layer, MARK_MARGIN, Mark, MarkStyle};
 pub use ops::{Attributes, FlipRotate, Pixels, StretchSkew};
+pub use resample::Resampling;
 pub use text::{Font, TextImage, TextRenderer, TextRun};
 
 use crate::brush::{MAX_PENCIL_SIZE, MAX_SIZE, Shape};

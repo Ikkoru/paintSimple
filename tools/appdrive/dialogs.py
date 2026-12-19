@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from appdrive import DIALOG, DROP_LIST, TOOL, App, capture_window, u32  # noqa: E402
 
 THEMES = ["classic-light", "classic-dark", "occult"]
-VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
+VK_RETURN, VK_ESCAPE, VK_F4 = 0x0D, 0x1B, 0x73
 # crates/app/src/frame.rs, at 100%: the border, the caption's height,
 # a caption button's size and the gap before the close button.
 BORDER, CAPTION, BUTTON, GAP = 4, 18, (16, 14), 2
@@ -110,6 +110,12 @@ def run(app, out, prefix):
             # Rotate by angle wakes its angles.
             app.mnemonic(d, "r")
             shoot(app, d, name("flip-rotate-angles"))
+        if command == "stretch-skew":
+            # The Method list, open.
+            app.mnemonic(d, "m")
+            app.key(VK_F4, hwnd=d)
+            capture_window(app.wait_window(DROP_LIST)).save(name("stretch-skew-methods"))
+            app.key(VK_ESCAPE, hwnd=d)
         if command == "edit-colors":
             app.mnemonic(d, "d")
             shoot(app, d, name("edit-colors-defined"))

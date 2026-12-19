@@ -12,7 +12,7 @@
 //! Paint's. See THIRD-PARTY-NOTICES.md.
 
 use paint_core::Turn;
-use paint_core::editor::{Attributes, FlipRotate, MAX_PIXELS, StretchSkew};
+use paint_core::editor::{Attributes, FlipRotate, MAX_PIXELS, Resampling, StretchSkew};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -371,6 +371,7 @@ const STRETCH_X: u32 = 10;
 const STRETCH_Y: u32 = 11;
 const SKEW_X: u32 = 12;
 const SKEW_Y: u32 = 13;
+const METHOD: u32 = 14;
 
 struct StretchLogic {
     result: Option<StretchSkew>,
@@ -380,6 +381,8 @@ impl Logic for StretchLogic {
     fn event(&mut self, form: &mut Form, id: u32, e: Event) -> Action {
         match (id, e) {
             (IDCANCEL, Event::Click) => Action::Close,
+            // Enter in the list goes on to OK.
+            (METHOD, Event::Commit) => Action::Pass,
             (IDOK, Event::Click) => {
                 let hwnd = form.hwnd;
                 let mut v = [0i64; 4];
@@ -406,6 +409,7 @@ impl Logic for StretchLogic {
                     stretch_y: v[1] as u32,
                     skew_x: v[2] as i32,
                     skew_y: v[3] as i32,
+                    method: method_named(&form.text(METHOD)),
                 };
                 // A skew near 90 degrees, or a large stretch, can make a
                 // picture larger than the editor holds.
@@ -425,7 +429,14 @@ impl Logic for StretchLogic {
     }
 }
 
-/// Image > Stretch/Skew.
+/// The resampling method the Method list names `name`.
+fn method_named(name: &str) -> Resampling {
+    Resampling::ALL.into_iter().find(|m| m.name() == name).unwrap_or_default()
+}
+
+/// Image > Stretch/Skew. The method is Nearest Neighbor each time it
+/// opens, as the percentages are 100; in black-and-white mode it is the
+/// only one, since the others make greys.
 pub fn stretch_skew(owner: HWND) -> Option<StretchSkew> {
     let row = |pic: &'static art::Sprite, id: u32, label: &str, value: &str, unit: &str, y: i32, f: Filter| {
         [
@@ -441,9 +452,17 @@ pub fn stretch_skew(owner: HWND) -> Option<StretchSkew> {
     controls.push(Control::group("Skew", (8, 110, 254, 96)));
     controls.extend(row(&art::SKEW_X, SKEW_X, "H&orizontal:", "0", "Degrees", 128, Filter::Signed));
     controls.extend(row(&art::SKEW_Y, SKEW_Y, "V&ertical:", "0", "Degrees", 166, Filter::Signed));
+    controls.push(Control::group("Resampling", (8, 214, 254, 54)));
+    let methods = Resampling::ALL.map(|m| m.name().to_string()).to_vec();
+    let rows = methods.len() as i32;
+    let method =
+        Control::combo(METHOD, (74, 234, 178, 21), methods, Resampling::default().name(), false, Filter::Any, rows);
+    let monochrome = crate::ui::with_editor(|ed, _| ed.is_monochrome()).unwrap_or(false);
+    controls.push(Control::label("&Method:", (20, 237, 50, 16)));
+    controls.push(if monochrome { method.disabled() } else { method });
     controls.push(Control::default_button(IDOK, "OK", (272, 12, 75, 23)));
     controls.push(Control::button(IDCANCEL, "Cancel", (272, 42, 75, 23)));
-    let spec = Spec::dialog("Stretch and Skew", 355, 214);
+    let spec = Spec::dialog("Stretch and Skew", 355, 276);
     panel::modal(owner, spec, controls, Some(STRETCH_X), StretchLogic { result: None }).result
 }
 

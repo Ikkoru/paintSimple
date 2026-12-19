@@ -534,18 +534,42 @@ impl Editor {
 
     /// Edit > Paste: a `w` x `h` image (`pixels` row after row) floats at
     /// the top-left of what `view` shows, chosen with the Select tool.
-    /// Asking whether to enlarge the image for a larger one is the
-    /// caller's.
-    pub fn paste(&mut self, view: &View, w: u32, h: u32, pixels: Vec<u32>) -> Response {
+    ///
+    /// With `enlarge`, a canvas smaller than the pasted image first grows
+    /// to hold it, at most to what the editor takes, the new area in the
+    /// background colour (transparent in a transparent document). The
+    /// canvas and the selection change in one step, so one undo goes back
+    /// to before the paste; jspaint makes two ("Enlarge Canvas For
+    /// Paste"). Asking whether to enlarge is the caller's.
+    pub fn paste(&mut self, view: &View, w: u32, h: u32, pixels: Vec<u32>, enlarge: bool) -> Response {
         assert!(w > 0 && h > 0 && pixels.len() == w as usize * h as usize, "a pixel for each of w x h");
         let mut r = self.commit_pending();
         r.merge(self.select_tool(ToolId::Select));
-        let (x, y) = view_top_left(view);
+        let old = (self.doc.width(), self.doc.height());
+        let mut new = if enlarge { (old.0.max(w), old.1.max(h)) } else { old };
+        if i64::from(new.0) * i64::from(new.1) > MAX_PIXELS {
+            new = old;
+        }
+        // Where the view scrolls to once the canvas has grown.
+        let mut view = *view;
+        (view.image_w, view.image_h) = (new.0 as i32, new.1 as i32);
+        view.clamp_scroll();
+        let (x, y) = view_top_left(&view);
         let n = pixels.len();
         let image = Image { w: w as i32, h: h as i32, pixels, mask: vec![true; n] };
         self.select.floating = Some(Floating { image: Arc::new(image), x, y, home: None });
-        reshow(self, &mut r);
-        record(self, PASTE, |_| false);
+        if new != old {
+            let fill = self.erase_color();
+            let op = ImageOp::ResizeCanvas { width: new.0, height: new.1, dx: 0, dy: 0, fill };
+            let meta = self.snapshot();
+            let id = self.history.apply(&mut self.doc, op, PASTE, meta);
+            self.history.set_soft(id, true);
+            self.picture_changed(&mut r);
+            reshow(self, &mut r);
+        } else {
+            reshow(self, &mut r);
+            record(self, PASTE, |_| false);
+        }
         self.finish(r)
     }
 }
@@ -1596,7 +1620,7 @@ mod tests {
         let _ = t.ed.redo();
         assert_eq!(floating(&t), Some(Rect::new(0, 0, 10, 10)));
         let view = t.view;
-        let _ = t.ed.paste(&view, 2, 1, vec![RED, BLACK]);
+        let _ = t.ed.paste(&view, 2, 1, vec![RED, BLACK], false);
         assert_eq!((name(&t), floating(&t)), ("Paste", Some(Rect::new(0, 0, 2, 1))));
         let _ = t.ed.undo();
         assert_eq!(floating(&t), None);
@@ -1677,7 +1701,7 @@ mod tests {
         let mut t = numbered(40, 40);
         let _ = t.ed.select_tool(ToolId::Pencil);
         let view = t.view;
-        let _ = t.ed.paste(&view, 2, 2, vec![RED, BLACK, BLACK, RED]);
+        let _ = t.ed.paste(&view, 2, 2, vec![RED, BLACK, BLACK, RED], false);
         assert_eq!(t.ed.tool(), ToolId::Select);
         assert_eq!(floating(&t), Some(Rect::new(0, 0, 2, 2)));
         assert_eq!((name(&t), soft(&t)), ("Paste", true));
@@ -1687,9 +1711,41 @@ mod tests {
         view.zoom_pct = 200;
         view.scroll_x = 10;
         view.scroll_y = 11;
-        let _ = t.ed.paste(&view, 1, 1, vec![RED]);
+        let _ = t.ed.paste(&view, 1, 1, vec![RED], false);
         assert_eq!(floating(&t), Some(Rect::new(5, 6, 1, 1)));
         assert_eq!((t.px(0, 0), t.px(1, 0)), (RED, BLACK), "the first paste was put down");
+    }
+
+    #[test]
+    fn a_paste_that_enlarges_the_canvas_is_one_step() {
+        let mut t = numbered(4, 3);
+        // A translucent pixel: enlarging leaves it alone.
+        t.ed.doc.put(1, 1, 0x8000_FF00);
+        let _ = t.ed.select_tool(ToolId::Pencil);
+        t.drag(&[(0, 0), (1, 0)], LEFT);
+        let before = (t.ed.doc.width(), t.ed.doc.height(), t.ed.doc.pixels().to_vec());
+        let steps = t.ed.history().node_count();
+        let view = t.view;
+        let _ = t.ed.paste(&view, 6, 2, vec![RED; 12], true);
+        let pasted = t.ed.doc.pixels().to_vec();
+        let check = |t: &Rig, what: &str| {
+            assert_eq!((t.ed.doc.width(), t.ed.doc.height()), (6, 3), "{what}");
+            assert_eq!(floating(t), Some(Rect::new(0, 0, 6, 2)), "{what}");
+            assert_eq!((t.px(1, 1), t.px(5, 2), t.shown(5, 1)), (0x8000_FF00, WHITE, RED), "{what}");
+            assert_eq!((name(t), soft(t)), ("Paste", true), "{what}");
+        };
+        check(&t, "pasted");
+        assert_eq!(t.ed.history().node_count(), steps + 1);
+        let _ = t.ed.undo();
+        assert_eq!((t.ed.doc.width(), t.ed.doc.height(), t.ed.doc.pixels().to_vec()), before);
+        assert_eq!(floating(&t), None);
+        let _ = t.ed.redo();
+        check(&t, "redone");
+        assert_eq!(t.ed.doc.pixels(), pasted);
+        // Put down, then one undo still goes to before the paste.
+        let _ = t.ed.commit_pending();
+        let _ = t.ed.undo();
+        assert_eq!((t.ed.doc.width(), t.ed.doc.height(), t.ed.doc.pixels().to_vec()), before);
     }
 
     #[test]
@@ -1753,7 +1809,7 @@ mod tests {
             let mut t = numbered(4, 4);
             let _ = t.ed.set_options(Options { blend, ..t.ed.options() });
             let view = t.view;
-            let _ = t.ed.paste(&view, 2, 2, picture.clone());
+            let _ = t.ed.paste(&view, 2, 2, picture.clone(), false);
             t
         };
         // Replacing: the picture as it is, its transparent pixel included,

@@ -239,32 +239,24 @@ fn paste_transfer(t: crate::transfer::Transfer) {
 
 /// Pastes `image` as a floating selection at the top-left of the view. One
 /// larger than the picture asks first whether to enlarge the picture to
-/// hold it, as Paint and jspaint do: Yes enlarges it (its own undo step)
-/// and pastes, No pastes as it is, Cancel does nothing.
+/// hold it, as Paint and jspaint do: Yes enlarges it and pastes, as one
+/// undo step, No pastes as it is, Cancel does nothing.
 pub(crate) fn paste_pixels(image: Pixels) {
     if image.width == 0 || image.height == 0 || image.pixels.len() != image.width as usize * image.height as usize {
         return;
     }
     let Some(current) = ui::with_editor(|ed, _| ed.attributes()) else { return };
+    let mut enlarge = false;
     if image.width > current.width || image.height > current.height {
         let text = "The image in the clipboard is larger than the bitmap.\nWould you like the bitmap enlarged?";
         match files::ask(text, Buttons::YesNoCancel, Icon::Question) {
-            Answer::Yes => {
-                ui::editor_do(|ed, _| ed.commit_pending());
-                ui::editor_do(|ed, _| {
-                    ed.set_attributes(paint_core::editor::Attributes {
-                        width: current.width.max(image.width),
-                        height: current.height.max(image.height),
-                        ..current
-                    })
-                });
-            }
+            Answer::Yes => enlarge = true,
             Answer::No => {}
             _ => return,
         }
     }
     let Pixels { width, height, pixels } = image;
-    ui::editor_do(|ed, view| ed.paste(view, width, height, pixels));
+    ui::editor_do(|ed, view| ed.paste(view, width, height, pixels, enlarge));
 }
 
 /// Whether the clipboard holds something Paste can take: a picture, or

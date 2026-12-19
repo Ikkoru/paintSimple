@@ -64,16 +64,16 @@ Fill the New column for each text to change; leave it empty to keep the text. `p
 | crates/core/src/editor/mod.rs:109 | Tool box > Free Form Select | Click and drag to select outline of an area. | 9 |  |  |
 | crates/core/src/editor/mod.rs:110 | Tool box > Select | Click and drag to select a rectangular area. Hold Shift to select square. | 13 |  |  |
 | crates/core/src/editor/mod.rs:112 | Tool box > Eraser | Left click and drag to erase. Right click and drag to replace primary color with secondary. | 16 |  |  |
-| crates/core/src/editor/mod.rs:114 | Tool box > Fill | Left or right click to fill an area with the primary or secondary color. | 14 |  |  |
+| crates/core/src/editor/mod.rs:114 | Tool box > Fill | Left or right click to fill an area with primary or secondary color. | 13 |  |  |
 | crates/core/src/editor/mod.rs:115 | Tool box > Pick Color | Left or right click to set primary or secondary color. | 10 |  |  |
 | crates/core/src/editor/mod.rs:116 | Tool box > Magnifier | Hold Ctrl and scroll up or down to zoom in or out. | 12 |  |  |
-| crates/core/src/editor/mod.rs:118 | Tool box > Pencil | Left or right click and drag to draw one-pixel wide with the primary or secondary color. | 16 |  |  |
-| crates/core/src/editor/mod.rs:121 | Tool box > Brush | Left or right click and drag to draw using selected brush with the primary or secondary color. | 17 |  |  |
-| crates/core/src/editor/mod.rs:124 | Tool box > Airbrush | Left or right click and drag to draw using selected airbrush with the primary or secondary color. | 17 |  |  |
-| crates/core/src/editor/mod.rs:127 | Tool box > Text | Click and drag to select a rectangular area to insert text in. Hold Shift to select square. | 17 |  |  |
-| crates/core/src/editor/mod.rs:130 | Tool box > Line | Left or right click and drag to draw a straight line of the primary or secondary color. Hold Shift to constrain. | 21 |  |  |
-| crates/core/src/editor/mod.rs:133 | Tool box > Curve | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click up to twice to bend. | 26 |  |  |
-| crates/core/src/editor/mod.rs:136 | Tool box > Rectangle | Left or right click and drag to draw a rectangle of the primary or secondary color. Hold Shift to draw a square. | 22 |  |  |
-| crates/core/src/editor/mod.rs:139 | Tool box > Polygon | Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click again to continue. Click next to the beginning or double-click to complete. | 33 |  |  |
-| crates/core/src/editor/mod.rs:142 | Tool box > Ellipse | Left or right click and drag to draw an ellipse of the primary or secondary color. Hold Shift to draw a circle. | 22 |  |  |
-| crates/core/src/editor/mod.rs:145 | Tool box > Rounded Rectangle | Left or right click and drag to draw a rounded rectangle of the primary or secondary color. Hold Shift to draw a rounded square. | 24 |  |  |
+| crates/core/src/editor/mod.rs:117 | Tool box > Pencil | Left or right click and drag to draw one-pixel wide with primary or secondary color. | 15 |  |  |
+| crates/core/src/editor/mod.rs:119 | Tool box > Brush | Left or right click and drag to draw using selected brush with primary or secondary color. | 16 |  |  |
+| crates/core/src/editor/mod.rs:122 | Tool box > Airbrush | Left or right click and drag to draw using selected airbrush with primary or secondary color. | 16 |  |  |
+| crates/core/src/editor/mod.rs:125 | Tool box > Text | Click and drag to select a rectangular area to insert text in. Hold Shift to select square. | 17 |  |  |
+| crates/core/src/editor/mod.rs:128 | Tool box > Line | Left or right click and drag to draw a straight line of primary or secondary color. Hold Shift to constrain. | 20 |  |  |
+| crates/core/src/editor/mod.rs:131 | Tool box > Curve | Left or right click and drag to draw a straight line of primary or secondary color. After letting go, click up to twice to bend. | 25 |  |  |
+| crates/core/src/editor/mod.rs:134 | Tool box > Rectangle | Left or right click and drag to draw a rectangle of primary or secondary color. Hold Shift to draw a square. | 21 |  |  |
+| crates/core/src/editor/mod.rs:137 | Tool box > Polygon | Left or right click and drag to draw a straight line of primary or secondary color. After letting go, click again to continue. Click next to the beginning or double-click to complete. | 32 |  |  |
+| crates/core/src/editor/mod.rs:140 | Tool box > Ellipse | Left or right click and drag to draw an ellipse of primary or secondary color. Hold Shift to draw a circle. | 21 |  |  |
+| crates/core/src/editor/mod.rs:143 | Tool box > Rounded Rectangle | Left or right click and drag to draw a rounded rectangle of primary or secondary color. Hold Shift to draw a rounded square. | 23 |  |  |

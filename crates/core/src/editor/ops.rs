@@ -914,7 +914,7 @@ mod tests {
     fn a_paste_or_a_flip_counts() {
         let mut t = Rig::new(100, 100);
         let view = t.view;
-        let _ = t.ed.paste(&view, 1, 1, vec![BLACK]);
+        let _ = t.ed.paste(&view, 1, 1, vec![BLACK], false);
         assert!(t.ed.differs_from_saved(), "a paste over an unchanged document");
         let mut t = Rig::new(100, 100);
         let _ = t.ed.flip_rotate(FlipRotate::FlipHorizontal);

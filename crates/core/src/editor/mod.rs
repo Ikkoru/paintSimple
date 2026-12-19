@@ -111,38 +111,36 @@ impl ToolId {
             ToolId::Eraser => {
                 "Left click and drag to erase. Right click and drag to replace primary color with secondary."
             }
-            ToolId::Fill => "Left or right click to fill an area with the primary or secondary color.",
+            ToolId::Fill => "Left or right click to fill an area with primary or secondary color.",
             ToolId::PickColor => "Left or right click to set primary or secondary color.",
             ToolId::Magnifier => "Hold Ctrl and scroll up or down to zoom in or out.",
-            ToolId::Pencil => {
-                "Left or right click and drag to draw one-pixel wide with the primary or secondary color."
-            }
+            ToolId::Pencil => "Left or right click and drag to draw one-pixel wide with primary or secondary color.",
             ToolId::Brush => {
-                "Left or right click and drag to draw using selected brush with the primary or secondary color."
+                "Left or right click and drag to draw using selected brush with primary or secondary color."
             }
             ToolId::Airbrush => {
-                "Left or right click and drag to draw using selected airbrush with the primary or secondary color."
+                "Left or right click and drag to draw using selected airbrush with primary or secondary color."
             }
             ToolId::Text => {
                 "Click and drag to select a rectangular area to insert text in. Hold Shift to select square."
             }
             ToolId::Line => {
-                "Left or right click and drag to draw a straight line of the primary or secondary color. Hold Shift to constrain."
+                "Left or right click and drag to draw a straight line of primary or secondary color. Hold Shift to constrain."
             }
             ToolId::Curve => {
-                "Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click up to twice to bend."
+                "Left or right click and drag to draw a straight line of primary or secondary color. After letting go, click up to twice to bend."
             }
             ToolId::Rectangle => {
-                "Left or right click and drag to draw a rectangle of the primary or secondary color. Hold Shift to draw a square."
+                "Left or right click and drag to draw a rectangle of primary or secondary color. Hold Shift to draw a square."
             }
             ToolId::Polygon => {
-                "Left or right click and drag to draw a straight line of the primary or secondary color. After letting go, click again to continue. Click next to the beginning or double-click to complete."
+                "Left or right click and drag to draw a straight line of primary or secondary color. After letting go, click again to continue. Click next to the beginning or double-click to complete."
             }
             ToolId::Ellipse => {
-                "Left or right click and drag to draw an ellipse of the primary or secondary color. Hold Shift to draw a circle."
+                "Left or right click and drag to draw an ellipse of primary or secondary color. Hold Shift to draw a circle."
             }
             ToolId::RoundedRectangle => {
-                "Left or right click and drag to draw a rounded rectangle of the primary or secondary color. Hold Shift to draw a rounded square."
+                "Left or right click and drag to draw a rounded rectangle of primary or secondary color. Hold Shift to draw a rounded square."
             }
         }
     }

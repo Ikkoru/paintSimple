@@ -4,14 +4,14 @@ Every bitmap the app embeds, with where it came from. The files in [art/](art/) 
 
 [app.ico](app.ico), the executable's icon (`crates/app/app.rc`), is `art/icon-16.png` and `art/icon-32.png` in one file, also written by `convert.py`.
 
-Each `X.png` has a generated `X.idx` beside it, which is what the app embeds (`include_bytes!` in [src/art.rs](../src/art.rs)): a palette and one index per pixel, so no PNG decoder runs at start-up. [convert.py](convert.py) writes them and refuses to run while a PNG in `art/` has no row here or a row names a missing file. After changing a drawing, review it with `tools/art/page.py`, then write the PNGs and their `.idx` files:
+Each `X.png` has a generated `X.idx` beside it, which is what the app embeds (`include_bytes!` in [src/art.rs](../src/art.rs)): a palette and one index per pixel, so no PNG decoder runs at start-up. [convert.py](convert.py) writes them and refuses to run while a PNG in `art/` has no row here or a row names a missing file. After changing a drawing, review it with `tools/art/page.py`, then write the PNGs and their `.idx` files, from the repository's root:
 
 ```powershell
-py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\tools\art\sprites.py"
+py -3 tools/art/sprites.py
 ```
 
 ```powershell
-py -3 "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\crates\app\assets\convert.py"
+py -3 crates/app/assets/convert.py
 ```
 
 | File | Drawn by | Used for |

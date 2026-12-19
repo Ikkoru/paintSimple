@@ -288,7 +288,7 @@ Fill (10000x10000 white, maze and noise images), stretch to 50% and 200%, rotate
 - **Windows 11 Paint**: installed; launch it through its app ID.
 - **Classic mspaint.exe**: a Windows 10 build of `mspaint.exe` with its `en-US\mspaint.exe.mui` (and `SystemResources\mspaint.exe.mun`) reportedly runs on Windows 11 once the new Paint's `mspaint.exe` app execution alias is switched off ([WinHelpOnline](https://www.winhelponline.com/blog/get-windows-10-classic-paint-in-windows-11/), known only from a search summary). **[R]** Take the files from Microsoft's own Windows 10 22H2 ISO (mount it and extract them from `install.wim`) rather than from third-party repackages such as Winaero's, which are binaries from an untrusted source; whether the owner's Windows licence covers this is the owner's call. Running classic Paint in a Windows 10 VM instead would distort every latency number.
 - **jspaint**: jspaint.app in Edge or Chrome (a browser canvas goes through Chromium's compositor; report page load separately from app startup), and the unsigned Electron build from its GitHub releases ([repository](https://github.com/1j01/jspaint)).
-- Tools: PresentMon 2.6.1 is in `C:\Portable Programs\PresentMon` and RAMMap is installed; WPA (Windows ADK) would be a download for the owner to approve.
+- Tools: PresentMon 2.6.1 and RAMMap are installed; WPA (Windows ADK) would be a download for the owner to approve.
 
 ## 9. Open questions and gaps
 

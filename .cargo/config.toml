@@ -1,6 +1,7 @@
-# Link with MSVC v143. The Build Tools 2026 default is v145, which this
-# machine's notes say never to use (it miscompiles libde265); rustc's
-# and the cc crate's MSVC discovery both honour VCToolsVersion.
+# Link with MSVC v143, this exact toolset: the Build Tools 2026 default is
+# v145, which miscompiled libde265 in another project. rustc's and the cc
+# crate's MSVC discovery both honour VCToolsVersion. With another v143
+# installed, change the number; without any, remove the line.
 [env]
 VCToolsVersion = "14.44.35207"
 

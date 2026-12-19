@@ -18,7 +18,7 @@ It keeps classic Paint's behaviour, down to how its lines and curves are drawn, 
 
 ## Getting it
 
-There is no release yet. To build it, install Rust with the MSVC toolchain, then in this folder run:
+There is no release yet. To build it, install Rust with the MSVC toolchain. The build asks for MSVC 14.44.35207 (v143, from Visual Studio Build Tools); with another version, change the number in `.cargo/config.toml`. Then in this folder run:
 
 ```powershell
 cargo build --release

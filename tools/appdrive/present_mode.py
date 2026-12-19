@@ -32,11 +32,12 @@ report.
         [--presentmon PATH] [--out DIR]
     py -3 tools/appdrive/present_mode.py --from DIR [--monitors 0 2]
 
---presentmon defaults to the newest
-C:\Portable Programs\PresentMon\PresentMon-*.exe; --out to a new folder
-under %TEMP%, which keeps the CSVs, the timing logs and report.txt.
---from reads those files again and prints the summary, without
-PresentMon or administrator rights.
+--presentmon defaults to the newest PresentMon-*.exe in a PresentMon
+folder one level down on the system drive, such as
+C:\Program Files\PresentMon; --out to a new folder under %TEMP%,
+which keeps the CSVs, the timing logs and report.txt. --from reads those
+files again and prints the summary, without PresentMon or administrator
+rights.
 """
 import argparse
 import collections
@@ -257,9 +258,9 @@ def main():
 
     pm_exe = a.presentmon
     if not pm_exe:
-        found = glob.glob(r"C:\Portable Programs\PresentMon\PresentMon-*.exe")
+        found = glob.glob(os.path.join(os.environ["SystemDrive"] + os.sep, "*", "PresentMon", "PresentMon-*.exe"))
         if not found:
-            sys.exit(r"present_mode: no PresentMon in C:\Portable Programs\PresentMon; pass --presentmon")
+            sys.exit("present_mode: PresentMon not found; pass --presentmon")
         pm_exe = max(found, key=os.path.getmtime)
 
     lines = [f"PresentMon: {pm_exe}", f"paintSimple: {a.exe}", f"monitors: {appdrive.monitors()}"]

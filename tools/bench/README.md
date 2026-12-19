@@ -7,8 +7,10 @@ Everything is real input: `SendInput` moves the pointer and types on the keyboar
 
 ## Set-up
 
+From the repository's root:
+
 ```powershell
-$repo = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint"
+$repo = (Get-Location).Path
 $psh = "$repo\tools\harness\target\release\psh.exe"
 $bench = "$repo\tools\bench\bench.py"
 $app = "$repo\target\release\paintSimple.exe"

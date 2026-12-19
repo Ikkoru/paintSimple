@@ -116,6 +116,6 @@ What it lacks or does worse, verified in source **[S]** unless marked:
 
 ## Method and limits
 
-- Read in full or in part from source: ReactOS Paint (sparse clone), KolourPaint (shallow clone), RPaint, RATL, js216/mspaint, Codrax/mspaint-rewritten, MiniPaint, dobbelina/Mspaint, vpaint, Pinta's package list, GrafX2's Makefile and licence header. Clones are in `C:\Users\Ikkoru\AppData\Local\Temp\claude\s\289700143584\scratchpad\clones\` (`reactos`, `kolourpaint`).
+- Read in full or in part from source: ReactOS Paint (sparse clone), KolourPaint (shallow clone), RPaint, RATL, js216/mspaint, Codrax/mspaint-rewritten, MiniPaint, dobbelina/Mspaint, vpaint, Pinta's package list, GrafX2's Makefile and licence header.
 - Nothing was built or run, so all responsiveness statements are inferences from code.
 - The session's web-search budget ran out before a final sweep of Codeberg/SourceForge for Win32 clones; GitHub was covered through its own repository search. A native classic-Paint clone hosted only on those sites could have been missed.

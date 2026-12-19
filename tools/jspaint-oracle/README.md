@@ -7,7 +7,7 @@ Reproduces the jspaint output that paint-core's tests compare against, read back
 
 Rerun it when one of those tests is in doubt or jspaint's code for them changes.
 
-1. Serve the jspaint clone: `py -3 -m http.server 8765 --bind 127.0.0.1 --directory "C:\Users\Ikkoru\Desktop\Coding\Claude Code\jspaint"`.
+1. Serve the jspaint clone: `py -3 -m http.server 8765 --bind 127.0.0.1 --directory "<jspaint clone>"`.
 2. Start the receiver with an output folder outside the repository: `py -3 oracle_server.py 8766 <out-dir>`.
 3. Open http://127.0.0.1:8765/ in the Claude desktop app's Browser pane and run each numbered block of `oracle_snippets.js` as one `javascript_exec` call. They write `jspaint_brushes.txt`, `jspaint_strokes.txt` and `jspaint_transforms.txt` into the output folder.
 4. `py -3 digests.py <out-dir>` prints one FNV-1a digest per brush and stroke group, the values brush.rs holds. `jspaint_transforms.txt` is copied over `crates/core/tests/jspaint_transforms.txt`.

@@ -6,9 +6,11 @@
 ## Build
 
 ```powershell
-cd "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\tools\harness"
+# from the repository's root
+$repo = (Get-Location).Path
+cd tools\harness
 cargo build --release
-$psh = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\tools\harness\target\release\psh.exe"
+$psh = "$repo\tools\harness\target\release\psh.exe"
 & $psh help
 ```
 
@@ -82,7 +84,7 @@ The figures this harness produced on this PC, for the harness itself and for pai
 & $psh monitors --measure
 & $psh selfcheck
 
-$probe = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\research\probes\rust-win32\target\release\probe-rust-win32.exe"
+$probe = "$repo\research\probes\rust-win32\target\release\probe-rust-win32.exe"
 & $psh startup --exe $probe --runs 12 --warmup 2 --class ProbeWin32 --probe '4,4' --expect C0C0C0
 & $psh startup --exe $probe --runs 20 --warmup 2 --class ProbeWin32 --detect hook
 & $psh startup --exe $probe --runs 20 --warmup 2 --class ProbeWin32 --detect poll
@@ -105,7 +107,7 @@ paintSimple's drawing window has class `paintSimple.View`; its measurement optio
 Pass `--data-dir` an empty folder of the measurement's own, so the owner's saved settings (a theme, a window place, a palette) do not change what is measured, and `--unattended` where the session draws, so the close afterwards discards the strokes instead of waiting on "Save changes?".
 
 ```powershell
-$app = "C:\Users\Ikkoru\Desktop\Coding\Claude Code\paint\target\release\paintSimple.exe"
+$app = "$repo\target\release\paintSimple.exe"
 $data = (New-Item -ItemType Directory -Force "$env:TEMP\paintSimple-measure").FullName
 
 # start-up to window and to the first frame showing the grey workspace above and left of the centred image

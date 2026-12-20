@@ -32,7 +32,9 @@ view's pixels and the window's rectangles:
   that keeps real clicks out.)
 - An input method composes at the caret: in a text box as typed,
   scrolled and vertical, and in a dialog's edit box; with no text
-  box open the main window has none. The composition's start is a sent
+  box open the main window has none. Text still being composed is kept,
+  once, when a click, another tool or a menu command closes the box. The
+  composition's start is a sent
   message, so this shows where its window goes, not how it looks: posted
   keys never reach an input method.
 - Panning: a middle-drag and a left drag with Space held move the
@@ -395,6 +397,41 @@ def input_method(run):
         app.close()
 
 
+def composed_text_is_kept(run):
+    """Text an input method still composes when the box closes is written
+    as the same text typed is."""
+    text, box = "かな", [(60, 60), (300, 220)]
+
+    def written(close, compose):
+        app = run.app()
+        try:
+            app.pick_tool("text")
+            app.stroke(box)
+            if compose:
+                c = Composition(app, app.main)
+                c.start()
+                if not app.send(f"compose {text}"):
+                    raise RuntimeError("the input method took no text")
+            else:
+                app.type_text(text)
+            close(app)
+            # Whatever the input method still sends has arrived.
+            time.sleep(0.3)
+            app.pick_tool("pencil")
+            img = app.capture(view_only=True)
+            (x0, y0), (x1, y1) = (app.image_to_view(*p) for p in box)
+            return img.crop((x0, y0, x1, y1))
+        finally:
+            app.close()
+
+    outside = lambda app: app.stroke([(400, 300), (401, 300)])
+    typed = written(outside, compose=False)
+    run.check("Input method: the typed text shows", min(typed.convert("L").getdata()) < 100)
+    ways = {"a click outside": outside, "another tool": lambda app: app.pick_tool("pencil"), "a command": lambda app: app.command("select-all")}
+    for name, close in ways.items():
+        run.check(f"Input method: {name} keeps the composed text", written(close, compose=True).tobytes() == typed.tobytes())
+
+
 def panning(run):
     """Middle-drag and Space+drag move the picture with the pointer and
     draw nothing; with Space released a left drag draws again."""
@@ -727,7 +764,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, input_method, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

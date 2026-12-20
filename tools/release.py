@@ -11,8 +11,9 @@ build alternate.
     py -3 tools/release.py            build target/dist/release/paintSimple.exe
     py -3 tools/release.py --check E  only check the executable E
 
-It fails when the executable still holds the user's folder, the
-repository's path or the computer's name.
+It fails when THIRD-PARTY-NOTICES.md or THIRD-PARTY-LICENSES.txt is out of
+date (notices_check.py, licences.py), and when the executable still holds
+the user's folder, the repository's path or the computer's name.
 """
 import argparse
 import os
@@ -28,6 +29,11 @@ EXE = TARGET / "release" / "paintSimple.exe"
 
 
 def build():
+    # The About box holds both files, so they are checked first.
+    for script in (["notices_check.py"], ["licences.py", "--check"]):
+        code = subprocess.run([sys.executable, REPO / "tools" / script[0], *script[1:]], cwd=REPO).returncode
+        if code:
+            sys.exit(code)
     # When several prefixes match, rustc takes the last one given.
     remaps = [(HOME, "~"), (CARGO / "registry" / "src", "crates"), (REPO, ".")]
     flags = ", ".join(f"'--remap-path-prefix={a}={b}'" for a, b in remaps)

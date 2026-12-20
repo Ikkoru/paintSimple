@@ -715,9 +715,11 @@ impl Logic for AboutLogic {
     }
 }
 
-/// THIRD-PARTY-NOTICES.md, whose licences require their notices to go
-/// with every copy of the program.
-const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
+/// The notices of the work the program builds on, then the licence texts
+/// of the crates linked into it: those licences require them to go with
+/// every copy of the program.
+const NOTICES: &str =
+    concat!(include_str!("../../../THIRD-PARTY-NOTICES.md"), "\n", include_str!("../../../THIRD-PARTY-LICENSES.txt"));
 
 /// `text` broken into lines `max_w` pixels wide in `font`, without the
 /// Markdown's headings marks and code fences.
@@ -827,6 +829,7 @@ mod tests {
         assert!(lines.iter().all(|l| !l.text.starts_with('#') && !l.text.starts_with("```")));
         assert!(lines.iter().all(|l| draw::measure(font, &l.text, false).0 <= 266 || !l.text.contains(' ')));
         assert!(lines.iter().any(|l| l.text.contains("Isaiah Odhner")));
+        assert!(lines.iter().any(|l| l.text.contains("Pascal Seitz")), "the crates' licences too");
         assert!(lines.iter().any(|l| l.bold && l.text == "jspaint"));
     }
 }

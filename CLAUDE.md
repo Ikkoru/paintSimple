@@ -31,7 +31,7 @@ Build traps on this PC: `.cargo/config.toml` pins `VCToolsVersion = "14.44.35207
 
 An executable for other people comes from `py -3 tools/release.py`, never from a plain `cargo build --release`, which leaves crate source paths holding the Windows user name in it. The script maps them away, builds into `target/dist` and fails if the executable still holds a local path.
 
-To prove a new test fails, `py -3 tools/break_check.py <file> <old> <new> -- <cargo test arguments>` breaks the line it guards, runs it and restores the file byte for byte. After a change to a `Cargo.toml` or `Cargo.lock`, `py -3 tools/notices_check.py` fails when [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) misses a crate linked in. `py -3 tools/descriptions.py list` writes every status-bar description to `descriptions.md` for rewording, and `apply` writes the reworded column back into the source.
+To prove a new test fails, `py -3 tools/break_check.py <file> <old> <new> -- <cargo test arguments>` breaks the line it guards, runs it and restores the file byte for byte. After a change to a `Cargo.toml` or `Cargo.lock`, `py -3 tools/notices_check.py` fails when [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) misses a crate linked in, and `py -3 tools/licences.py` writes the crates' licence texts, which the About box shows, to [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt); `tools/release.py` refuses to build when either is out of date. `py -3 tools/descriptions.py list` writes every status-bar description to `descriptions.md` for rewording, and `apply` writes the reworded column back into the source.
 
 ## Running it in tests
 

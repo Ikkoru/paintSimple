@@ -13,9 +13,17 @@ fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=assets/app.ico");
-    embed_resource::compile("app.rc", embed_resource::NONE).manifest_required().unwrap();
+    embed_resource::compile("app.rc", version_macros()).manifest_required().unwrap();
     compile_shaders();
     delay_load();
+}
+
+/// The package's version for app.rc's version resource: as four numbers
+/// and as a string.
+fn version_macros() -> [String; 2] {
+    let v = env!("CARGO_PKG_VERSION");
+    let numbers = v.split(['-', '+']).next().unwrap_or(v).replace('.', ",");
+    [format!("VERSION_NUMBERS={numbers},0"), format!("VERSION_STRING=\"{v}\"")]
 }
 
 /// The DLLs behind file dialogs, the clipboard's OLE formats, drag and

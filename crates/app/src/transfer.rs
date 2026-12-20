@@ -261,6 +261,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         // SAFETY: OLE passes a valid out pointer.
         unsafe { *effect = if taken.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
         if let Some(t) = taken {
+            crate::ui::finish_composition();
             crate::files::open_transfer(t);
         }
         Ok(())

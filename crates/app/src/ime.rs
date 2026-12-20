@@ -18,8 +18,10 @@ use paint_core::Rect;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::LOGFONTW;
 use windows::Win32::UI::Input::Ime::{
-    CFS_RECT, COMPOSITIONFORM, HIMC, IACE_DEFAULT, ImmAssociateContextEx, ImmGetCompositionFontW,
-    ImmGetCompositionWindow, ImmGetContext, ImmReleaseContext, ImmSetCompositionFontW, ImmSetCompositionWindow,
+    CFS_RECT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, HIMC, IACE_DEFAULT, ImmAssociateContextEx,
+    ImmGetCompositionFontW, ImmGetCompositionStringW, ImmGetCompositionWindow, ImmGetContext, ImmNotifyIME,
+    ImmReleaseContext, ImmSetCompositionFontW, ImmSetCompositionStringW, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
+    SCS_SETSTR,
 };
 
 /// Where a composition goes, in its window's client pixels.
@@ -79,6 +81,51 @@ pub fn place(hwnd: HWND, spot: &Spot, font: &LOGFONTW) {
         let _ = ImmSetCompositionFontW(himc, font);
         let _ = ImmSetCompositionWindow(himc, &form);
         let _ = ImmReleaseContext(hwnd, himc);
+    }
+}
+
+/// Ends `hwnd`'s composition and returns its text as it stands, not yet
+/// accepted. The text is read and the composition cancelled, rather than
+/// completed, since an input method asked to complete one may deliver the
+/// text only once the click or command that ended it is done.
+pub fn take(hwnd: HWND) -> String {
+    // SAFETY: our own window; the context is given back below.
+    let himc = unsafe { ImmGetContext(hwnd) };
+    if himc.is_invalid() {
+        return String::new();
+    }
+    // SAFETY: a live context; without a buffer the call returns the
+    // text's size in bytes, or a negative error.
+    let bytes = unsafe { ImmGetCompositionStringW(himc, GCS_COMPSTR, None, 0) };
+    let mut units = vec![0u16; bytes.max(0) as usize / 2];
+    // SAFETY: the buffer holds the size passed.
+    let got = unsafe {
+        ImmGetCompositionStringW(himc, GCS_COMPSTR, Some(units.as_mut_ptr().cast()), (units.len() * 2) as u32)
+    };
+    units.truncate(got.max(0) as usize / 2);
+    // SAFETY: the live context, given back after its last use.
+    unsafe {
+        let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        let _ = ImmReleaseContext(hwnd, himc);
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// Makes `text` the composition in `hwnd`, for the tests that drive the
+/// app; returns whether the input method took it.
+pub fn compose(hwnd: HWND, text: &str) -> bool {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: our own window and its context, and a buffer of the size
+    // passed.
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if himc.is_invalid() {
+            return false;
+        }
+        let size = (units.len() * 2) as u32;
+        let ok = ImmSetCompositionStringW(himc, SCS_SETSTR, Some(units.as_ptr().cast()), size, None, 0);
+        let _ = ImmReleaseContext(hwnd, himc);
+        ok.as_bool()
     }
 }
 

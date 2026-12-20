@@ -340,7 +340,10 @@ impl Logic for HistoryLogic {
                     self.built = None;
                     return Action::Later(Box::new(|| refresh_history(true)));
                 }
-                Action::Later(Box::new(move || crate::ui::editor_do(|ed, _| ed.go_to(node))))
+                Action::Later(Box::new(move || {
+                    crate::ui::finish_composition();
+                    crate::ui::editor_do(|ed, _| ed.go_to(node));
+                }))
             }
             _ => Action::None,
         }

@@ -1145,7 +1145,8 @@ fn post_drop(main: HWND, path: &Path) -> bool {
 /// show-thumbnail, and theme-<key> with a theme's settings key); `drop
 /// <path>` drops a file on the window; `composition <hwnd>` writes
 /// `ime::report` of a window of the app's to `composition.log` beside
-/// `messages.log`. Returns whether it was taken; a
+/// `messages.log`; `compose <text>` has the input method compose a text
+/// in the main window. Returns whether it was taken; a
 /// command that opens a dialog returns once the dialog has closed.
 pub fn test_command(lp: LPARAM) -> bool {
     if with(|s| s.test.is_some()) != Some(true) {
@@ -1216,6 +1217,7 @@ pub fn test_command(lp: LPARAM) -> bool {
             let report = crate::ime::report(HWND(hwnd as *mut _));
             return std::fs::write(log.with_file_name("composition.log"), report).is_ok();
         }
+        "compose" => return crate::ime::compose(ui::main_window(), arg),
         "drop" => return post_drop(ui::main_window(), Path::new(arg)),
         _ => return false,
     }

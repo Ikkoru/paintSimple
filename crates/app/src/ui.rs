@@ -502,6 +502,18 @@ fn sync_ime() {
     place_ime();
 }
 
+/// Puts the text an input method is still composing into the text box.
+/// Called before anything that may close the box or move its caret: a
+/// click, a command, a dropped picture. The text would be lost with the
+/// box otherwise.
+pub(crate) fn finish_composition() {
+    let Some(main) = with_app(|a| a.composing.then_some(a.main)).flatten() else { return };
+    let text = ime::take(main);
+    if !text.is_empty() {
+        editor_do(|ed, _| ed.text_input(&text));
+    }
+}
+
 /// Puts the composition window at the text box's caret, if an input
 /// method is composing: in the text's font as large as it shows, but
 /// readable where a low zoom makes the text tiny.
@@ -941,6 +953,7 @@ fn swatch_double_click(i: usize, right: bool) -> bool {
 }
 
 fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
+    finish_composition();
     let ctrl = wp.0 & MK_CONTROL != 0;
     let then = with_app(|a| match a.layout.hit(x, y, a.chooser()) {
         Hit::Option(i) => {
@@ -1352,6 +1365,7 @@ pub(crate) fn run_command(c: Command) {
     if files::busy() && !files::allowed_while_busy(c) {
         return;
     }
+    finish_composition();
     let owner = main_window();
     match c {
         Command::New => files::new_document(),
@@ -1586,9 +1600,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         // which File > Exit runs too, asks to save
         // and destroys the window itself.
         WM_CLOSE => {
+            finish_composition();
             files::exit();
         }
-        WM_DROPFILES => files::dropped(windows::Win32::UI::Shell::HDROP(wp.0 as *mut _)),
+        WM_DROPFILES => {
+            finish_composition();
+            files::dropped(windows::Win32::UI::Shell::HDROP(wp.0 as *mut _));
+        }
         WM_COPYDATA => return LRESULT(isize::from(files::test_command(lp))),
         WM_SETCURSOR if u32::from(loword(lp.0 as usize)) == HTCLIENT && files::busy() => {
             busy_cursor();
@@ -1648,6 +1666,9 @@ fn on_button(msg: u32, wp: WPARAM, lp: LPARAM) {
     // While a file is read or written no stroke starts (`files`).
     if down && files::busy() {
         return;
+    }
+    if down {
+        finish_composition();
     }
     let r = with_app(|a| {
         let p = a.pointer(x, y, wp);

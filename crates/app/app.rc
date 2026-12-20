@@ -2,3 +2,29 @@
 1 RT_MANIFEST "app.manifest"
 // The executable's icon, which Explorer shows for the file and its entries.
 1 ICON "assets/app.ico"
+// What Explorer's Properties and Task Manager show. build.rs defines the
+// version from Cargo.toml's.
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "paintSimple"
+            VALUE "FileVersion", VERSION_STRING
+            VALUE "InternalName", "paintSimple"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Ikkoru. MIT License."
+            VALUE "OriginalFilename", "paintSimple.exe"
+            VALUE "ProductName", "paintSimple"
+            VALUE "ProductVersion", VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

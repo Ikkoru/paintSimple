@@ -5,6 +5,8 @@
 
 paintSimple is a native replacement for Microsoft Paint with the Windows 98 look: the same tools, menus and keyboard shortcuts, in a window that shows its first frame about 60 ms after you start it, where Windows 11 Paint takes over half a second ([measurements](research/measurements.md#against-windows-11-paint-and-jspaint)). It is written in Rust straight on Win32, with no browser engine and no GUI framework in between.
 
+![paintSimple's window: the tool box, the colour box and a drawing of a house and a tree, with a text box open](.github/screenshot.png)
+
 It keeps classic Paint's behaviour, down to how its lines and curves are drawn, and adds what Paint 98 never had:
 
 - **Transparency**: pictures with alpha open, edit and save with it intact, and each colour has an opacity slider.
@@ -14,6 +16,7 @@ It keeps classic Paint's behaviour, down to how its lines and curves are drawn, 
 - **The colour under the pointer** in the status bar, as `#RRGGBB`.
 - **Pictures from anywhere**: drag one in from a browser or File Explorer, or paste a picture file you copied in Explorer. Opens every format Windows has a codec for, plus OpenEXR and SVG.
 - **Palettes** from GIMP, Paint.NET, Paint Shop Pro, Photoshop and other Adobe programs, and lists of hex codes, as well as Paint's own.
+- **Vertical text** in any font, and Japanese, Chinese and Korean typed right at the caret.
 - **Crash recovery**: unsaved work comes back after a crash.
 - **Three themes**: Classic Light, Classic Dark and Occult.
 
@@ -41,7 +44,11 @@ It writes only:
 
 ## Credits
 
-paintSimple's behaviour, dialogs and many algorithms are ported from [jspaint](https://github.com/1j01/jspaint) by Isaiah Odhner. The radio buttons and check marks are [98.css](https://github.com/jdan/98.css)'s, by Jordan Scales. Classic Dark's colours are tpenguinltg's [Vista-esque Midnight Green](https://www.deviantart.com/tpenguinltg/art/Vista-esque-Midnight-Green-563591910). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has every licence, and the About box shows them too. All other art is paintSimple's own; none of it comes from Microsoft's.
+paintSimple's behaviour, dialogs and many algorithms are ported from [jspaint](https://github.com/1j01/jspaint) by Isaiah Odhner. The radio buttons and check marks are [98.css](https://github.com/jdan/98.css)'s, by Jordan Scales. Classic Dark's colours are tpenguinltg's [Vista-esque Midnight Green](https://www.deviantart.com/tpenguinltg/art/Vista-esque-Midnight-Green-563591910). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) says what else it builds on, [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) has the licences of the libraries in it, and **Extras > About** shows both. All other art is paintSimple's own; none of it comes from Microsoft's.
+
+## Questions and problems
+
+Ask or report them in the [issues](https://github.com/Ikkoru/paintSimple/issues).
 
 ## Licence
 

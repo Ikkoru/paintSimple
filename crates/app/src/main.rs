@@ -49,6 +49,10 @@ use shared::Shared;
 fn main() {
     timing::mark("main");
     let args = args::parse();
+    if let Some(entries) = args.explorer {
+        let done = integration::from_command_line(entries, args.registry_root.as_deref());
+        std::process::exit(if done.is_ok() { 0 } else { 1 });
+    }
     // Also starts decoding a file named on the command line, which then
     // runs while the window is created.
     let settings = files::start(&args);

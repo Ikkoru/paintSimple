@@ -20,7 +20,9 @@
 //! two keys, the `edit` verb if its command runs a paintSimple.exe, and
 //! then any key on those paths left empty. The `_at` functions take the
 //! root as a parameter, so the tests run them on a scratch key;
-//! `install`, `uninstall` and `is_installed` run them on HKCU.
+//! `install`, `uninstall` and `is_installed` run them on HKCU, and so do
+//! the installer's `--add-to-explorer` and `--remove-from-explorer`
+//! ([`from_command_line`]).
 //!
 //! Paint's "Edit with Paint" is a packaged app's verb, which no `shell`
 //! key holds; Explorer leaves out a shell extension whose CLSID is a value
@@ -39,6 +41,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
+use crate::args::ExplorerEntries;
 use crate::dialogs::{Buttons, Icon};
 use crate::{codec, files};
 
@@ -311,6 +314,36 @@ pub(crate) fn installed_at(root: HKEY) -> bool {
     r
 }
 
+/// The program a command line written by [`command`] runs.
+fn program(cmd: &str) -> Option<&Path> {
+    cmd.strip_prefix('"')?.split_once('"').map(|(p, _)| Path::new(p))
+}
+
+/// Whether the entries under `root` open pictures in a paintSimple.exe
+/// other than `exe`, and that program is still there.
+fn another_copy_at(root: HKEY, exe: &Path) -> bool {
+    let root_key = Key(root);
+    let cmds = [format!(r"{APPLICATION}\shell\open\command"), format!(r"{EDIT}\command")].map(|p| root_key.get(&p, ""));
+    std::mem::forget(root_key);
+    cmds.iter()
+        .flatten()
+        .filter(|c| is_ours(c))
+        .filter_map(|c| program(c))
+        .any(|p| !p.as_os_str().eq_ignore_ascii_case(exe.as_os_str()) && p.is_file())
+}
+
+/// `--remove-from-explorer`, which the uninstaller runs: removes the
+/// entries and shows "Edit with Paint" again, since the menu items that do
+/// so go with the program. While another copy (a portable one, say) owns
+/// the entries, both are that copy's and stay.
+fn remove_for_uninstall_at(classes: HKEY, current_version: HKEY, exe: &Path, exts: &[String]) -> Result<(), String> {
+    if another_copy_at(classes, exe) {
+        return Ok(());
+    }
+    uninstall_at(classes, exts)?;
+    show_paint_edit_at(current_version)
+}
+
 /// Hides Paint's "Edit with Paint" under `root` (the `CurrentVersion` key).
 pub(crate) fn hide_paint_edit_at(root: HKEY) -> Result<(), String> {
     Key::create(root, BLOCKED)?.set(PAINT_EDIT, &format!("Edit with Paint, hidden by {NAME}"))
@@ -339,13 +372,13 @@ pub fn paint_edit_hidden() -> bool {
     Key::open(HKEY_CURRENT_USER, CURRENT_VERSION, KEY_READ).is_some_and(|k| paint_edit_hidden_at(k.raw()))
 }
 
-/// Extras > Hide "Edit with Paint": hides the entry, or shows it again
-/// when it is hidden.
 /// File Explorer reads the Blocked list once, when it starts: a running
 /// one keeps its menus until then.
 const RESTART: &str = "File Explorer's menus change once File Explorer restarts (Task Manager, Windows Explorer, \
      Restart) or you sign in again.";
 
+/// Extras > Hide "Edit with Paint": hides the entry, or shows it again
+/// when it is hidden.
 pub fn toggle_paint_edit(owner: HWND) {
     let _ = owner;
     let hide = !paint_edit_hidden();
@@ -375,6 +408,26 @@ fn notify() {
 /// them when they are there.
 pub fn toggle(owner: HWND) {
     if is_installed() { uninstall(owner) } else { install(owner) }
+}
+
+/// `--add-to-explorer` and `--remove-from-explorer`: what the installer
+/// runs. No message: the caller has the exit code. With `test_root`, the
+/// keys `Classes` and `CurrentVersion` under that key of HKCU stand in for
+/// the real ones.
+pub fn from_command_line(entries: ExplorerEntries, test_root: Option<&str>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (classes, current_version) = match test_root {
+        Some(t) => (format!(r"{t}\Classes"), format!(r"{t}\CurrentVersion")),
+        None => (CLASSES.to_string(), CURRENT_VERSION.to_string()),
+    };
+    let classes = Key::create(HKEY_CURRENT_USER, &classes)?;
+    let current_version = Key::create(HKEY_CURRENT_USER, &current_version)?;
+    let r = match entries {
+        ExplorerEntries::Add => install_at(classes.raw(), &exe, &extensions()).map(|_| ()),
+        ExplorerEntries::Remove => remove_for_uninstall_at(classes.raw(), current_version.raw(), &exe, &extensions()),
+    };
+    notify();
+    r
 }
 
 /// Adds the entries for this user and tells the user what was done.
@@ -538,6 +591,32 @@ mod tests {
         hide_paint_edit_at(root).unwrap();
         show_paint_edit_at(root).unwrap();
         assert_eq!(Key::open(root, BLOCKED, KEY_READ).unwrap().value_names(), [other]);
+    }
+
+    /// The uninstaller's removal takes this copy's entries, and those of a
+    /// copy that is gone, but leaves another copy's that is still there,
+    /// with the Paint entry that copy hid.
+    #[test]
+    fn uninstalling_leaves_another_copys_entries() {
+        let dir = std::env::temp_dir().join(format!("paintSimple-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = dir.join("paintSimple.exe");
+        std::fs::write(&other, "").unwrap();
+        let mine = Path::new(r"C:\Apps\paintSimple.exe");
+        let left = |owner: &Path, mine: &Path| {
+            let s = Scratch::new();
+            let root = s.key.raw();
+            install_at(root, owner, &exts()).unwrap();
+            hide_paint_edit_at(root).unwrap();
+            remove_for_uninstall_at(root, root, mine, &exts()).unwrap();
+            (installed_at(root), paint_edit_hidden_at(root))
+        };
+        let others = left(&other, mine);
+        // Paths differ only in case, and the file is there.
+        let own = left(&other, &dir.join("PAINTSIMPLE.EXE"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let gone = left(&other, mine);
+        assert_eq!((others, own, gone), ((true, true), (false, false), (false, false)));
     }
 
     #[test]

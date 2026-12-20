@@ -1,10 +1,10 @@
-//! Command-line options: a file to open, and options for tests and the
-//! measurement harness: window placement without activation, a fixed
+//! Command-line options: a file to open, the installer's two options for
+//! Explorer's entries, and options for tests and the measurement harness: window placement without activation, a fixed
 //! presenter, a timing log, a settings folder of their own and unattended
 //! message boxes.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presenter {
@@ -14,6 +14,14 @@ pub enum Presenter {
     Gdi,
     /// The swap chain only; nothing is drawn before it is ready.
     Flip,
+}
+
+/// What the installer runs the program for; it then exits without showing
+/// anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExplorerEntries {
+    Add,
+    Remove,
 }
 
 #[derive(Clone, Debug)]
@@ -47,7 +55,14 @@ pub struct Args {
     pub file: Option<PathBuf>,
     /// Settings, and crash recovery in its `recovery` folder, live here
     /// instead of `%APPDATA%\paintSimple` and `%LOCALAPPDATA%\paintSimple`.
+    /// Without `--data-dir`, a `data` folder beside the executable is taken
+    /// ([`portable_dir`]).
     pub data_dir: Option<PathBuf>,
+    /// `--add-to-explorer` or `--remove-from-explorer`.
+    pub explorer: Option<ExplorerEntries>,
+    /// For tests of those two: a key under HKCU that stands in for the
+    /// places Explorer reads (see `integration::from_command_line`).
+    pub registry_root: Option<String>,
     /// No message box or file dialog shows: `files` answers them from
     /// queues that `WM_COPYDATA` commands fill (see `files::test_command`).
     pub unattended: bool,
@@ -72,6 +87,8 @@ pub fn parse() -> Args {
         timing_log: None,
         file: None,
         data_dir: None,
+        explorer: None,
+        registry_root: None,
         unattended: false,
     };
     // Paths keep what Windows passed, which need not be valid Unicode;
@@ -115,9 +132,43 @@ pub fn parse() -> Args {
             "--timing-log" => a.timing_log = it.next().map(PathBuf::from),
             "--data-dir" => a.data_dir = it.next().map(PathBuf::from),
             "--unattended" => a.unattended = true,
+            "--add-to-explorer" => a.explorer = Some(ExplorerEntries::Add),
+            "--remove-from-explorer" => a.explorer = Some(ExplorerEntries::Remove),
+            "--registry-root" => a.registry_root = text(it.next()),
             s if !s.starts_with("--") && a.file.is_none() => a.file = Some(PathBuf::from(&raw)),
             _ => {}
         }
     }
+    if a.data_dir.is_none() {
+        a.data_dir = std::env::current_exe().ok().and_then(|exe| portable_dir(&exe));
+    }
     a
+}
+
+/// The `data` folder beside the executable `exe`, if there is one: the
+/// portable download has it, so a copy on a USB stick takes its settings
+/// along. Never created here: without it the program uses the profile.
+fn portable_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.join("data");
+    dir.is_dir().then_some(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_data_folder_beside_the_executable_makes_it_portable() {
+        let dir = std::env::temp_dir().join(format!("paintSimple-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("paintSimple.exe");
+        let none = portable_dir(&exe);
+        std::fs::write(dir.join("data"), "a file, not a folder").unwrap();
+        let file = portable_dir(&exe);
+        std::fs::remove_file(dir.join("data")).unwrap();
+        std::fs::create_dir(dir.join("data")).unwrap();
+        let folder = portable_dir(&exe);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((none, file, folder), (None, None, Some(dir.join("data"))));
+    }
 }

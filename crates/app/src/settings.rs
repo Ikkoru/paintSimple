@@ -1,5 +1,6 @@
 //! Settings kept between runs: `settings.ini` in `%APPDATA%\paintSimple`
-//! (PLAN.md, Name), or in the folder `--data-dir` names.
+//! (PLAN.md, Name), or in the folder `Args::data_dir` names: a portable
+//! copy's `data`, or a test's.
 //!
 //! One `key=value` per line, UTF-8, `#` starts a comment; `recent` repeats,
 //! newest first. A value that does not parse leaves its setting at the

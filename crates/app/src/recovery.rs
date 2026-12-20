@@ -1,7 +1,7 @@
 //! Crash recovery (PLAN.md, jspaint extras: Local autosave). While the
 //! picture has unsaved changes, a copy is written in the background to
-//! `%LOCALAPPDATA%\paintSimple\recovery` (or `recovery` in the `--data-dir`
-//! folder); it is removed once the picture is saved or its changes are
+//! `%LOCALAPPDATA%\paintSimple\recovery` (or `recovery` in the folder
+//! `Args::data_dir` names); it is removed once the picture is saved or its changes are
 //! discarded, and when the program exits. At the next start, a copy left by
 //! a program that is no longer running is offered back.
 //!

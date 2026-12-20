@@ -108,7 +108,7 @@ struct State {
     busy: Option<String>,
     /// A close was asked for while busy.
     close_pending: bool,
-    /// Where settings live; `None` when neither `--data-dir` nor
+    /// Where settings live; `None` when neither `Args::data_dir` nor
     /// `%APPDATA%` gives a folder.
     settings_dir: Option<PathBuf>,
     recovery_dir: Option<PathBuf>,

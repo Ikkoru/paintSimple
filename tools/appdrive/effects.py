@@ -30,6 +30,11 @@ view's pixels and the window's rectangles:
   and open no menu. (Only keys: a click posted to the disabled main
   window would still reach it, since PostMessage skips the enabled check
   that keeps real clicks out.)
+- An input method composes at the caret: in a text box as typed,
+  scrolled and vertical, and in a dialog's edit box; with no text
+  box open the main window has none. The composition's start is a sent
+  message, so this shows where its window goes, not how it looks: posted
+  keys never reach an input method.
 - Panning: a middle-drag and a left drag with Space held move the
   stroke by the drag and draw nothing; with Space released a left drag
   draws.
@@ -281,6 +286,111 @@ def vertical_text(run):
         run.check("Vertical text: the second follows on its left", second is not None and 12 < second[1] < 40, f"{second}")
         app.key(VK_ESCAPE)
         run.check("Vertical text is written where it showed", ink() == [first, second, None], f"{ink()}, caret {rest}")
+    finally:
+        app.close()
+
+
+class Composition:
+    """An input method's composition in a window of the app's, as far as
+    the app sees it: the message that starts one, and where Windows then
+    has it (`ime::report` in crates/app/src/ime.rs)."""
+
+    WM_IME_STARTCOMPOSITION, WM_IME_ENDCOMPOSITION = 0x010D, 0x010E
+
+    def __init__(self, app, hwnd):
+        self.app, self.hwnd = app, hwnd
+
+    def start(self):
+        u32.SendMessageW(self.hwnd, self.WM_IME_STARTCOMPOSITION, 0, 0)
+
+    def end(self):
+        u32.SendMessageW(self.hwnd, self.WM_IME_ENDCOMPOSITION, 0, 0)
+
+    def report(self):
+        if not self.app.send(f"composition {self.hwnd}", settle=0):
+            raise RuntimeError("the app took no composition command")
+        with open(os.path.join(self.app.data_dir, "composition.log"), encoding="utf-8") as f:
+            return f.read().split("\t")
+
+    def at(self):
+        """The composition window's top-left and area, in the window's
+        client pixels; None without an input method."""
+        r = self.report()
+        return None if r == [""] else ((int(r[0]), int(r[1])), tuple(map(int, r[2:6])))
+
+    def font(self):
+        """Its font's name, em height and the turn of its lines."""
+        r = self.report()
+        return None if r == [""] else (r[8], int(r[6]), int(r[7]))
+
+
+def input_method(run):
+    app = App(run.exe, monitor=run.monitor, args=("--size", "3000x2000"))
+    try:
+        app.pick_tool("text")
+        c = Composition(app, app.main)
+        c.start()
+        run.check("Input method: none with no text box open", c.at() is None, f"{c.at()}")
+        c.end()
+
+        def place(x, y):
+            """Image point x, y in the main window's client pixels."""
+            p = wt.POINT(*app.image_to_view(x, y))
+            u32.MapWindowPoints(app.view, app.main, ctypes.byref(p), 1)
+            return p.x, p.y
+
+        def near(got, want, slack):
+            return got is not None and all(abs(g - w) <= slack for g, w in zip(got[0], want))
+
+        left, top, right, bottom = 60, 60, 300, 220
+        app.stroke([(left, top), (right, bottom)])
+        c.start()
+        got, want = c.at(), place(left, top)
+        run.check("Input method: at an empty box's corner", near(got, want, 1), f"{got}, want {want}")
+        run.check("Input method: the text's font", c.font() == ("Arial", 16, 0), f"{c.font()}")
+        app.type_text("WWWW")
+        got = c.at()
+        run.check("Input method: follows the caret", got and 55 < got[0][0] - want[0] < 70 and got[0][1] == want[1], f"{got}, start {want}")
+        run.check("Input method: wraps in the box", got and abs(got[1][0] - want[0]) <= 1 and abs(got[1][2] - place(right + 1, top)[0]) <= 1, f"{got}")
+
+        before = got
+        u32.PostMessageW(app.main, 0x020E, 120 << 16, 0)  # WM_MOUSEHWHEEL, one notch right
+        time.sleep(0.3)
+        after = c.at()
+        run.check("Input method: scrolls with the picture", after and after[0][0] < before[0][0] and after[0][1] == before[0][1], f"{before} -> {after}")
+        c.end()
+    finally:
+        app.close()
+
+    app = run.app()
+    try:
+        app.pick_tool("text")
+        app.stroke([(left, top), (right, bottom)])
+        f = app.wait_window(TOOL)
+        app.click(f, *tool_point(app, *VERTICAL))
+        c = Composition(app, app.main)
+        c.start()
+        p = wt.POINT(*app.image_to_view(right + 1, top))
+        u32.MapWindowPoints(app.view, app.main, ctypes.byref(p), 1)
+        got, font = c.at(), c.font()
+        # A line of 12-point Arial is 18 pixels high.
+        run.check("Input method: vertical text's first column", got and abs(got[0][0] + 18 - p.x) <= 1 and abs(got[0][1] - p.y) <= 1, f"{got}, right edge {(p.x, p.y)}")
+        run.check("Input method: vertical text's font", font == ("@Yu Gothic UI", 16, 2700), f"{font}")
+        c.end()
+        app.key(VK_ESCAPE)
+        d = app.open_dialog("attributes")
+        c = Composition(app, d)
+        app.char(d, "1")
+        c.start()
+        one = c.at()
+        c.end()
+        app.char(d, "2")
+        c.start()
+        two = c.at()
+        c.end()
+        w, h = window_rect(d)[2] - window_rect(d)[0], window_rect(d)[3] - window_rect(d)[1]
+        run.check("Input method: at a dialog's caret", one and two and 0 < one[0][0] < two[0][0] < w and 20 * app.scale < one[0][1] < h, f"{one}, {two}, window {(w, h)}")
+        close_dialog(app, d, VK_ESCAPE)
     finally:
         app.close()
 
@@ -617,7 +727,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, input_method, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

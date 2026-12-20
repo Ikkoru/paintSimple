@@ -23,6 +23,7 @@ mod files;
 mod flip;
 mod frame;
 mod gdi;
+mod ime;
 mod integration;
 mod jobs;
 mod menu;

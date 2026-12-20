@@ -1143,7 +1143,9 @@ fn post_drop(main: HWND, path: &Path) -> bool {
 /// dialogs flip-rotate, stretch-skew, attributes, custom-zoom,
 /// edit-colors and about, the tool windows history, text-toolbar and
 /// show-thumbnail, and theme-<key> with a theme's settings key); `drop
-/// <path>` drops a file on the window. Returns whether it was taken; a
+/// <path>` drops a file on the window; `composition <hwnd>` writes
+/// `ime::report` of a window of the app's to `composition.log` beside
+/// `messages.log`. Returns whether it was taken; a
 /// command that opens a dialog returns once the dialog has closed.
 pub fn test_command(lp: LPARAM) -> bool {
     if with(|s| s.test.is_some()) != Some(true) {
@@ -1206,6 +1208,13 @@ pub fn test_command(lp: LPARAM) -> bool {
                 },
             };
             ui::run_command(c);
+        }
+        "composition" => {
+            let Ok(hwnd) = arg.parse::<usize>() else { return false };
+            let log = with(|s| s.test.as_ref().and_then(|t| t.log.clone())).flatten();
+            let Some(log) = log else { return false };
+            let report = crate::ime::report(HWND(hwnd as *mut _));
+            return std::fs::write(log.with_file_name("composition.log"), report).is_ok();
         }
         "drop" => return post_drop(ui::main_window(), Path::new(arg)),
         _ => return false,

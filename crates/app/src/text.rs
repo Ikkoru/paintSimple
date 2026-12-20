@@ -120,12 +120,12 @@ impl GdiText {
             let turned = |family: &str| format!("@{family}");
             if !font.vertical {
                 self.add_face(font, &font.family);
-            } else if self.has_family(&turned(&font.family)) {
+            } else if has_family(self.dc, &turned(&font.family)) {
                 self.add_face(font, &turned(&font.family));
             } else {
                 self.add_face(font, &font.family);
                 for family in UPRIGHT.map(turned) {
-                    if self.has_family(&family) {
+                    if has_family(self.dc, &family) {
                         self.add_face(font, &family);
                     }
                 }
@@ -143,24 +143,6 @@ impl GdiText {
             // SAFETY: both handles are live.
             unsafe { SelectObject(self.dc, f.font.into()) };
         }
-    }
-
-    /// Whether a font family, or one's `@` face, is installed; by name
-    /// alone, GDI would put another font in its place.
-    fn has_family(&self, family: &str) -> bool {
-        unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: LPARAM) -> i32 {
-            // SAFETY: `lp` is the address of the bool below, alive for the
-            // enumeration.
-            unsafe { *(lp.0 as *mut bool) = true };
-            0
-        }
-        let mut lf = LOGFONTW { lfCharSet: DEFAULT_CHARSET, ..Default::default() };
-        set_name(&mut lf, family);
-        let mut any = false;
-        // SAFETY: the DC is live, `lf` complete, and the callback writes
-        // only to `any`.
-        unsafe { EnumFontFamiliesExW(self.dc, &lf, Some(found), LPARAM(&raw mut any as isize), 0) };
-        any
     }
 
     /// `text`'s characters in stretches of one face: each stretch's end as
@@ -205,18 +187,7 @@ impl GdiText {
 
     /// Makes `font` with the family `family` and adds it to `faces`.
     fn add_face(&mut self, font: &Font, family: &str) {
-        let mut lf = LOGFONTW {
-            lfHeight: -font.size_px(),
-            lfWeight: if font.bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32,
-            lfItalic: u8::from(font.italic),
-            lfUnderline: u8::from(font.underline),
-            lfCharSet: DEFAULT_CHARSET,
-            lfOutPrecision: OUT_DEFAULT_PRECIS,
-            lfClipPrecision: CLIP_DEFAULT_PRECIS,
-            lfQuality: if font.antialias { ANTIALIASED_QUALITY } else { NONANTIALIASED_QUALITY },
-            ..Default::default()
-        };
-        set_name(&mut lf, family);
+        let lf = log_font(font, family);
         // SAFETY: `lf` is a complete LOGFONTW, its face name
         // null-terminated.
         let hf = unsafe { CreateFontIndirectW(&lf) };
@@ -383,6 +354,65 @@ impl GdiText {
 
 /// Puts `family` into `lf`, cut to the 31 units that leave it its closing
 /// null.
+/// Whether a font family, or one's `@` face, is installed; by name alone,
+/// GDI would put another font in its place.
+fn has_family(dc: HDC, family: &str) -> bool {
+    unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: LPARAM) -> i32 {
+        // SAFETY: `lp` is the address of the bool below, alive for the
+        // enumeration.
+        unsafe { *(lp.0 as *mut bool) = true };
+        0
+    }
+    let mut lf = LOGFONTW { lfCharSet: DEFAULT_CHARSET, ..Default::default() };
+    set_name(&mut lf, family);
+    let mut any = false;
+    // SAFETY: the DC is live, `lf` complete, and the callback writes only
+    // to `any`.
+    unsafe { EnumFontFamiliesExW(dc, &lf, Some(found), LPARAM(&raw mut any as isize), 0) };
+    any
+}
+
+/// `font` as GDI takes it, with the family `family`.
+fn log_font(font: &Font, family: &str) -> LOGFONTW {
+    let mut lf = LOGFONTW {
+        lfHeight: -font.size_px(),
+        lfWeight: if font.bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32,
+        lfItalic: u8::from(font.italic),
+        lfUnderline: u8::from(font.underline),
+        lfCharSet: DEFAULT_CHARSET,
+        lfOutPrecision: OUT_DEFAULT_PRECIS,
+        lfClipPrecision: CLIP_DEFAULT_PRECIS,
+        lfQuality: if font.antialias { ANTIALIASED_QUALITY } else { NONANTIALIASED_QUALITY },
+        ..Default::default()
+    };
+    set_name(&mut lf, family);
+    lf
+}
+
+/// The font an input method composes text of `font` in, `height` screen
+/// pixels to the em. Vertical text needs a font with a face for it, else
+/// the composition would stand its characters on their sides; turned a
+/// quarter clockwise, it tells the input method that the lines run down.
+pub fn composition_font(font: &Font, height: i32) -> LOGFONTW {
+    let mut family = font.family.clone();
+    if font.vertical {
+        // SAFETY: a memory DC, deleted below.
+        let dc = unsafe { CreateCompatibleDC(None) };
+        let faces = [font.family.as_str()].into_iter().chain(UPRIGHT).map(|f| format!("@{f}"));
+        if let Some(f) = faces.into_iter().find(|f| has_family(dc, f)) {
+            family = f;
+        }
+        // SAFETY: made above.
+        let _ = unsafe { DeleteDC(dc) };
+    }
+    let mut lf = log_font(font, &family);
+    lf.lfHeight = -height;
+    if font.vertical {
+        (lf.lfEscapement, lf.lfOrientation) = (2700, 2700);
+    }
+    lf
+}
+
 fn set_name(lf: &mut LOGFONTW, family: &str) {
     lf.lfFaceName = [0; 32];
     for (d, s) in lf.lfFaceName.iter_mut().zip(family.encode_utf16().take(31)) {
@@ -460,6 +490,21 @@ impl Drop for GdiText {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_composition_gets_a_font_that_stands_its_characters_up() {
+        let name = |lf: &LOGFONTW| {
+            let n = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(32);
+            String::from_utf16_lossy(&lf.lfFaceName[..n])
+        };
+        let arial = Font::default();
+        let lf = composition_font(&arial, 32);
+        assert_eq!((name(&lf).as_str(), lf.lfHeight, lf.lfEscapement), ("Arial", -32, 0));
+        let lf = composition_font(&Font { vertical: true, ..arial.clone() }, 32);
+        assert_eq!((name(&lf).as_str(), lf.lfEscapement), ("@Yu Gothic UI", 2700), "Arial has no such face");
+        let lf = composition_font(&Font { vertical: true, family: "MS Gothic".into(), ..arial }, 32);
+        assert_eq!(name(&lf), "@MS Gothic");
+    }
+
     use std::time::Duration;
 
     use paint_core::{Button, Document, Editor, Mods, Pointer, ToolId, View};

@@ -32,7 +32,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontIndirectW, DeleteObject, EndPaint, GetDC, GetTextMetricsW, HFONT, InvalidateRect, LOGFONTW,
-    NONANTIALIASED_QUALITY, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, TEXTMETRICW, UpdateWindow,
+    MapWindowPoints, NONANTIALIASED_QUALITY, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, TEXTMETRICW,
+    UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -50,10 +51,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
     TranslateMessage, WINDOW_EX_STYLE, WM_ACTIVATEAPP, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_ACCEPTFILES, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
+    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_ACCEPTFILES, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
@@ -67,7 +69,7 @@ use crate::gdi::GdiPresenter;
 use crate::scrollbar::{self, Axis, ScrollBars};
 use crate::shared::{CLASSIC_LIGHT, Shared, Theme, ThemeId};
 use crate::timing;
-use crate::{clipboard, dialogs, files, integration, jobs, menu, screen};
+use crate::{clipboard, dialogs, files, ime, integration, jobs, menu, screen};
 
 /// From the render thread: the swap chain has presented its first frame.
 pub const WM_APP_FLIP_READY: u32 = WM_APP + 1;
@@ -154,6 +156,10 @@ struct App {
     pan: Option<Pan>,
     /// Space is held with no text box open: a left press pans.
     space_held: bool,
+    /// The main window has its input method: a text box is open.
+    ime_allowed: bool,
+    /// An input method is composing in the main window.
+    composing: bool,
 }
 
 /// A held pan: the pointer's last position in the view, and the release
@@ -478,7 +484,52 @@ fn apply(r: Response) {
         let _ = unsafe { UpdateWindow(view_hwnd) };
     }
     crate::toolwin::after_response(&r);
+    sync_ime();
     compress_history();
+}
+
+/// Gives the main window its input method while a text box is open, and
+/// keeps a composition under way at the caret.
+fn sync_ime() {
+    let changed = with_app(|a| {
+        let open = a.shared.editor.lock().unwrap().has_text_box();
+        (std::mem::replace(&mut a.ime_allowed, open) != open).then_some((a.main, open))
+    })
+    .flatten();
+    if let Some((main, open)) = changed {
+        ime::allow(main, open);
+    }
+    place_ime();
+}
+
+/// Puts the composition window at the text box's caret, if an input
+/// method is composing: in the text's font as large as it shows, but
+/// readable where a low zoom makes the text tiny.
+fn place_ime() {
+    let Some((main, view, spot, font)) = with_app(|a| {
+        if !a.composing {
+            return None;
+        }
+        let ed = a.shared.editor.lock().unwrap();
+        let (caret, text_box) = ed.text_caret()?;
+        let font = ed.font();
+        let spot = ime::Spot::new(
+            a.view.image_rect_on_screen(caret),
+            a.view.image_rect_on_screen(text_box),
+            (a.view.viewport_w, a.view.viewport_h),
+            font.vertical,
+        );
+        let height = (font.size_px() as i64 * i64::from(a.view.zoom_pct) / 100) as i32;
+        let font = crate::text::composition_font(font, height.max(8 * a.scale));
+        Some((a.main, a.view_hwnd, spot, font))
+    })
+    .flatten() else {
+        return;
+    };
+    let mut origin = [POINT::default()];
+    // SAFETY: windows of ours, and a local.
+    unsafe { MapWindowPoints(Some(view), Some(main), &mut origin) };
+    ime::place(main, &spot.offset(origin[0].x, origin[0].y), &font);
 }
 
 /// Hands the history's uncompressed deltas to a worker, one job at a
@@ -533,6 +584,7 @@ fn area_resized() {
     });
     sync_scrollbars();
     with_app(App::view_changed);
+    place_ime();
 }
 
 /// Shows the scroll bars the content needs and sizes the view window to
@@ -556,6 +608,7 @@ fn scroll_by(dx: i32, dy: i32) {
         a.view.scroll_by(dx, dy);
         a.view_changed();
     });
+    place_ime();
 }
 
 /// Scrolls one axis to `pos`, as a scroll bar asks.
@@ -568,6 +621,7 @@ fn scroll_to(axis: Axis, pos: i32) {
         a.view.clamp_scroll();
         a.view_changed();
     });
+    place_ime();
 }
 
 fn paint_area(hwnd: HWND) {
@@ -1476,6 +1530,17 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 on_char(wp.0 as u16);
             }
         }
+        // The default handler then opens the composition window, where
+        // this puts it.
+        WM_IME_STARTCOMPOSITION => {
+            with_app(|a| a.composing = true);
+            place_ime();
+            return default();
+        }
+        WM_IME_ENDCOMPOSITION => {
+            with_app(|a| a.composing = false);
+            return default();
+        }
         // Alt+letter opens the menu it is the mnemonic of. Any other
         // character with Alt, Alt+Backspace's included, is swallowed, or
         // the default handler beeps; Alt+Space goes on to the system menu.
@@ -1973,7 +2038,10 @@ pub fn run(shared: Arc<Shared>, args: Args, parts: Parts, hwnd_tx: Sender<Target
         parts,
         pan: None,
         space_held: false,
+        ime_allowed: false,
+        composing: false,
     };
+    ime::allow(main, false);
     menu::init(main, app.shared.clone());
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(|a| {

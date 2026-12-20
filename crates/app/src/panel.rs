@@ -28,6 +28,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use paint_core::Rect;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -35,8 +36,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    PAINTSTRUCT, ScreenToClient,
+    DT_WORDBREAK, EndPaint, GetMonitorInfoW, GetObjectW, InvalidateRect, LOGFONTW, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
@@ -55,11 +56,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_IBEAM, KillTimer, LoadCursorW, MA_ACTIVATE, MA_NOACTIVATE,
     MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER,
     SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_THICKFRAME,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -748,6 +749,22 @@ impl Form {
             }
             *scroll = (*scroll).min((total - w + self.s).max(0)).max(0);
         }
+    }
+
+    /// The caret and the text's area in an edit box or editable combo
+    /// box; `None` for other controls.
+    fn field_caret(&self, i: usize) -> Option<(Rect, Rect)> {
+        if !self.controls[i].takes_text() {
+            return None;
+        }
+        let area = self.text_area(i);
+        let (Kind::Edit { field, scroll } | Kind::Combo { field, scroll, .. }) = &self.controls[i].kind else {
+            return None;
+        };
+        let edges = draw::char_edges(self.fonts.normal, &field.text());
+        let x = area.left - *scroll + edges[field.caret().min(edges.len() - 1)];
+        let y = area.top + (height(&area) - self.fonts.line) / 2;
+        Some((Rect::new(x, y, 1, self.fonts.line), Rect::new(area.left, area.top, width(&area), height(&area))))
     }
 
     /// A list box's lines area, line height and lines shown.
@@ -2671,6 +2688,23 @@ fn handle(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option
         WM_CHAR => {
             p.char(wp.0 as u16);
             done(p)
+        }
+        // An input method composes at the edit box's caret; the default
+        // handler then opens its window.
+        WM_IME_STARTCOMPOSITION => {
+            if let Some(i) = p.form.focus
+                && let Some((caret, area)) = p.form.field_caret(i)
+            {
+                let spot = crate::ime::Spot::new(caret, area, p.size, false);
+                let mut font = LOGFONTW::default();
+                // SAFETY: a font of ours, and a local of the size given.
+                unsafe {
+                    GetObjectW(p.form.fonts.normal.into(), size_of::<LOGFONTW>() as i32, Some((&raw mut font).cast()))
+                };
+                // Later, since it sends messages.
+                p.ops.push(Op::Later(Box::new(move || crate::ime::place(hwnd, &spot, &font))));
+            }
+            None
         }
         WM_SYSCHAR => {
             if let Some(ch) = char::from_u32(wp.0 as u32)

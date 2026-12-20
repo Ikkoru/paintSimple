@@ -258,6 +258,18 @@ impl TextBox {
         (x.unwrap_or(0), k as i32 * self.line_h)
     }
 
+    /// The image pixels the caret covers: one wide and a line high, or
+    /// lying down in vertical text. Spaces hanging past the edge leave it
+    /// at the box's last column (vertical: its last row).
+    fn caret_rect(&self, vertical: bool) -> Rect {
+        let (f, (cx, cy)) = (self.rect, self.caret_xy());
+        if vertical {
+            Rect::new(f.right() - cy - self.line_h, f.y + cx.clamp(0, f.h - 1), self.line_h, 1)
+        } else {
+            Rect::new(f.x + cx.clamp(0, f.w - 1), f.y + cy, 1, self.line_h)
+        }
+    }
+
     /// Image point `p` as pixels along the lines from their start and
     /// across them from the first line's top.
     fn to_line(&self, p: Pointer, vertical: bool) -> (i32, i32) {
@@ -427,6 +439,12 @@ impl Editor {
     /// Whether a text box is open: keys such as Ctrl+A are its own then.
     pub fn has_text_box(&self) -> bool {
         self.text.open.is_some()
+    }
+
+    /// The open text box's caret and the box, in image pixels: where an
+    /// input method composes.
+    pub fn text_caret(&self) -> Option<(Rect, Rect)> {
+        self.text.open.as_ref().map(|b| (b.caret_rect(self.text.font.vertical), b.rect))
     }
 
     /// The text tool's font, for the Fonts toolbar.
@@ -972,15 +990,11 @@ pub(crate) fn marks(ed: &Editor, out: &mut Vec<Mark>) {
     let f = b.rect;
     out.push(Mark::Outline { rect: Rect::new(f.x - 1, f.y - 1, f.w + 2, f.h + 2), style: MarkStyle::Dashed });
     out.push(Mark::Handles { rect: f, kind: HandleKind::Selection });
-    let (cx, cy) = b.caret_xy();
-    // Spaces hanging past the edge leave the caret at the box's last
-    // column (vertical: its last row).
+    let c = b.caret_rect(ed.text.font.vertical);
     let points = if ed.text.font.vertical {
-        let (x, y) = (f.right() - 1 - cy, f.y + cx.clamp(0, f.h - 1));
-        vec![(x, y), (x - b.line_h + 1, y)]
+        vec![(c.right() - 1, c.y), (c.x, c.y)]
     } else {
-        let (x, y) = (f.x + cx.clamp(0, f.w - 1), f.y + cy);
-        vec![(x, y), (x, y + b.line_h - 1)]
+        vec![(c.x, c.y), (c.x, c.bottom() - 1)]
     };
     out.push(Mark::Path { points, closed: false, style: MarkStyle::Invert });
 }
@@ -1187,6 +1201,7 @@ mod tests {
         assert!(t.ed.marks().contains(&Mark::Outline { rect: frame, style: MarkStyle::Dashed }), "frame outside");
         assert!(t.ed.marks().contains(&Mark::Handles { rect, kind: HandleKind::Selection }));
         assert_eq!(caret(&t), (10, 10));
+        assert_eq!(t.ed.text_caret(), Some((Rect::new(10, 10, 1, LH), tb(&t).rect)), "for the input method");
         assert_eq!(t.ed.status_size(), Some((71, 31)));
         assert_eq!(t.shown(10, 10), WHITE, "an empty opaque box shows its background");
         assert!(!t.ed.history().can_undo(), "opening a box is no step");
@@ -1409,6 +1424,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(path, Some(vec![(123, 46), (112, 46)]));
+        assert_eq!(t.ed.text_caret(), Some((Rect::new(112, 46, 12, 1), tb(&t).rect)), "for the input method");
         // A fourth and fifth line widen the box to the left.
         typed(&mut t, "\n\n\nx");
         assert_eq!(tb(&t).rect, Rect::new(76, 10, 60, 48));

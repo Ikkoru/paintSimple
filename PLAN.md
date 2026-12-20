@@ -112,7 +112,7 @@ Touch features; Load from URL; File > Upload to Imgur; printing; Set as wallpape
 
 ### Stretch goals
 
-a side-by-side comparison of Stretch and Skew's resampling methods by eye, on photos, line art, text and pixel art, enlarging and shrinking, with Lanczos3 (sigmoidal, for enlarging only) as a candidate beside them, to settle which stay, what each is recommended for and whether shrinking in linear light looks better (no research here compares shrinking by eye; `crates/core/src/editor/resample.rs` holds the kernels); layers.
+a side-by-side comparison of Stretch and Skew's resampling methods by eye, on photos, line art, text and pixel art, enlarging and shrinking, with Lanczos3 (sigmoidal, for enlarging only) as a candidate beside them, to settle which stay, what each is recommended for and whether shrinking in linear light looks better (no research here compares shrinking by eye; `crates/core/src/editor/resample.rs` holds the kernels); adjusting where an input method's composition window sits relative to the caret (`Spot::new` in `crates/app/src/ime.rs` sets it, with its top-left corner on the caret's); layers.
 
 ## Pixel output and behaviour reference
 

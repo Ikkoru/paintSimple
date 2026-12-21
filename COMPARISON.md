@@ -1,9 +1,9 @@
 <!-- audience: human -->
 # paintSimple and Windows 11 Paint
 
-What each has that the other doesn't. Paint's tools that both share (pencil, brush, fill, text, selections, crop, flip, rotate, resize and skew, colour picker, magnifier, grid, thumbnail, transparency, dark mode) are left out.
+Feature comparison. Tools that both share are left out (pencil, brush, fill, text, selections, crop, flip, rotate, resize and skew, colour picker, magnifier, grid, thumbnail, transparency, dark mode).
 
-Checked against Windows 11 Paint 11.2609.441, from its own menus and from Microsoft's announcements. Paint changes often, so a newer version may differ. Features marked *Copilot+ PC* need one of those PCs, and Paint's AI features need a Microsoft account.
+Checked against Windows 11 Paint 11.2609.441. Paint changes often, so a newer version may differ. Features marked *Copilot+ PC* need one of those PCs, and Paint's AI features need a Microsoft account.
 
 | Feature | paintSimple | Windows 11 Paint |
 | --- | :---: | :---: |

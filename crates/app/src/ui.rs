@@ -248,7 +248,7 @@ fn point_from(lp: LPARAM) -> (i32, i32) {
 /// The main screen's height, in pixels at 100% (its pixels over the UI
 /// scale), from which View > Color Box in Tool Box starts on when no
 /// settings say otherwise.
-pub const COLOR_BOX_IN_TOOL_BOX_SCREEN_H: i32 = 800;
+pub const COLOR_BOX_IN_TOOL_BOX_SCREEN_H: i32 = 850;
 
 /// Whether View > Color Box in Tool Box starts on, at a first start:
 /// whether the main screen is at least [`COLOR_BOX_IN_TOOL_BOX_SCREEN_H`]

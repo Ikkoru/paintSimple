@@ -4,6 +4,7 @@
 **Classic Paint, blazing fast, for Windows 11.**
 
 Made to be the program you reach for when in need of a **fast crop or edit**, simple drawings, or having a nostalgic trip to the 90s and early 2000s. It is a native replacement for Microsoft Paint with the Windows 98 look.
+
 **Incredibly fast**: it's fully loaded **60 ms** after you start it, while Windows 11 Paint takes over half a second ([measurements](research/measurements.md#against-windows-11-paint-and-jspaint)). Written in Rust straight on Win32, with no browser engine and no GUI framework in between.
 
 ![paintSimple's window: the tool box, the colour box and a drawing of a house and a tree, with a text box open](.github/screenshot.png)
@@ -31,6 +32,7 @@ Download one of these from [Releases](https://github.com/Ikkoru/paintSimple/rele
 The downloads aren't signed (a certificate costs money every year), so Windows may say it protected your PC from an unrecognized app. **More info > Run anyway** starts it.
 
 **Extras > Add To Explorer** puts "Edit with paintSimple" on pictures' right-click menu and paintSimple in their Open With list, for your account only. Click it again to remove both.
+
 **Extras > Hide "Edit with Paint"** hides Windows 11 Paint's own entry, and shows it again when clicked a second time. File Explorer picks up that change once it restarts. Uninstalling reverts both. If you use the portable version, undo them before you delete it, and after moving it to another folder choose Add To Explorer twice, to remove the entries and add them again.
 
 ## Privacy

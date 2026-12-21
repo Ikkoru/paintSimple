@@ -14,7 +14,7 @@ It keeps classic Paint's behaviour, but with features Paint 98 never had:
 - **Transparency**.
 - **Zoom with Ctrl+wheel**, Zoom To Window, and 100% Size buttons in the tool box.
 - **Panning** by holding middle mouse button, or Space and left mouse button and dragging.
-- **All eight canvas handles**: resize the picture by dragging with the mouse, top and left sides included.
+- **All eight canvas handles**: resize the picture by dragging with the mouse, top and left sides included. A handle stays in the center of its side even at high zoom levels.
 - **The colour under the pointer** in the status bar, as `#RRGGBB`.
 - **Drop in images from anywhere**: drag one in from a browser or File Explorer, or paste a picture file you copied in Explorer. Opens every format Windows has a codec for, plus OpenEXR and SVG.
 - **Palettes** from GIMP, Paint.NET, Paint Shop Pro, Photoshop and other Adobe programs, and lists of hex codes, as well as Paint's own.

@@ -39,6 +39,10 @@ pub struct Settings {
     pub theme: ThemeId,
     /// What View shows; Fullscreen is never kept.
     pub parts: Parts,
+    /// Whether the file says where the colour box goes
+    /// (`Parts::color_box_in_tool_box`); without it the first start
+    /// chooses for the main screen.
+    pub color_box_placed: bool,
     pub window: Option<Placement>,
     /// Newest first, at most [`MAX_RECENT`].
     pub recent: Vec<PathBuf>,
@@ -59,6 +63,7 @@ impl Default for Settings {
         Self {
             theme: ThemeId::ClassicLight,
             parts: Parts::default(),
+            color_box_placed: false,
             window: None,
             recent: Vec::new(),
             palette: None,
@@ -115,6 +120,12 @@ impl Settings {
                 "theme" => s.theme = ThemeId::from_key(v).unwrap_or(s.theme),
                 "tool-box" => set(&mut s.parts.tool_box),
                 "color-box" => set(&mut s.parts.color_box),
+                "color-box-in-tool-box" => {
+                    if let Some(b) = flag(v) {
+                        s.parts.color_box_in_tool_box = b;
+                        s.color_box_placed = true;
+                    }
+                }
                 "status-bar" => set(&mut s.parts.status_bar),
                 "text-toolbar" => set(&mut s.parts.text_toolbar),
                 "thumbnail" => set(&mut s.parts.thumbnail),
@@ -172,6 +183,9 @@ impl Settings {
         put("theme", self.theme.key());
         put("tool-box", b(self.parts.tool_box));
         put("color-box", b(self.parts.color_box));
+        if self.color_box_placed {
+            put("color-box-in-tool-box", b(self.parts.color_box_in_tool_box));
+        }
         put("status-bar", b(self.parts.status_bar));
         put("text-toolbar", b(self.parts.text_toolbar));
         put("thumbnail", b(self.parts.thumbnail));
@@ -277,7 +291,8 @@ mod tests {
     fn round_trip() {
         let s = Settings {
             theme: ThemeId::Occult,
-            parts: Parts { tool_box: false, text_toolbar: true, ..Parts::default() },
+            parts: Parts { tool_box: false, text_toolbar: true, color_box_in_tool_box: true, ..Parts::default() },
+            color_box_placed: true,
             window: Some(Placement { x: -1900, y: 20, w: 900, h: 640, maximized: true }),
             recent: vec![PathBuf::from(r"C:\Pictures\a b.png"), PathBuf::from(r"D:\x=y\é.bmp")],
             palette: Some(vec![0xFF00_0000, 0x80FF_FFFF, 0xFF12_3456]),
@@ -287,6 +302,22 @@ mod tests {
             unknown: vec![],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    /// Without the key, the first start chooses where the colour box goes;
+    /// with it, the file decides.
+    #[test]
+    fn the_colour_box_place_is_kept_only_once_written() {
+        let s = Settings::parse("color-box=1\n");
+        assert!(!s.color_box_placed);
+        assert!(!s.to_text().contains("color-box-in-tool-box"));
+        for v in [false, true] {
+            let s = Settings::parse(&format!("color-box-in-tool-box={}\n", u8::from(v)));
+            assert!(s.color_box_placed);
+            assert_eq!(s.parts.color_box_in_tool_box, v);
+            assert!(s.to_text().contains(&format!("\ncolor-box-in-tool-box={}\n", u8::from(v))));
+        }
+        assert!(!Settings::parse("color-box-in-tool-box=sideways\n").color_box_placed);
     }
 
     #[test]

@@ -64,6 +64,21 @@ const PALETTE_X: i32 = 40;
 /// The opacity sliders' left edge: past the palette's 14 columns by the
 /// gap between the current colours and the palette.
 const ALPHA_X: i32 = PALETTE_X + 14 * SWATCH + 4;
+/// The swatches' size in the colour box in the tool box's column: larger
+/// than across the window's foot, where the column's width allows.
+const V_SWATCH: i32 = SWATCH + 1;
+/// The tool box's buttons and options box, from its top: where the
+/// colour box in its column may start.
+const TOOLBOX_CONTENT_H: i32 = TOOLS_Y + ((NORMAL_SIZE + 2) / 2) as i32 * BUTTON + OPTIONS_GAP + OPTIONS_H;
+/// The colour box in the tool box's column: the horizontal one a quarter
+/// turn anticlockwise, the current colours at its foot 4 pixels up, the
+/// palette 4 above them, the opacity sliders 4 above that, their arrows'
+/// overhang and 4 pixels clear of the options box. Each part is centred
+/// across the column.
+const V_COLORBOX_H: i32 = 4 + 32 + 4 + 14 * V_SWATCH + 4 + (ALPHA_STEPS + 2) + 3 + 4;
+/// The two opacity sliders side by side: a bar, a pixel's gap and the
+/// arrow's five columns each.
+const V_ALPHA_W: i32 = 2 * ALPHA_ROW_H;
 /// An opacity slider's steps, one pixel column each at 100%: step 0 is
 /// transparent and the last opaque ([`step_alpha`]).
 pub const ALPHA_STEPS: i32 = 129;
@@ -238,6 +253,9 @@ pub struct Layout {
     pub frame: RECT,
     /// Where the canvas-area window goes.
     pub area: RECT,
+    /// The colour box stands in the tool box's column
+    /// (`Parts::color_box_in_tool_box`), its parts anchored to its foot.
+    pub vertical: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,20 +281,38 @@ impl Layout {
     pub fn new(w: i32, h: i32, s: i32, menu_h: i32, parts: &Parts) -> Self {
         let top = menu_h.clamp(0, h.max(0));
         let status_top = if parts.status_bar { (h - STATUS_H * s).max(top) } else { h.max(top) };
-        let colorbox_top = if parts.color_box { (status_top - COLORBOX_H * s).max(top) } else { status_top };
-        let toolbox_w = if parts.tool_box { (TOOLBOX_W * s).min(w) } else { 0 };
+        let vertical = parts.color_box && parts.color_box_in_tool_box;
+        let colorbox_top =
+            if parts.color_box && !vertical { (status_top - COLORBOX_H * s).max(top) } else { status_top };
+        let toolbox_w = if parts.tool_box || vertical { (TOOLBOX_W * s).min(w) } else { 0 };
         let frame = rc(toolbox_w, top, w.max(toolbox_w), colorbox_top);
         let mut area = inset(frame, 2 * s);
         area.right = area.right.max(area.left);
         area.bottom = area.bottom.max(area.top);
+        let (toolbox, colorbox) = if vertical {
+            // Anchored to the column's foot; in a window too short for
+            // both, the tool box keeps its room and the colour box loses
+            // its top, the sliders first.
+            // Without the tool box the colour box takes the whole column.
+            let cb_top = if parts.tool_box {
+                (status_top - V_COLORBOX_H * s).max(top + TOOLBOX_CONTENT_H * s).min(status_top)
+            } else {
+                top
+            };
+            let toolbox_bottom = if parts.tool_box { cb_top } else { top };
+            (rc(0, top, toolbox_w, toolbox_bottom), rc(0, cb_top, toolbox_w, status_top))
+        } else {
+            (rc(0, top, toolbox_w, colorbox_top), rc(0, colorbox_top, w, status_top))
+        };
         Self {
             scale: s,
             menu_bar: rc(0, 0, w, top),
-            toolbox: rc(0, top, toolbox_w, colorbox_top),
-            colorbox: rc(0, colorbox_top, w, status_top),
+            toolbox,
+            colorbox,
             status: rc(0, status_top, w, h.max(status_top)),
             frame,
             area,
+            vertical,
         }
     }
 
@@ -307,22 +343,50 @@ impl Layout {
 
     pub fn current_colors(&self) -> RECT {
         let s = self.scale;
-        let (x, y) = (self.colorbox.left + 4 * s, self.colorbox.top + COLORBOX_TOP * s);
+        let (x, y) = if self.vertical {
+            (self.colorbox.left + (TOOLBOX_W - 32) / 2 * s, self.colorbox.bottom - (4 + 32) * s)
+        } else {
+            (self.colorbox.left + 4 * s, self.colorbox.top + COLORBOX_TOP * s)
+        };
         rc(x, y, x + 32 * s, y + 32 * s)
     }
 
+    /// Swatch `i`: across the window's foot, row `i / 14` from the top and
+    /// column `i % 14` from the left; in the tool box's column, turned a
+    /// quarter anticlockwise, so column `i / 14` from the left and row
+    /// `i % 14` from the foot.
     pub fn swatch(&self, i: usize) -> RECT {
         let s = self.scale;
-        let x = self.colorbox.left + PALETTE_X * s + (i % 14) as i32 * SWATCH * s;
-        let y = self.colorbox.top + (COLORBOX_TOP + (i / 14) as i32 * SWATCH) * s;
+        let (along, across) = ((i % 14) as i32, (i / 14) as i32);
+        if self.vertical {
+            let n = V_SWATCH * s;
+            let x = self.colorbox.left + (TOOLBOX_W - 2 * V_SWATCH) / 2 * s + across * n;
+            let bottom = self.palette_foot() - along * n;
+            return rc(x, bottom - n, x + n, bottom);
+        }
+        let x = self.colorbox.left + PALETTE_X * s + along * SWATCH * s;
+        let y = self.colorbox.top + (COLORBOX_TOP + across * SWATCH) * s;
         rc(x, y, x + SWATCH * s, y + SWATCH * s)
+    }
+
+    /// In the tool box's column: the palette's bottom edge.
+    fn palette_foot(&self) -> i32 {
+        self.colorbox.bottom - (4 + 32 + 4) * self.scale
     }
 
     /// Opacity slider `k`'s bar, frame included: 0 for the primary
     /// colour's, level with the first row of swatches, 1 for the
     /// secondary's, level with the second.
+    /// In the tool box's column, turned with the rest: the primary's
+    /// left of the secondary's, transparent at the foot, each arrow to
+    /// the right of its bar.
     pub fn alpha_bar(&self, k: usize) -> RECT {
         let s = self.scale;
+        if self.vertical {
+            let x = self.colorbox.left + ((TOOLBOX_W - V_ALPHA_W) / 2 + k as i32 * ALPHA_ROW_H) * s;
+            let bottom = self.palette_foot() - (14 * V_SWATCH + 4) * s;
+            return rc(x, bottom - (ALPHA_STEPS + 2) * s, x + ALPHA_BAR_H * s, bottom);
+        }
         let x = self.colorbox.left + ALPHA_X * s;
         let y = self.colorbox.top + (COLORBOX_TOP + k as i32 * ALPHA_ROW_H) * s;
         rc(x, y, x + (ALPHA_STEPS + 2) * s, y + ALPHA_BAR_H * s)
@@ -332,13 +396,19 @@ impl Layout {
     /// rows, wide enough for the arrow at either end.
     fn alpha_row(&self, k: usize) -> RECT {
         let (b, s) = (self.alpha_bar(k), self.scale);
+        if self.vertical {
+            return rc(b.left, b.top - 3 * s, b.left + ALPHA_ROW_H * s, b.bottom + 3 * s);
+        }
         rc(b.left - 3 * s, b.top, b.right + 3 * s, b.top + ALPHA_ROW_H * s)
     }
 
-    /// The alpha slider `k` gives at client `x`: the step under it,
-    /// clamped to the ends, so a drag past them holds there.
-    pub fn alpha_at(&self, k: usize, x: i32) -> u8 {
+    /// The alpha slider `k` gives at client point `(x, y)`: the step under
+    /// it, clamped to the ends, so a drag past them holds there.
+    pub fn alpha_at(&self, k: usize, x: i32, y: i32) -> u8 {
         let (b, s) = (self.alpha_bar(k), self.scale);
+        if self.vertical {
+            return step_alpha((b.bottom - s - 1 - y).div_euclid(s));
+        }
         step_alpha((x - b.left - s).div_euclid(s))
     }
 
@@ -520,11 +590,19 @@ pub(crate) struct Painter<'a, 'b> {
     c: &'a mut Canvas<'b>,
     s: i32,
     t: &'a Theme,
+    /// Nothing is drawn outside it: each part of the chrome is drawn
+    /// clipped to its own rectangle, so a part a short window cuts off
+    /// never draws over its neighbour.
+    clip: RECT,
 }
 
 impl<'a, 'b> Painter<'a, 'b> {
     pub(crate) fn new(c: &'a mut Canvas<'b>, s: i32, t: &'a Theme) -> Self {
-        Self { c, s, t }
+        Self { c, s, t, clip: rc(i32::MIN, i32::MIN, i32::MAX, i32::MAX) }
+    }
+
+    fn set_clip(&mut self, r: RECT) {
+        self.clip = r;
     }
 
     pub(crate) fn scale(&self) -> i32 {
@@ -536,7 +614,8 @@ impl<'a, 'b> Painter<'a, 'b> {
     }
 
     pub(crate) fn fill(&mut self, r: RECT, c: u32) {
-        self.c.fill(r, c);
+        let k = self.clip;
+        self.c.fill(rc(r.left.max(k.left), r.top.max(k.top), r.right.min(k.right), r.bottom.min(k.bottom)), c);
     }
 
     /// Fills `r` with a dither of `a` and `b` in `s` x `s` cells, `a` in
@@ -755,6 +834,13 @@ impl<'a, 'b> Painter<'a, 'b> {
     fn colorbox(&mut self, l: &Layout, st: &State) {
         let (s, t) = (self.s, self.t);
         self.fill(l.colorbox, t.face);
+        if l.vertical && l.colorbox.top == l.menu_bar.bottom {
+            // The tool box is hidden: the column takes over its etched
+            // line under the menu bar.
+            let b = l.colorbox;
+            self.fill(rc(b.left, b.top, b.right, b.top + s), t.shadow);
+            self.fill(rc(b.left, b.top + s, b.right, b.top + 2 * s), t.hilight);
+        }
         let cc = l.current_colors();
         self.sunken(cc);
         // jspaint's `--checker` behind the two colours; Paint 98's corner
@@ -810,11 +896,26 @@ impl<'a, 'b> Painter<'a, 'b> {
         for i in 0..ALPHA_STEPS {
             let a = u32::from(step_alpha(i)) << 24;
             for j in 0..ALPHA_BAR_H - 2 {
-                let (x, y) = (inner.left + i * s, inner.top + j * s);
-                self.fill(rc(x, y, x + s, y + s), over((c & 0x00FF_FFFF) | a, checker_at(i, j)));
+                let ink = over((c & 0x00FF_FFFF) | a, checker_at(i, j));
+                let (x, y) = if l.vertical {
+                    (inner.left + j * s, inner.bottom - (i + 1) * s)
+                } else {
+                    (inner.left + i * s, inner.top + j * s)
+                };
+                self.fill(rc(x, y, x + s, y + s), ink);
             }
         }
-        let tip = inner.left + alpha_step(sw.alpha()) * s;
+        let step = alpha_step(sw.alpha());
+        if l.vertical {
+            // Right of the bar, pointing left at the step.
+            let tip = inner.bottom - (step + 1) * s;
+            for r in 0..5 {
+                let x = bar.right + (1 + r) * s;
+                self.fill(rc(x, tip - r * s, x + s, tip + (r + 1) * s), t.text);
+            }
+            return;
+        }
+        let tip = inner.left + step * s;
         for r in 0..5 {
             let y = bar.bottom + (1 + r) * s;
             self.fill(rc(tip - r * s, y, tip + (r + 1) * s, y + s), t.text);
@@ -848,15 +949,19 @@ pub fn paint(buf: &mut Backbuffer, l: &Layout, t: &Theme, font: HFONT, font_h: i
     if let Some(mut canvas) = buf.canvas() {
         let mut p = Painter::new(&mut canvas, s, t);
         if intersects(&l.toolbox, &dirty) {
+            p.set_clip(l.toolbox);
             p.toolbox(l, st);
         }
         if intersects(&l.frame, &dirty) {
+            p.set_clip(l.frame);
             p.sunken(l.frame);
         }
         if intersects(&l.colorbox, &dirty) {
+            p.set_clip(l.colorbox);
             p.colorbox(l, st);
         }
         if intersects(&l.status, &dirty) {
+            p.set_clip(l.status);
             p.fill(l.status, t.face);
             for r in &panels {
                 if r.right - r.left > 2 * s {
@@ -1129,17 +1234,119 @@ mod tests {
                 assert_eq!(b.top, row.top, "scale {s}, slider {k}");
                 assert_eq!(b.right - b.left, (ALPHA_STEPS + 2) * s, "a frame and a pixel a step");
                 let first = b.left + s;
-                assert_eq!(l.alpha_at(k, first), 0);
-                assert_eq!(l.alpha_at(k, first + s - 1), 0, "a step is s pixels wide");
-                assert_eq!(l.alpha_at(k, first + s), step_alpha(1));
-                assert_eq!(l.alpha_at(k, first + (ALPHA_STEPS - 1) * s), 255);
-                assert_eq!((l.alpha_at(k, 0), l.alpha_at(k, 10_000)), (0, 255));
+                let y = b.top;
+                assert_eq!(l.alpha_at(k, first, y), 0);
+                assert_eq!(l.alpha_at(k, first + s - 1, y), 0, "a step is s pixels wide");
+                assert_eq!(l.alpha_at(k, first + s, y), step_alpha(1));
+                assert_eq!(l.alpha_at(k, first + (ALPHA_STEPS - 1) * s, y), 255);
+                assert_eq!((l.alpha_at(k, 0, y), l.alpha_at(k, 10_000, y)), (0, 255));
                 assert_eq!(l.hit(first, b.top, Chooser::Brush), Hit::Alpha(k));
                 assert_eq!(l.hit(first, b.bottom + 2 * s, Chooser::Brush), Hit::Alpha(k), "on the arrow's row");
             }
             assert!(l.alpha_bar(0).bottom + 5 * s < l.alpha_bar(1).top, "the first arrow clears the second bar");
             assert!(l.alpha_bar(1).bottom + 6 * s <= l.colorbox.bottom, "the second arrow fits the box");
         }
+    }
+
+    fn in_column() -> Parts {
+        Parts { color_box_in_tool_box: true, ..Parts::default() }
+    }
+
+    /// View > Color Box in Tool Box: the colour box leaves the window's
+    /// foot for the foot of the tool box's column, which reaches the
+    /// status bar; turned a quarter anticlockwise, the current colours
+    /// are at its foot, swatch 0 just above them on the left, the palette
+    /// rising from there, the sliders above it with transparent at their
+    /// foot, and every part centred across the column.
+    #[test]
+    fn the_colour_box_in_the_tool_box_turns_a_quarter_anticlockwise() {
+        for s in [1, 2] {
+            let l = Layout::new(800 * s, 900 * s, s, 20 * s, &in_column());
+            assert!(l.vertical);
+            let (col, st) = (l.colorbox, l.status.top);
+            assert_eq!((col.left, col.right, col.bottom), (0, TOOLBOX_W * s, st), "scale {s}");
+            assert_eq!(l.toolbox.bottom, col.top, "the tool box meets it");
+            assert_eq!((l.frame.left, l.frame.bottom), (TOOLBOX_W * s, st), "the canvas reaches the status bar");
+            assert_eq!(col.bottom - col.top, V_COLORBOX_H * s, "a tall window leaves the rest to the tool box");
+            assert!(l.options_box().bottom <= col.top);
+            let centred = |r: RECT| (col.left + col.right) - (r.left + r.right);
+            let cc = l.current_colors();
+            assert_eq!(col.bottom - cc.bottom, 4 * s);
+            assert!(centred(cc).abs() <= s, "the current colours are centred");
+            assert_eq!(cc.top - l.swatch(0).bottom, 4 * s);
+            assert_eq!(l.swatch(14).left, l.swatch(0).right, "row 2 is the right column");
+            assert!(centred(rc(l.swatch(0).left, 0, l.swatch(14).right, 0)).abs() <= s, "the palette is centred");
+            for i in 0..SWATCHES {
+                let r = l.swatch(i);
+                assert_eq!((r.right - r.left, r.bottom - r.top), (V_SWATCH * s, V_SWATCH * s));
+                if i % 14 > 0 {
+                    assert_eq!(r.bottom, l.swatch(i - 1).top, "swatch {i} is above swatch {}", i - 1);
+                }
+                assert_eq!(l.hit((r.left + r.right) / 2, (r.top + r.bottom) / 2, Chooser::Brush), Hit::Swatch(i));
+            }
+            assert_eq!(l.hit((cc.left + cc.right) / 2, (cc.top + cc.bottom) / 2, Chooser::Brush), Hit::Colors);
+            assert_eq!(l.swatch(13).top - l.alpha_bar(0).bottom, 4 * s, "the sliders sit 4 above the palette");
+            assert_eq!(l.alpha_bar(0).top - col.top, 7 * s, "the arrow's overhang and 4 pixels clear");
+            assert_eq!(
+                l.alpha_bar(1).left - l.alpha_bar(0).left,
+                ALPHA_ROW_H * s,
+                "the secondary's right of the primary's"
+            );
+            for k in 0..2 {
+                let b = l.alpha_bar(k);
+                assert_eq!((b.right - b.left, b.bottom - b.top), (ALPHA_BAR_H * s, (ALPHA_STEPS + 2) * s));
+                let (x, foot) = (b.left + s, b.bottom - s - 1);
+                assert_eq!(l.alpha_at(k, x, foot), 0, "transparent at the foot");
+                assert_eq!(l.alpha_at(k, x, foot - (s - 1)), 0, "a step is s pixels tall");
+                assert_eq!(l.alpha_at(k, x, foot - s), step_alpha(1));
+                assert_eq!(l.alpha_at(k, x, b.top + s), 255, "opaque at the top");
+                assert_eq!((l.alpha_at(k, x, 10_000), l.alpha_at(k, x, -10_000)), (0, 255), "clamped");
+                assert_eq!(l.hit(b.right + 3 * s, foot, Chooser::Brush), Hit::Alpha(k), "on the arrow's column");
+            }
+        }
+    }
+
+    /// Too short a window for both: the tool box keeps its room and the
+    /// colour box loses its top; the current colours stay at its foot.
+    #[test]
+    fn a_short_window_cuts_the_colour_box_from_the_top() {
+        let l = Layout::new(800, 500, 1, 20, &in_column());
+        assert_eq!(l.colorbox.top, l.toolbox.top + TOOLBOX_CONTENT_H);
+        assert_eq!(l.colorbox.bottom - l.current_colors().bottom, 4);
+        let b = l.alpha_bar(0);
+        assert!(b.bottom <= l.colorbox.top, "the sliders are cut off");
+        assert_ne!(l.hit(b.left + 1, b.bottom - 2, Chooser::Brush), Hit::Alpha(0), "and take no press");
+    }
+
+    /// Each part is drawn clipped to its rectangle: in a window too short
+    /// for the tool box, its buttons draw nothing into the colour box.
+    #[test]
+    fn a_cut_off_tool_box_draws_nothing_below_it() {
+        let (w, h) = (800, 250);
+        let l = Layout::new(w, h, 1, 20, &Parts::default());
+        assert!(l.tool(NORMAL_SIZE).bottom > l.colorbox.top, "the buttons reach past the tool box");
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut canvas = Canvas { px: &mut px, w, h };
+        let mut p = Painter::new(&mut canvas, 1, &crate::shared::CLASSIC_LIGHT);
+        p.set_clip(l.toolbox);
+        p.toolbox(&l, &State::default());
+        let c = l.colorbox;
+        assert!((c.top..c.bottom).all(|y| (c.left..c.right).all(|x| px[(y * w + x) as usize] == 0)));
+    }
+
+    /// The colour box's place is kept while it is hidden, and changes
+    /// nothing then; with the tool box hidden the column holds the colour
+    /// box alone, and takes over the etched line under the menu bar.
+    #[test]
+    fn the_column_with_one_part_hidden() {
+        let hidden = Layout::new(800, 900, 1, 20, &Parts { color_box: false, ..in_column() });
+        let plain = Layout::new(800, 900, 1, 20, &Parts { color_box: false, ..Parts::default() });
+        assert!(!hidden.vertical);
+        assert_eq!((hidden.frame, hidden.toolbox, hidden.colorbox), (plain.frame, plain.toolbox, plain.colorbox));
+        let l = Layout::new(800, 900, 1, 20, &Parts { tool_box: false, ..in_column() });
+        assert_eq!(l.toolbox.bottom - l.toolbox.top, 0);
+        assert_eq!((l.colorbox.top, l.colorbox.right, l.frame.left), (20, TOOLBOX_W, TOOLBOX_W));
+        assert_eq!(l.colorbox.bottom - l.current_colors().bottom, 4);
     }
 
     #[test]

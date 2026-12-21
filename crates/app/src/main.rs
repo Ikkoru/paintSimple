@@ -78,7 +78,11 @@ fn main() {
         let opts = flip::Options { tearing: args.tearing, interval: args.interval, timed: args.timing_log.is_some() };
         flip::spawn(shared.clone(), hwnd_rx, opts);
     }
-    ui::run(shared, args, settings.parts, hwnd_tx);
+    let mut parts = settings.parts;
+    if !settings.color_box_placed {
+        parts.color_box_in_tool_box = ui::color_box_in_tool_box_default();
+    }
+    ui::run(shared, args, parts, hwnd_tx);
 }
 
 /// The undo history's cap in bytes: a quarter of the physical memory, or

@@ -324,6 +324,17 @@ def check_colorbox(run, before, how):
     run.expect(abs(after[3] - before[3]) == COLORBOX_H * s, f"{how} ColorBox: the canvas's bottom moves {COLORBOX_H * s} px ({before} -> {after})")
 
 
+def check_colorbox_in_toolbox(run, before, how):
+    """The colour box moves between the window's foot and the tool box's
+    column: the canvas's bottom moves by its height, its left stays."""
+    after = parts_geometry(run)
+    s = run.app.scale
+    run.expect(
+        abs(after[3] - before[3]) == COLORBOX_H * s and after[0] == before[0],
+        f"{how} ColorBoxInToolBox: the canvas's bottom moves {COLORBOX_H * s} px, its left stays ({before} -> {after})",
+    )
+
+
 def check_statusbar(run, before, how):
     after = parts_geometry(run)
     s = run.app.scale
@@ -465,6 +476,7 @@ def make_checks():
         "LowLatency": check_mark_toggles("LowLatency"),
         "ToolBox": (parts_geometry, check_toolbox),
         "ColorBox": (parts_geometry, check_colorbox),
+        "ColorBoxInToolBox": (parts_geometry, check_colorbox_in_toolbox),
         "StatusBar": (parts_geometry, check_statusbar),
         "TextToolbar": check_mark_toggles("TextToolbar"),
         "ShowThumbnail": check_mark_toggles("ShowThumbnail"),
@@ -487,7 +499,7 @@ def make_checks():
 ORDER = [
     "Undo", "Repeat", "SelectAll", "ClearSelection", "InvertColors", "ClearImage",
     "DrawOpaque", "DrawOpaque", "BlendTransparency", "BlendTransparency",
-    "ToolBox", "ToolBox", "ColorBox", "ColorBox", "StatusBar", "StatusBar",
+    "ToolBox", "ToolBox", "ColorBox", "ColorBox", "ColorBoxInToolBox", "ColorBoxInToolBox", "StatusBar", "StatusBar",
     "TextToolbar", "TextToolbar", "ShowThumbnail", "ShowThumbnail",
     "ZoomLarge", "ShowGrid", "ShowGrid", "ZoomNormal", "ZoomLarge", "ZoomToWindow", "ZoomNormal",
     "Fullscreen", "Fullscreen", "ViewBitmap",
@@ -579,8 +591,10 @@ def run_navigation(app, run):
     app.key(appdrive.VK_LEFT, settle=0.3)
     pops = app.popups()
     run.expect(len(pops) == 1 and appdrive.window_rect(pops[0])[0] == view_left, "Left comes back to View")
-    # Down to Zoom (past the separator), Enter opens it, Esc backs out.
-    for _ in range(4):
+    # Down to Zoom (past the separator, which Down skips), Enter opens it,
+    # Esc backs out.
+    rows = [e for e in tree[view][1] if e["kind"] != "separator"]
+    for _ in range([e.get("label") for e in rows].index("&Zoom")):
         app.key(appdrive.VK_DOWN, settle=0.05)
     app.key(appdrive.VK_RETURN, settle=0.3)
     run.expect(len(app.popups()) == 2, "Enter on Zoom opens it")

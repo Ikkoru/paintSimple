@@ -32,6 +32,7 @@ pub enum Command {
     // View.
     ToolBox,
     ColorBox,
+    ColorBoxInToolBox,
     StatusBar,
     TextToolbar,
     ZoomNormal,
@@ -138,6 +139,12 @@ const ZOOM: &[Item] = &[
 const VIEW: &[Item] = &[
     cmd("&Tool Box", "Ctrl+T", Command::ToolBox, "Shows or hides tool box."),
     cmd("&Color Box", "Ctrl+L", Command::ColorBox, "Shows or hides color box."),
+    cmd(
+        "Color Bo&x in Tool Box",
+        "",
+        Command::ColorBoxInToolBox,
+        "Puts color box under tool box, or back under image.",
+    ),
     cmd("&Status Bar", "", Command::StatusBar, "Shows or hides status bar."),
     cmd("T&ext Toolbar", "", Command::TextToolbar, "Shows or hides text toolbar."),
     Item::Separator,

@@ -1906,7 +1906,7 @@ mod tests {
         assert_eq!(m.bar, Some(title(2)));
         assert_eq!(hot_label(&m, 0).as_deref(), Some("Tool Box"));
         // Down to Zoom, Right into it, Left out of it.
-        for _ in 0..4 {
+        for _ in 0..5 {
             m.key(Key::Down, &env);
         }
         assert_eq!(hot_label(&m, 0).as_deref(), Some("Zoom"));

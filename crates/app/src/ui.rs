@@ -31,13 +31,13 @@ use paint_core::{Button, Editor, Key, Mods, Pointer, Rect, Response, ToolId, Tur
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontIndirectW, DeleteObject, EndPaint, GetDC, GetTextMetricsW, HFONT, InvalidateRect, LOGFONTW,
-    MapWindowPoints, NONANTIALIASED_QUALITY, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, TEXTMETRICW,
-    UpdateWindow,
+    BeginPaint, CreateFontIndirectW, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, GetTextMetricsW, HFONT,
+    InvalidateRect, LOGFONTW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MapWindowPoints, MonitorFromPoint,
+    NONANTIALIASED_QUALITY, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject, TEXTMETRICW, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
@@ -175,6 +175,10 @@ struct Pan {
 pub(crate) struct Parts {
     pub tool_box: bool,
     pub color_box: bool,
+    /// View > Color Box in Tool Box: the colour box stands at the foot of
+    /// the tool box's column, a quarter turn anticlockwise, instead of
+    /// across the window's foot. Kept while the colour box is hidden.
+    pub color_box_in_tool_box: bool,
     pub status_bar: bool,
     pub text_toolbar: bool,
     pub thumbnail: bool,
@@ -186,6 +190,9 @@ impl Default for Parts {
         Self {
             tool_box: true,
             color_box: true,
+            // Chosen for the main screen at the first start
+            // (`color_box_in_tool_box_fits`).
+            color_box_in_tool_box: false,
             status_bar: true,
             // Shown while a text box is open, as in Paint and jspaint.
             text_toolbar: true,
@@ -236,6 +243,26 @@ fn hiword(v: usize) -> u16 {
 
 fn point_from(lp: LPARAM) -> (i32, i32) {
     (loword(lp.0 as usize) as i16 as i32, hiword(lp.0 as usize) as i16 as i32)
+}
+
+/// The main screen's height, in pixels at 100% (its pixels over the UI
+/// scale), from which View > Color Box in Tool Box starts on when no
+/// settings say otherwise.
+pub const COLOR_BOX_IN_TOOL_BOX_SCREEN_H: i32 = 800;
+
+/// Whether View > Color Box in Tool Box starts on, at a first start:
+/// whether the main screen is at least [`COLOR_BOX_IN_TOOL_BOX_SCREEN_H`]
+/// tall at its UI scale.
+pub(crate) fn color_box_in_tool_box_default() -> bool {
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: queries with no side effects; `mi` is a local of the size
+    // its cbSize says.
+    let (ok, dpi) = unsafe {
+        let ok = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool();
+        (ok, GetDpiForSystem())
+    };
+    let h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    ok && h / scale_for(dpi) >= COLOR_BOX_IN_TOOL_BOX_SCREEN_H
 }
 
 fn scale_for(dpi: u32) -> i32 {
@@ -978,7 +1005,7 @@ fn on_chrome_click(x: i32, y: i32, right: bool, wp: WPARAM) {
         Hit::Alpha(k) => {
             a.alpha_drag = Some(k);
             a.hover_alpha = Some(k);
-            let alpha = a.layout.alpha_at(k, x);
+            let alpha = a.layout.alpha_at(k, x, y);
             Some(Then::Hold(a.shared.editor.lock().unwrap().set_alpha(alpha_slot(k), alpha)))
         }
         Hit::Colors => {
@@ -1014,7 +1041,7 @@ fn alpha_slot(k: usize) -> ColorSlot {
 fn on_chrome_move(hwnd: HWND, x: i32, y: i32, wp: WPARAM) {
     let then = with_app(|a| {
         if let Some(k) = a.alpha_drag {
-            let alpha = a.layout.alpha_at(k, x);
+            let alpha = a.layout.alpha_at(k, x, y);
             let r = a.shared.editor.lock().unwrap().set_alpha(alpha_slot(k), alpha);
             a.refresh_status();
             return Some(Then::Apply(r));
@@ -1343,6 +1370,9 @@ pub(crate) fn command_state(c: Command) -> commands::State {
         Command::Paste => on(clipboard::can_paste()),
         Command::ToolBox => check(parts.tool_box),
         Command::ColorBox => check(parts.color_box),
+        Command::ColorBoxInToolBox => {
+            commands::State { enabled: parts.color_box, checked: parts.color_box_in_tool_box }
+        }
         Command::StatusBar => check(parts.status_bar),
         Command::TextToolbar => check(parts.text_toolbar),
         Command::ShowThumbnail => check(parts.thumbnail),
@@ -1392,6 +1422,10 @@ pub(crate) fn run_command(c: Command) {
         Command::PasteFrom => files::paste_from(),
         Command::ToolBox => set_parts(Parts { tool_box: !parts().tool_box, ..parts() }),
         Command::ColorBox => set_parts(Parts { color_box: !parts().color_box, ..parts() }),
+        Command::ColorBoxInToolBox if parts().color_box => {
+            set_parts(Parts { color_box_in_tool_box: !parts().color_box_in_tool_box, ..parts() })
+        }
+        Command::ColorBoxInToolBox => {}
         Command::StatusBar => set_parts(Parts { status_bar: !parts().status_bar, ..parts() }),
         Command::TextToolbar => set_parts(Parts { text_toolbar: !parts().text_toolbar, ..parts() }),
         Command::ShowThumbnail => set_parts(Parts { thumbnail: !parts().thumbnail, ..parts() }),

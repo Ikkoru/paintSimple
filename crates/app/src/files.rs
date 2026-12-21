@@ -339,6 +339,7 @@ pub fn allowed_while_busy(c: Command) -> bool {
         c,
         Command::ToolBox
             | Command::ColorBox
+            | Command::ColorBoxInToolBox
             | Command::StatusBar
             | Command::TextToolbar
             | Command::ZoomNormal
@@ -824,6 +825,8 @@ fn current_settings() -> Option<(PathBuf, Settings)> {
     s.theme_blank = ui::theme_blank();
     let parts = ui::parts();
     s.parts = ui::Parts { fullscreen: false, ..parts };
+    // From here on the file says where the colour box goes.
+    s.color_box_placed = true;
     if !placed_by_args
         && !parts.fullscreen
         && let Some(p) = window_placement()

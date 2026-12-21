@@ -150,6 +150,11 @@ CURRENT_COLORS_CENTRE = (4 + 16, SWATCH_TOP + 16)
 # with its rows; inside a one-pixel frame, a step a pixel, step 0
 # transparent and step 128 opaque.
 ALPHA_LEFT, ALPHA_ROW_H, ALPHA_STEPS = SWATCH_LEFT + SWATCH_COLUMNS * SWATCH + 4, 16, 129
+# View > Color Box in Tool Box (`Layout` with `vertical`): the colour box
+# at the foot of the tool box's column, turned a quarter anticlockwise and
+# centred across the column's width; from its foot, 4 pixels, the current
+# colours (32), 4, the palette's 14 rows of V_SWATCH, 4, the sliders.
+TOOLBOX_COLUMN_W, V_SWATCH = 56, 17
 TOOL_BUTTON, TOOL_MARGIN = 25, 3
 # The tool box's order: `ToolId::ALL` in crates/core/src/editor/mod.rs.
 TOOLS = [
@@ -468,7 +473,10 @@ def client_size(hwnd):
 
 
 class App:
-    def __init__(self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8, data_dir=None):
+    def __init__(
+        self, exe, presenter="gdi", monitor=0, size=(900, 640), args=(), settle=0.8, data_dir=None,
+        color_box_in_tool_box=False,
+    ):
         wake_displays()
         l, t, r, b, dpi = monitor_at(monitor)
         self.monitors = monitors()
@@ -479,6 +487,19 @@ class App:
         pos = f"{x},{y},{size[0] * s},{size[1] * s}"
         self.own_data_dir = data_dir is None
         self.data_dir = tempfile.mkdtemp(prefix="paintSimple-appdrive-") if data_dir is None else data_dir
+        # Without the key the program chooses where the colour box goes
+        # from the main screen's height, which would make every capture
+        # depend on the PC. A data folder whose settings already say is
+        # left as it is: a test reopening it sees what it last chose.
+        self.vertical = color_box_in_tool_box
+        ini = os.path.join(self.data_dir, "settings.ini")
+        text = open(ini, encoding="utf-8").read() if os.path.exists(ini) else ""
+        found = re.search(r"^color-box-in-tool-box=(\d)", text, re.M)
+        if found:
+            self.vertical = found.group(1) == "1"
+        else:
+            with open(ini, "a", encoding="utf-8", newline="") as f:
+                f.write(f"{'' if not text or text.endswith(chr(10)) else chr(10)}color-box-in-tool-box={int(color_box_in_tool_box)}\n")
         # CreateProcess does not resolve a relative path with forward slashes.
         cmd = [os.path.abspath(exe), "--presenter", presenter, "--noactivate", "--pos", pos]
         cmd += ["--unattended", "--data-dir", self.data_dir, *args]
@@ -519,9 +540,13 @@ class App:
         """Click palette swatch `index` (14 to a row), left or right button."""
         s = self.scale
         _, ch = client_size(self.main)
-        top = ch - STATUS_H * s - COLORBOX_H * s
-        x = (SWATCH_LEFT + (index % SWATCH_COLUMNS) * SWATCH + SWATCH // 2) * s
-        y = top + (SWATCH_TOP + (index // SWATCH_COLUMNS) * SWATCH + SWATCH // 2) * s
+        if self.vertical:
+            x = ((TOOLBOX_COLUMN_W - 2 * V_SWATCH) // 2 + (index // SWATCH_COLUMNS) * V_SWATCH + V_SWATCH // 2) * s
+            y = ch - (STATUS_H + 4 + 32 + 4 + (index % SWATCH_COLUMNS) * V_SWATCH + V_SWATCH // 2) * s
+        else:
+            top = ch - STATUS_H * s - COLORBOX_H * s
+            x = (SWATCH_LEFT + (index % SWATCH_COLUMNS) * SWATCH + SWATCH // 2) * s
+            y = top + (SWATCH_TOP + (index // SWATCH_COLUMNS) * SWATCH + SWATCH // 2) * s
         down, up = (WM_RBUTTONDOWN, WM_RBUTTONUP) if right else (WM_LBUTTONDOWN, WM_LBUTTONUP)
         u32.PostMessageW(self.main, down, MK_RBUTTON if right else MK_LBUTTON, lparam(x, y))
         u32.PostMessageW(self.main, up, 0, lparam(x, y))
@@ -806,12 +831,17 @@ class App:
         end (below 0, above 128) holds the slider there."""
         s = self.scale
         _, ch = client_size(self.main)
-        y = ch - STATUS_H * s - COLORBOX_H * s + (SWATCH_TOP + k * ALPHA_ROW_H + 4) * s
-        xs = [(ALPHA_LEFT + 1 + i) * s for i in steps]
-        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(xs[0], y))
-        for x in xs[1:]:
-            u32.PostMessageW(self.main, WM_MOUSEMOVE, MK_LBUTTON, lparam(x, y))
-        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(xs[-1], y))
+        if self.vertical:
+            x = ((TOOLBOX_COLUMN_W - 2 * ALPHA_ROW_H) // 2 + k * ALPHA_ROW_H + 4) * s
+            bar_bottom = ch - (STATUS_H + 4 + 32 + 4 + SWATCH_COLUMNS * V_SWATCH + 4) * s
+            pts = [(x, bar_bottom - (2 + i) * s) for i in steps]
+        else:
+            y = ch - STATUS_H * s - COLORBOX_H * s + (SWATCH_TOP + k * ALPHA_ROW_H + 4) * s
+            pts = [((ALPHA_LEFT + 1 + i) * s, y) for i in steps]
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(*pts[0]))
+        for p in pts[1:]:
+            u32.PostMessageW(self.main, WM_MOUSEMOVE, MK_LBUTTON, lparam(*p))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(*pts[-1]))
         time.sleep(settle)
 
     def swap_colors(self, settle=0.1):
@@ -819,10 +849,13 @@ class App:
         the foreground and background colours."""
         s = self.scale
         _, ch = client_size(self.main)
-        top = ch - STATUS_H * s - COLORBOX_H * s
-        x, y = CURRENT_COLORS_CENTRE
-        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x * s, top + y * s))
-        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x * s, top + y * s))
+        if self.vertical:
+            x, y = TOOLBOX_COLUMN_W // 2 * s, ch - (STATUS_H + 4 + 16) * s
+        else:
+            top = ch - STATUS_H * s - COLORBOX_H * s
+            x, y = CURRENT_COLORS_CENTRE[0] * s, top + CURRENT_COLORS_CENTRE[1] * s
+        u32.PostMessageW(self.main, WM_LBUTTONDOWN, MK_LBUTTON, lparam(x, y))
+        u32.PostMessageW(self.main, WM_LBUTTONUP, 0, lparam(x, y))
         time.sleep(settle)
 
     def type_text(self, text, settle=0.3):

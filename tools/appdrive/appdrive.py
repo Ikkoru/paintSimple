@@ -154,7 +154,7 @@ ALPHA_LEFT, ALPHA_ROW_H, ALPHA_STEPS = SWATCH_LEFT + SWATCH_COLUMNS * SWATCH + 4
 # at the foot of the tool box's column, turned a quarter anticlockwise and
 # centred across the column's width; from its foot, 4 pixels, the current
 # colours (32), 4, the palette's 14 rows of V_SWATCH, 4, the sliders.
-TOOLBOX_COLUMN_W, V_SWATCH = 56, 17
+TOOLBOX_COLUMN_W, V_SWATCH = 56, 16
 TOOL_BUTTON, TOOL_MARGIN = 25, 3
 # The tool box's order: `ToolId::ALL` in crates/core/src/editor/mod.rs.
 TOOLS = [

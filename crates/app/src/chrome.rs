@@ -64,9 +64,9 @@ const PALETTE_X: i32 = 40;
 /// The opacity sliders' left edge: past the palette's 14 columns by the
 /// gap between the current colours and the palette.
 const ALPHA_X: i32 = PALETTE_X + 14 * SWATCH + 4;
-/// The swatches' size in the colour box in the tool box's column: larger
-/// than across the window's foot, where the column's width allows.
-const V_SWATCH: i32 = SWATCH + 1;
+/// The swatches' size in the colour box in the tool box's column, the
+/// same as across the window's foot (PLAN.md, View).
+const V_SWATCH: i32 = SWATCH;
 /// The tool box's buttons and options box, from its top: where the
 /// colour box in its column may start.
 const TOOLBOX_CONTENT_H: i32 = TOOLS_Y + ((NORMAL_SIZE + 2) / 2) as i32 * BUTTON + OPTIONS_GAP + OPTIONS_H;

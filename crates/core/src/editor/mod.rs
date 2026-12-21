@@ -601,7 +601,7 @@ impl Editor {
         if let Some(c) = self.hover_cursor {
             return c;
         }
-        let on_image = self.hover.is_some_and(|p| self.doc.bounds().intersect(&Rect::new(p.x, p.y, 1, 1)).w == 1);
+        let on_image = self.hover.is_some_and(|p| self.doc.bounds().contains(p.x, p.y));
         if self.press.is_none() && !on_image {
             return Cursor::Arrow;
         }
@@ -788,7 +788,7 @@ impl Editor {
         {
             return self.finish(r);
         }
-        let on_image = self.doc.bounds().intersect(&Rect::new(p.x, p.y, 1, 1)).w == 1;
+        let on_image = self.doc.bounds().contains(p.x, p.y);
         if !on_image && !self.tool_starts_off_image() {
             // A press on the workspace around the image puts down a
             // floating selection or text box and draws nothing.

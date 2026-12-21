@@ -44,6 +44,11 @@ impl Rect {
         self.y + self.h
     }
 
+    /// Whether pixel `(x, y)` is inside.
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+
     pub fn intersect(&self, o: &Rect) -> Rect {
         let x0 = self.x.max(o.x);
         let y0 = self.y.max(o.y);

@@ -339,6 +339,51 @@ fn fill_and_pick_color() {
     assert_eq!(t.ed.history().node_count(), steps, "picking makes no step");
 }
 
+/// The workspace above and below the image is off it, as left and right
+/// are: the pointer is an arrow there, Pick Color shows white, a press
+/// draws nothing, and a line ending there draws only its part on the image.
+#[test]
+fn above_and_below_the_image_are_off_it() {
+    use paint_core::editor::Cursor;
+    // Clear of the canvas handles' grab areas.
+    let off = [(15, -40), (15, 100), (-40, 15), (100, 15)];
+    let mut t = T::new(60, 60);
+    t.tool(ToolId::Pencil);
+    let _ = t.move_to(5, 5, Mods::default());
+    assert_eq!(t.ed.cursor(), Cursor::Pencil);
+    for (x, y) in off {
+        let _ = t.move_to(x, y, Mods::default());
+        assert_eq!(t.ed.cursor(), Cursor::Arrow, "the pointer at ({x},{y})");
+    }
+
+    t.colors(RED, GREEN, None);
+    t.tool(ToolId::PickColor);
+    let _ = t.down(5, 5, Button::Left, Mods::default());
+    for (x, y) in off {
+        let _ = t.move_to(x, y, Mods::default());
+        assert_eq!(t.ed.picked_color(), Some(WHITE), "Pick Color at ({x},{y})");
+    }
+    let _ = t.up(15, 100, Button::Left, Mods::default());
+
+    let blank = t.pixels();
+    let steps = t.ed.history().node_count();
+    for tool in [ToolId::Pencil, ToolId::Brush, ToolId::Fill, ToolId::Airbrush] {
+        t.tool(tool);
+        for (x, y) in off {
+            t.drag(&[(x, y)]);
+        }
+    }
+    assert_eq!(t.pixels(), blank, "a press off the image draws nothing");
+    assert_eq!(t.ed.history().node_count(), steps);
+
+    t.tool(ToolId::Line);
+    t.colors(BLACK, WHITE, None);
+    t.drag(&[(25, 5), (25, -40)]);
+    t.drag(&[(28, 55), (28, 100)]);
+    assert_eq!(t.px(25, 0), BLACK);
+    assert_eq!(t.px(28, 59), BLACK);
+}
+
 /// js216 "zoom"; jspaint-map 2.2 Magnifier: a click toggles between 100%
 /// and the magnifier's zoom, zooming in centred on the click and showing
 /// an inverted frame of what it would show; a zoom set elsewhere becomes

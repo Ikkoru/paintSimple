@@ -179,23 +179,44 @@ pub fn take_lock(dir: &Path, id: &str) -> std::io::Result<File> {
 
 /// Writes a copy of `image` and `meta` for program `id`, the PNG through a
 /// temporary file renamed into place; creates `lock` (the program's lock)
-/// first if it is `None`, and hands it back. Runs on a worker with COM.
-pub fn write(dir: &Path, id: &str, image: &Pixels, meta: &Meta, lock: Option<File>) -> Result<File, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+/// first if it is `None`. Runs on a worker with COM.
+///
+/// The lock comes back whether the write succeeded or not: a failed write
+/// leaves the earlier copy on disk, and were the lock let go with it, the
+/// next paintSimple started would offer this running program's copy as a
+/// crashed one's. A file an antivirus or a sync program holds open is
+/// enough to fail the rename.
+pub fn write(
+    dir: &Path,
+    id: &str,
+    image: &Pixels,
+    meta: &Meta,
+    lock: Option<File>,
+) -> (Option<File>, Result<(), String>) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return (lock, Err(e.to_string()));
+    }
     let lock = match lock {
         Some(l) => l,
-        None => take_lock(dir, id).map_err(|e| e.to_string())?,
+        None => match take_lock(dir, id) {
+            Ok(l) => l,
+            Err(e) => return (None, Err(e.to_string())),
+        },
     };
+    let r = write_copy(dir, id, image, meta);
+    (Some(lock), r)
+}
+
+fn write_copy(dir: &Path, id: &str, image: &Pixels, meta: &Meta) -> Result<(), String> {
     let tmp = file(dir, id, "png.tmp");
     codec::encode_file(&tmp, SaveFormat::Png, image)?;
     let closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
     if *closing {
         let _ = std::fs::remove_file(&tmp);
-        return Ok(lock);
+        return Ok(());
     }
     std::fs::rename(&tmp, file(dir, id, "png")).map_err(|e| e.to_string())?;
-    write_atomic(&file(dir, id, "txt"), meta.to_text().as_bytes()).map_err(|e| e.to_string())?;
-    Ok(lock)
+    write_atomic(&file(dir, id, "txt"), meta.to_text().as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Removes program `id`'s copy, leaving its lock.
@@ -402,6 +423,25 @@ mod tests {
         drop(live);
         assert!(!file(&dir, "r1-1", "lock").exists(), "a lock is deleted when let go");
         assert_eq!(scan(&dir, "r9-9").map(|o| o.id), Some("r1-1".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A write that fails keeps the program's lock, so its earlier copy
+    /// is not taken for a crashed program's.
+    #[test]
+    fn a_failed_write_keeps_the_lock() {
+        let dir = scratch("failed");
+        let bad = Pixels { width: 0, height: 0, pixels: Vec::new() };
+        std::fs::write(file(&dir, "r6-6", "png"), b"earlier").unwrap();
+        let (lock, r) = write(&dir, "r6-6", &bad, &Meta::default(), None);
+        assert!(r.is_err());
+        assert!(lock.is_some(), "a lock taken for a failed write is handed back");
+        let (lock, r) = write(&dir, "r6-6", &bad, &Meta::default(), lock);
+        assert!(r.is_err());
+        assert!(lock.is_some(), "a failed write hands the lock back");
+        assert_eq!(scan(&dir, "r9-9").map(|o| o.id), None, "the running program's copy is no orphan");
+        drop(lock);
+        assert_eq!(scan(&dir, "r9-9").map(|o| o.id), Some("r6-6".to_string()), "once let go, it is");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

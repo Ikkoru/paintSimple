@@ -57,7 +57,7 @@ SolidCompression=yes
 [Tasks]
 ; Only on a first install: an update leaves the entries as the user has
 ; them, which Extras > Add To Explorer may have changed since.
-Name: explorer; Description: "Add paintSimple to pictures' &right-click menu and Open With list in File Explorer"; Check: IsFirstInstall
+Name: explorer; Description: "Add ""Edit with paintSimple"" to the &context menu, and paintSimple to the Open With list"; Check: IsFirstInstall
 Name: desktop; Description: "Put a shortcut on the &desktop"; Flags: unchecked
 
 [Files]

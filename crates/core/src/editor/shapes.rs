@@ -245,7 +245,7 @@ fn rasterise(ed: &Editor, d: &Drawing) -> Layer {
         // A brush changes how GDI widens curves.
         d.path.stroke(d.fill.is_some(), clip, &mut |y: i32, a: i32, b: i32| outline.push((y, a, b)));
         if let Some((x, y)) = d.end_pixel
-            && clip.intersect(&Rect::new(x, y, 1, 1)).w == 1
+            && clip.contains(x, y)
         {
             outline.push((y, x, x + 1));
         }

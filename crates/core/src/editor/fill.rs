@@ -75,7 +75,7 @@ pub(crate) fn cancel(ed: &mut Editor, r: &mut Response) {
 /// The colour under the pointer; white off the image, as jspaint takes.
 fn pick(ed: &mut Editor, p: Pointer, r: &mut Response) {
     let mut c = [0xFFFF_FFFFu32];
-    if ed.doc.bounds().intersect(&Rect::new(p.x, p.y, 1, 1)).w == 1 {
+    if ed.doc.bounds().contains(p.x, p.y) {
         ed.compose_row(p.y as u32, p.x as u32, &mut c);
     }
     if ed.fill.picked != Some(c[0]) {

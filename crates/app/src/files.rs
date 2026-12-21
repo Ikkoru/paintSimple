@@ -265,13 +265,13 @@ fn write_recovery(node: paint_core::NodeId) {
     jobs::spawn(
         Com::Yes,
         move || recovery::write(&dir, &id, &image, &meta, lock),
-        move |r: Result<File, String>| {
+        move |(lock, r): (Option<File>, Result<(), String>)| {
             with(|s| {
                 let same = s.schedule.picture == picture;
                 s.schedule.writing = false;
+                s.lock = lock;
                 match r {
-                    Ok(lock) => {
-                        s.lock = Some(lock);
+                    Ok(()) => {
                         s.schedule.on_disk = true;
                         s.schedule.written = same.then_some(node);
                     }

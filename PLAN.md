@@ -144,7 +144,7 @@ a side-by-side comparison of Stretch and Skew's resampling methods by eye, on ph
 - Static CRT (`+crt-static`), so the exe is one file without the VC++ redistributable.
 - Few, stable dependencies: `windows` (with `windows-core`, which its COM `implement` macro names), `lz4_flex`, `embed-resource`, and for the formats Windows has no codec for, `exr` (OpenEXR), `resvg` (SVG) and `miniz_oxide` (SVGZ's gzip), linked in and run only when such a file opens ([codecs.md](research/codecs.md)). No GUI framework.
 - Checks: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` (includes the GDI differential tests).
-- `origin` is github.com/Ikkoru/paintSimple, public. Push `master` alone: `refs/checkpoints/` holds snapshots of uncommitted work. A release is tagged `v<version>` and carries the two downloads, with their SHA-256 sums in its notes.
+- `origin` is github.com/Ikkoru/paintSimple, public. Push `master` alone: `refs/checkpoints/` holds snapshots of uncommitted work. A release is tagged `v<version>` and carries the two downloads, with their SHA-256 sums in its notes. [installer/winget/manifests](installer/winget/manifests) holds each version's manifest for `microsoft/winget-pkgs`, laid out as that repository wants it (`winget validate --manifest <folder>` checks one); the owner submits it as a pull request there.
 - The start-up probes and timing scripts are kept in [research/probes/](research/probes/).
 
 ## Milestones

@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+PackageIdentifier: Ikkoru.paintSimple
+PackageVersion: 0.1.0
+InstallerLocale: en-US
+MinimumOSVersion: 10.0.22000.0
+InstallerType: inno
+Scope: user
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+ProductCode: 065a5781-bbe9-48c9-80a4-15310358f89e_is1
+ReleaseDate: 2026-12-21
+AppsAndFeaturesEntries:
+- DisplayName: paintSimple
+  Publisher: Ikkoru
+  ProductCode: 065a5781-bbe9-48c9-80a4-15310358f89e_is1
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/Ikkoru/paintSimple/releases/download/v0.1.0/paintSimple-0.1.0-setup.exe
+  InstallerSha256: 77BCD2273350CE07AE43E84DD572A872E3EF76514ADB9985A6C42B80773CA257
+ManifestType: installer
+ManifestVersion: 1.12.0

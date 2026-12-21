@@ -22,6 +22,8 @@ It keeps classic Paint's behaviour, but with features Paint 98 never had:
 - **Crash recovery**: unsaved work comes back after a crash.
 - **Three themes**: Classic Light, Classic Dark, and Occult.
 
+[COMPARISON.md](COMPARISON.md) sets it beside Windows 11 Paint, feature by feature.
+
 ## Getting it
 
 Download one of these from [Releases](https://github.com/Ikkoru/paintSimple/releases); the [CHANGELOG](CHANGELOG.md) says what changed in each. Both need 64-bit Windows, neither needs administrator rights.

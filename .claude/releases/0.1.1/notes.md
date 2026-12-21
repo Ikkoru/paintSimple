@@ -2,9 +2,7 @@ A small update: the colour box can now stand in the tool box.
 
 ## What's new
 
-- **View > Color Box in Tool Box** moves the colour box to the bottom of the tool box, turned on its side, so the picture gets more room. Where your screen has room for it, it starts that way, also when you update from 0.1.0; click it again to put the colour box back at the bottom.
-
-The [CHANGELOG](https://github.com/Ikkoru/paintSimple/blob/v0.1.1/CHANGELOG.md) lists every change.
+- **View > Color Box in Tool Box** moves the colour box from the bottom of the window to the bottom of the tool box, turned on its side, so the picture gets more room. Where your screen has room for it, it starts that way, also when you update from 0.1.0; click it again to put the colour box back at the bottom. The [CHANGELOG](https://github.com/Ikkoru/paintSimple/blob/v0.1.1/CHANGELOG.md) lists every change.
 
 ## Downloads
 

@@ -24,7 +24,7 @@ It keeps classic Paint's behaviour, but with features Paint 98 never had:
 
 ## Getting it
 
-Download one of these from [Releases](https://github.com/Ikkoru/paintSimple/releases). Both need 64-bit Windows, neither needs administrator rights.
+Download one of these from [Releases](https://github.com/Ikkoru/paintSimple/releases); the [CHANGELOG](CHANGELOG.md) says what changed in each. Both need 64-bit Windows, neither needs administrator rights.
 
 - **`paintSimple-…-setup.exe`** installs it for your account, with a Start menu entry. Remove it under Settings > Apps > Installed apps.
 - **`paintSimple-…-portable.zip`** needs no installing: unzip it anywhere and start `paintSimple.exe`. It keeps its settings in the `data` folder beside it, so you can carry it on a USB stick.

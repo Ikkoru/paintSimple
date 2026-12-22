@@ -5,6 +5,8 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 
 ## Unreleased
 
+## [0.1.2] - 2026-12-22 - Zoom keys
+
 ### Added
 
 - **Zoom keys**: Ctrl+= and Ctrl+- zoom in and out, as do the keypad's + and -, with or without Ctrl. The + and - keys beside Backspace still resize brushes and selections.
@@ -20,5 +22,6 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 
 Classic Paint with the Windows 98 look, as a native Windows 11 program: Paint's tools, menus and shortcuts, plus transparency, Ctrl+wheel zoom, panning, resizing from all eight canvas handles, vertical text, crash recovery and three themes. The [README as released](https://github.com/Ikkoru/paintSimple/blob/v0.1.0/README.md) lists everything.
 
+[0.1.2]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.1.0

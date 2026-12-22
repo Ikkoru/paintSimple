@@ -1,6 +1,6 @@
 # Plan: a native classic Paint for Windows
 
-Status: milestones 1 to 8 done; the latest release on GitHub is 0.1.1 ([CHANGELOG.md](CHANGELOG.md)). The evidence behind each decision is in [research/](research/): [foundations.md](research/foundations.md) (what to start from), [jspaint-map.md](research/jspaint-map.md) (jspaint's code and features, with `file:line` references), [languages.md](research/languages.md) (language and GUI stack, start-up measured on this PC) and [performance.md](research/performance.md) (input, drawing, presentation, measurement).
+Status: milestones 1 to 8 done; the latest release on GitHub is 0.1.2 ([CHANGELOG.md](CHANGELOG.md)). The evidence behind each decision is in [research/](research/): [foundations.md](research/foundations.md) (what to start from), [jspaint-map.md](research/jspaint-map.md) (jspaint's code and features, with `file:line` references), [languages.md](research/languages.md) (language and GUI stack, start-up measured on this PC) and [performance.md](research/performance.md) (input, drawing, presentation, measurement).
 
 ## Goal
 

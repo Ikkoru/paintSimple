@@ -40,6 +40,15 @@ view's pixels and the window's rectangles:
 - Panning: a middle-drag and a left drag with Space held move the
   stroke by the drag and draw nothing; with Space released a left drag
   draws.
+- Fullscreen Image: the wheel, a middle-drag and Space with a left drag
+  scroll a picture larger than the monitor and leave it open, a click
+  closes it.
+- Zooming by keys: Ctrl+=, Ctrl++ (Ctrl+Shift+=), Ctrl+- and the
+  keypad's + and -, with Ctrl or without, step the canvas's zoom, except
+  that a text box takes the keypad's keys; in Fullscreen Image they,
+  Ctrl+PgDn, Ctrl+PgUp and Ctrl+wheel zoom the picture and leave it
+  open, Ctrl+wheel keeping the pixel under the pointer, and another key
+  closes it.
 
 Prints PASS or FAIL per check and exits 1 on a failure.
 """
@@ -553,10 +562,118 @@ def view_bitmap_scrolls(run):
         u32.PostMessageW(bm, WM_ACTIVATE, WA_INACTIVE, 0)
         time.sleep(0.4)
         run.check("Losing the activation leaves it open", u32.IsWindow(bm))
+        # Ctrl+wheel on the stroke's first pixel zooms in about it: the
+        # pixel stays under the pointer.
+        p = first_ink()
+        l, t, _, _ = window_rect(bm)
+        u32.PostMessageW(bm, WM_MOUSEWHEEL, (120 << 16) | 0x0008, lparam(l + p[0], t + p[1]))
+        time.sleep(0.4)
+        q = first_ink()
+        run.check("Ctrl+wheel zooms it about the pointer", q == p, f"stroke at {p} -> {q}")
         u32.PostMessageW(bm, WM_LBUTTONDOWN, MK_LBUTTON, lparam(10, 10))
         u32.PostMessageW(bm, WM_LBUTTONUP, 0, lparam(10, 10))
         time.sleep(0.4)
         run.check("A click closes it", not u32.IsWindow(bm))
+    finally:
+        app.close()
+
+
+def white_run(img):
+    """The white picture's on-screen width and left edge: the longest run
+    of white along the capture's middle row."""
+    img = img.convert("RGB")
+    w, h = img.size
+    best, start, left = 0, None, None
+    for x in range(w + 1):
+        white = x < w and img.getpixel((x, h // 2)) == WHITE
+        if white and start is None:
+            start = x
+        elif not white and start is not None:
+            if x - start > best:
+                best, left = x - start, start
+            start = None
+    return best, left
+
+
+def zoom_keys(run):
+    """Ctrl+=, Ctrl++ and Ctrl+- step the canvas's zoom along Ctrl+wheel's
+    ladder; in Fullscreen Image the zoom keys and Ctrl+wheel zoom the
+    picture and leave it open."""
+    VK_OEM_PLUS, VK_OEM_MINUS, VK_ADD, VK_SUBTRACT, VK_PRIOR, VK_NEXT = 0xBB, 0xBD, 0x6B, 0x6D, 0x21, 0x22
+    WM_MOUSEWHEEL, MK_CONTROL = 0x020A, 0x0008
+    BITMAP = "paintSimple.ViewBitmap"
+    W = 200
+    app = App(run.exe, monitor=run.monitor, args=("--size", f"{W}x100"))
+    try:
+        s = app.scale
+
+        def canvas():
+            return white_run(app.capture(view_only=True))[0]
+
+        # The ladder's steps around 100%: 83, 100, 119, 142 (paint-core's
+        # view.rs). A width is round(W * pct / 100) at the UI scale.
+        def at(pct):
+            return round(W * s * pct / 100)
+
+        run.check("The canvas starts at 100%", canvas() == at(100), f"{canvas()}, want {at(100)}")
+        steps = (
+            ("Ctrl+=", VK_OEM_PLUS, False, 119),
+            ("Ctrl++", VK_OEM_PLUS, True, 142),
+            ("Ctrl+-", VK_OEM_MINUS, False, 119),
+            ("Ctrl+- on the keypad", VK_SUBTRACT, False, 100),
+        )
+        for name, vk, shift, pct in steps:
+            app.key(vk, ctrl=True, shift=shift)
+            run.check(f"{name} zooms the canvas to {pct}%", canvas() == at(pct), f"{canvas()}, want {at(pct)}")
+        app.key(VK_ADD)
+        run.check("The keypad's + zooms the canvas to 119%", canvas() == at(119), f"{canvas()}, want {at(119)}")
+        app.key(VK_SUBTRACT)
+        run.check("The keypad's - zooms the canvas to 100%", canvas() == at(100), f"{canvas()}, want {at(100)}")
+        # In a text box the keypad's keys type: the zoom stays.
+        app.pick_tool("text")
+        app.stroke([(20, 20), (150, 70)])
+        app.key(VK_ADD)
+        run.check("In a text box the keypad's + does not zoom", canvas() == at(100), f"{canvas()}, want {at(100)}")
+        app.key(VK_ESCAPE)
+        app.pick_tool("pencil")
+
+        app.key(ord("F"), ctrl=True)
+        bm = app.wait_window(BITMAP)
+
+        # Fullscreen Image shows the picture unscaled, at the screen's
+        # pixels, whatever the UI scale.
+        def picture():
+            # A key that closed it reads as no picture.
+            return white_run(capture_window(bm)) if u32.IsWindow(bm) else (0, None)
+
+        def width():
+            return picture()[0]
+
+        def wide(pct):
+            return round(W * pct / 100)
+
+        run.check("Fullscreen Image starts at 100%", width() == wide(100), f"{width()}, want {wide(100)}")
+        for name, vk, ctrl, pct in (("Ctrl+=", VK_OEM_PLUS, True, 119), ("Ctrl+-", VK_OEM_MINUS, True, 100),
+                                    ("Ctrl+-", VK_OEM_MINUS, True, 83), ("the keypad's +", VK_ADD, False, 100),
+                                    ("the keypad's -", VK_SUBTRACT, False, 83), ("Ctrl+PgDn", VK_NEXT, True, 400),
+                                    ("Ctrl+PgUp", VK_PRIOR, True, 100)):
+            app.key(vk, ctrl=ctrl)
+            run.check(f"In Fullscreen Image {name} zooms to {pct}% and leaves it open",
+                      width() == wide(pct) and bool(u32.IsWindow(bm)), f"{width()}, want {wide(pct)}")
+
+        # A picture that fits stays centred, so where the pointer is does
+        # not show here; view_bitmap_scrolls checks the anchor.
+        l, t, r, b = window_rect(bm)
+        middle = lparam((l + r) // 2, (t + b) // 2)
+        u32.PostMessageW(bm, WM_MOUSEWHEEL, (120 << 16) | MK_CONTROL, middle)
+        time.sleep(0.4)
+        run.check("In Fullscreen Image Ctrl+wheel up zooms in", width() == wide(119), f"{width()}, want {wide(119)}")
+        u32.PostMessageW(bm, WM_MOUSEWHEEL, (((-120) & 0xFFFF) << 16) | MK_CONTROL, middle)
+        time.sleep(0.4)
+        run.check("Ctrl+wheel down zooms out", width() == wide(100), f"{width()}, want {wide(100)}")
+        app.key(ord("A"))
+        run.check("Another key closes it", not u32.IsWindow(bm))
+        run.check("The canvas keeps its own zoom", canvas() == at(100), f"{canvas()}, want {at(100)}")
     finally:
         app.close()
 
@@ -764,7 +881,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, zoom_keys, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

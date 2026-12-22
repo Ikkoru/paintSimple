@@ -65,6 +65,11 @@ pub enum Command {
     // Keyboard only: jspaint's Ctrl+, and Ctrl+., and Ctrl+[ and Ctrl+].
     RotateLeft,
     RotateRight,
+    // Keyboard only: Ctrl+= (or Ctrl++) and Ctrl+-, as in browsers, and
+    // the keypad's + and -, with or without Ctrl: one step of
+    // Ctrl+wheel's zoom ladder about the view's middle.
+    ZoomIn,
+    ZoomOut,
 }
 
 /// One entry of a menu.
@@ -246,6 +251,11 @@ const VK_INSERT: u16 = 0x2D;
 const VK_DELETE: u16 = 0x2E;
 const VK_F4: u16 = 0x73;
 const VK_F11: u16 = 0x7A;
+const VK_ADD: u16 = 0x6B;
+const VK_SUBTRACT: u16 = 0x6D;
+/// The key with + on it, whatever the layout: = and + on a US keyboard.
+const VK_OEM_PLUS: u16 = 0xBB;
+const VK_OEM_MINUS: u16 = 0xBD;
 const VK_OEM_COMMA: u16 = 0xBC;
 const VK_OEM_PERIOD: u16 = 0xBE;
 const VK_OEM_4: u16 = 0xDB;
@@ -280,9 +290,13 @@ pub fn accelerator(vk: u16, m: KeyMods) -> Option<Command> {
             VK_INSERT => Command::Copy,
             VK_OEM_COMMA | VK_OEM_4 => Command::RotateLeft,
             VK_OEM_PERIOD | VK_OEM_6 => Command::RotateRight,
+            VK_OEM_PLUS | VK_ADD => Command::ZoomIn,
+            VK_OEM_MINUS | VK_SUBTRACT => Command::ZoomOut,
             _ => return None,
         },
         (true, true, false) => match vk {
+            // Ctrl++ where + is Shift+=.
+            VK_OEM_PLUS => Command::ZoomIn,
             _ if letter(b'S') => Command::SaveAs,
             _ if letter(b'Z') => Command::Repeat,
             _ if letter(b'Y') => Command::History,
@@ -295,6 +309,8 @@ pub fn accelerator(vk: u16, m: KeyMods) -> Option<Command> {
             _ => return None,
         },
         (false, false, false) => match vk {
+            VK_ADD => Command::ZoomIn,
+            VK_SUBTRACT => Command::ZoomOut,
             VK_F4 => Command::Repeat,
             VK_F11 => Command::Fullscreen,
             _ => return None,
@@ -387,6 +403,23 @@ mod tests {
             }
             assert_eq!(accelerator(key(k), m), Some(command), "{shortcut}");
         }
+    }
+
+    #[test]
+    fn ctrl_plus_and_minus_zoom() {
+        let ctrl = KeyMods { ctrl: true, ..KeyMods::default() };
+        let ctrl_shift = KeyMods { shift: true, ..ctrl };
+        assert_eq!(accelerator(VK_OEM_PLUS, ctrl), Some(Command::ZoomIn));
+        assert_eq!(accelerator(VK_OEM_PLUS, ctrl_shift), Some(Command::ZoomIn));
+        assert_eq!(accelerator(VK_ADD, ctrl), Some(Command::ZoomIn));
+        assert_eq!(accelerator(VK_OEM_MINUS, ctrl), Some(Command::ZoomOut));
+        assert_eq!(accelerator(VK_SUBTRACT, ctrl), Some(Command::ZoomOut));
+        // Without Ctrl the keypad's zoom too; the main row's size the
+        // brush, as the editor's keys.
+        assert_eq!(accelerator(VK_ADD, KeyMods::default()), Some(Command::ZoomIn));
+        assert_eq!(accelerator(VK_SUBTRACT, KeyMods::default()), Some(Command::ZoomOut));
+        assert_eq!(accelerator(VK_OEM_PLUS, KeyMods::default()), None);
+        assert_eq!(accelerator(VK_OEM_MINUS, KeyMods::default()), None);
     }
 
     #[test]

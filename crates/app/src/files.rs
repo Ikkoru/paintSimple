@@ -344,6 +344,8 @@ pub fn allowed_while_busy(c: Command) -> bool {
             | Command::TextToolbar
             | Command::ZoomNormal
             | Command::ZoomLarge
+            | Command::ZoomIn
+            | Command::ZoomOut
             | Command::ZoomToWindow
             | Command::ZoomCustom
             | Command::ShowGrid

@@ -5,6 +5,11 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 
 ## Unreleased
 
+### Added
+
+- **Zoom keys**: Ctrl+= and Ctrl+- zoom in and out, as do the keypad's + and -, with or without Ctrl. The + and - keys beside Backspace still resize brushes and selections.
+- **Zooming in View > Fullscreen Image**: Ctrl+wheel, the zoom keys, Ctrl+PgUp (100%) and Ctrl+PgDn (400%) zoom the picture instead of closing it.
+
 ## [0.1.1] - 2026-12-21 - Color Box in Tool Box
 
 ### Added

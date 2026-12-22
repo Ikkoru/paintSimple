@@ -1116,8 +1116,13 @@ fn on_key(wp: WPARAM, alt: bool) -> bool {
                 VK_DOWN => Key::Down,
                 VK_HOME => Key::Home,
                 VK_END => Key::End,
-                VK_ADD | VK_OEM_PLUS => Key::Plus,
-                VK_SUBTRACT | VK_OEM_MINUS => Key::Minus,
+                VK_OEM_PLUS => Key::Plus,
+                VK_OEM_MINUS => Key::Minus,
+                // The keypad's + and - zoom (`commands::accelerator`),
+                // but a text box takes them, so the characters they type
+                // arrive.
+                VK_ADD if ed.has_text_box() => Key::Plus,
+                VK_SUBTRACT if ed.has_text_box() => Key::Minus,
                 _ => return None,
             };
             let mods = Mods { shift: m.shift, ctrl: false, alt: false };
@@ -1225,6 +1230,16 @@ pub(crate) fn editor_do(f: impl FnOnce(&mut Editor, &mut View) -> Response) {
 /// `set_magnification` does.
 pub(crate) fn set_zoom(pct: u32) {
     with_app(|a| a.view.zoom_at(pct, 0, 0));
+    zoomed();
+}
+
+/// Ctrl+= and Ctrl+-: `steps` along Ctrl+wheel's ladder about the
+/// middle of the view, where no pointer says where to zoom.
+fn zoom_step(steps: i32) {
+    with_app(|a| {
+        let (cx, cy) = (a.view.viewport_w / 2, a.view.viewport_h / 2);
+        a.view.zoom_at(View::ladder_step(a.view.zoom_pct, steps), cx, cy);
+    });
     zoomed();
 }
 
@@ -1432,6 +1447,8 @@ pub(crate) fn run_command(c: Command) {
         Command::Fullscreen => set_parts(Parts { fullscreen: !parts().fullscreen, ..parts() }),
         Command::ZoomNormal => set_zoom(100),
         Command::ZoomLarge => set_zoom(400),
+        Command::ZoomIn => zoom_step(1),
+        Command::ZoomOut => zoom_step(-1),
         Command::ZoomToWindow => {
             with_app(|a| fit(&mut a.view, &a.scroll));
             zoomed();
@@ -1622,7 +1639,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             menu::cancel();
             return default();
         }
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if screen::bitmap_wheel(wp, msg == WM_MOUSEHWHEEL) => {}
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if screen::bitmap_wheel(wp, lp, msg == WM_MOUSEHWHEEL) => {}
         WM_MOUSEWHEEL => on_wheel(wp, lp, false),
         WM_MOUSEHWHEEL => on_wheel(wp, lp, true),
         WM_DPICHANGED => on_dpi_changed(wp, lp),

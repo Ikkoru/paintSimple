@@ -12,7 +12,7 @@ Made to be the program you reach for when in need of a **fast crop or edit**, si
 It keeps classic Paint's behaviour, but with features Paint 98 never had:
 
 - **Transparency**.
-- **Zoom with Ctrl+wheel**, Zoom To Window, and 100% Size buttons in the tool box.
+- **Zoom with Ctrl+wheel**, Ctrl+= and Ctrl+-, or the keypad's + and -, also in Fullscreen Image; Zoom To Window and 100% Size buttons in the tool box.
 - **Panning** by holding middle mouse button, or Space and left mouse button and dragging.
 - **All eight canvas handles**: resize the picture by dragging with the mouse, top and left sides included. A handle stays in the center of its side even at high zoom levels.
 - **The colour under the pointer** in the status bar, as `#RRGGBB`.

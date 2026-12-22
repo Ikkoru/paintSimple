@@ -10,22 +10,27 @@
 //! monitor, over the theme's desktop colour as jspaint draws it, until a
 //! key (not a held key's repeats, nor Space or a modifier) or a click. It shows the
 //! picture as composed, a floating selection in place, without marks.
-//! A picture larger than the monitor scrolls as the canvas does: the
-//! wheel, Shift+wheel and the tilt wheel, a middle-button drag, or a left
-//! drag with Space held; a pan that never moved is a click.
+//! It zooms as the canvas does: Ctrl+wheel at the pointer, and the zoom
+//! shortcuts (Ctrl+=, Ctrl+-, the keypad's + and -, Ctrl+PgUp,
+//! Ctrl+PgDn) about the middle, which therefore do not close it. A picture larger than the monitor
+//! scrolls as the canvas does: the wheel, Shift+wheel and the tilt wheel,
+//! a middle-button drag, or a left drag with Space held; a pan that never
+//! moved is a click.
 
 use std::cell::RefCell;
 
 use paint_core::render::{Scene, ViewColors};
 use paint_core::{Editor, Rect, View};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
+    ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+    GetCapture, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
@@ -38,6 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::commands::{self, Command, KeyMods};
 use crate::gdi::GdiPresenter;
 use crate::ui;
 
@@ -158,6 +164,8 @@ struct Bitmap {
     pan: Option<((i32, i32), bool)>,
     /// Wheel travel not yet a whole pixel, in 1/120 notch units.
     wheel: (i32, i32),
+    /// Ctrl+wheel travel not yet a whole zoom step, in 1/120 notches.
+    zoom_acc: i32,
 }
 
 fn with_bitmap<R>(f: impl FnOnce(&mut Bitmap) -> R) -> Option<R> {
@@ -181,11 +189,49 @@ fn scroll(dx: i32, dy: i32) -> bool {
     moved
 }
 
-/// A wheel notch while View Bitmap shows: scrolls it, as `ui`'s wheel
-/// scrolls the canvas. Returns whether it took the message.
-pub fn bitmap_wheel(wp: WPARAM, horizontal: bool) -> bool {
+/// Zooms the picture to `pct(current zoom)` about client point `at`, or
+/// about the middle of the screen, repainting when it changed.
+fn zoom(pct: impl FnOnce(u32) -> u32, at: Option<(i32, i32)>) {
+    let Some((hwnd, changed)) = with_bitmap(|b| {
+        let v = &mut b.view;
+        let before = (v.zoom_pct, v.scroll_x, v.scroll_y);
+        let (x, y) = at.unwrap_or((v.viewport_w / 2, v.viewport_h / 2));
+        v.zoom_at(pct(v.zoom_pct), x, y);
+        (b.hwnd, before != (v.zoom_pct, v.scroll_x, v.scroll_y))
+    }) else {
+        return;
+    };
+    if changed {
+        // SAFETY: our own window.
+        let _ = unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false) };
+    }
+}
+
+/// A wheel notch while View Bitmap shows: zooms it with Ctrl, otherwise
+/// scrolls it, as `ui`'s wheel does the canvas. `lp` holds the pointer
+/// in screen coordinates. Returns whether it took the message.
+pub fn bitmap_wheel(wp: WPARAM, lp: LPARAM, horizontal: bool) -> bool {
     let delta = (wp.0 >> 16) as u16 as i16 as i32;
     let shift = wp.0 & 0x0004 != 0;
+    let ctrl = wp.0 & 0x0008 != 0;
+    if ctrl && !horizontal {
+        let Some((hwnd, steps, (w, h))) = with_bitmap(|b| {
+            b.zoom_acc += delta;
+            let steps = b.zoom_acc / 120;
+            b.zoom_acc -= steps * 120;
+            (b.hwnd, steps, (b.view.viewport_w, b.view.viewport_h))
+        }) else {
+            return false;
+        };
+        let mut pt = POINT { x: client_point(lp).0, y: client_point(lp).1 };
+        // SAFETY: our own window; `pt` is a local.
+        let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+        let at = (pt.x >= 0 && pt.y >= 0 && pt.x < w && pt.y < h).then_some((pt.x, pt.y));
+        if steps != 0 {
+            zoom(|z| View::ladder_step(z, steps), at);
+        }
+        return true;
+    }
     let along_x = horizontal || shift;
     let Some((dx, dy)) = with_bitmap(|b| {
         let len = if along_x { b.view.viewport_w } else { b.view.viewport_h };
@@ -215,15 +261,35 @@ fn pan_start(hwnd: HWND, at: (i32, i32)) {
     ui::pan_cursor();
 }
 
+/// The zoom a zoom shortcut gives from `pct`, for key `vk` with the
+/// modifiers held: the canvas's own shortcuts (`commands::accelerator`).
+fn zoom_key(vk: u16, alt: bool, pct: u32) -> Option<u32> {
+    // SAFETY: reads this thread's keyboard state; no side effects.
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
+    let m = KeyMods { ctrl: down(VK_CONTROL), shift: down(VK_SHIFT), alt };
+    Some(match commands::accelerator(vk, m)? {
+        Command::ZoomIn => View::ladder_step(pct, 1),
+        Command::ZoomOut => View::ladder_step(pct, -1),
+        Command::ZoomNormal => 100,
+        Command::ZoomLarge => 400,
+        _ => return None,
+    })
+}
+
 /// A key while View Bitmap shows, in its window or the main one: Space
-/// readies a pan, Shift, Ctrl, Alt and Windows do nothing (Shift+wheel
-/// scrolls), any other key (but a held key's repeats) closes it.
+/// readies a pan, the zoom shortcuts zoom (held, they repeat), Shift,
+/// Ctrl, Alt and Windows do nothing (Shift+wheel scrolls, Ctrl+wheel
+/// zooms), any other key (but a held key's repeats) closes it.
 fn key(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
     let vk = wp.0 as u16;
     let space = vk == VK_SPACE.0;
     let modifier = [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| k.0 == vk);
+    let pct = with_bitmap(|b| b.view.zoom_pct).unwrap_or(100);
     match msg {
         _ if modifier => {}
+        WM_KEYDOWN | WM_SYSKEYDOWN if let Some(z) = zoom_key(vk, msg == WM_SYSKEYDOWN, pct) => {
+            zoom(|_| z, None);
+        }
         WM_KEYDOWN if space => {
             with_bitmap(|b| b.space = true);
             ui::pan_cursor();
@@ -310,8 +376,16 @@ pub fn view_bitmap(main: HWND, background: u32) {
     };
     let view = bitmap_view(iw, ih, w, h);
     BITMAP.with(|b| {
-        *b.borrow_mut() =
-            Some(Bitmap { hwnd, view, background, gdi: GdiPresenter::new(), space: false, pan: None, wheel: (0, 0) });
+        *b.borrow_mut() = Some(Bitmap {
+            hwnd,
+            view,
+            background,
+            gdi: GdiPresenter::new(),
+            space: false,
+            pan: None,
+            wheel: (0, 0),
+            zoom_acc: 0,
+        });
     });
     // SAFETY: no arguments.
     let active = unsafe { GetForegroundWindow() } == main;
@@ -370,7 +444,7 @@ extern "system" fn bitmap_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             key(msg, wp, lp);
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            bitmap_wheel(wp, msg == WM_MOUSEHWHEEL);
+            bitmap_wheel(wp, lp, msg == WM_MOUSEHWHEEL);
         }
         WM_SETCURSOR if with_bitmap(|b| b.space || b.pan.is_some()) == Some(true) => {
             ui::pan_cursor();

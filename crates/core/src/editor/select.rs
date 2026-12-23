@@ -535,31 +535,38 @@ impl Editor {
     /// Edit > Paste: a `w` x `h` image (`pixels` row after row) floats at
     /// the top-left of what `view` shows, chosen with the Select tool.
     ///
-    /// With `enlarge`, a canvas smaller than the pasted image first grows
-    /// to hold it, at most to what the editor takes, the new area in the
-    /// background colour (transparent in a transparent document). The
-    /// canvas and the selection change in one step, so one undo goes back
-    /// to before the paste; jspaint makes two ("Enlarge Canvas For
-    /// Paste"). Asking whether to enlarge is the caller's.
-    pub fn paste(&mut self, view: &View, w: u32, h: u32, pixels: Vec<u32>, enlarge: bool) -> Response {
+    /// An empty canvas ([`empty_color`](Self::empty_color)) takes the
+    /// image's size, and any other one smaller than the image grows to
+    /// hold it, the new area in the background colour (transparent in a
+    /// transparent document); the image then lies wholly on the canvas. A
+    /// canvas that would be larger than the editor takes stays as it is.
+    /// The canvas and the selection change in one step, so one undo goes
+    /// back to before the paste; jspaint asks first and makes two ("Enlarge
+    /// Canvas For Paste").
+    pub fn paste(&mut self, view: &View, w: u32, h: u32, pixels: Vec<u32>) -> Response {
         assert!(w > 0 && h > 0 && pixels.len() == w as usize * h as usize, "a pixel for each of w x h");
         let mut r = self.commit_pending();
         r.merge(self.select_tool(ToolId::Select));
         let old = (self.doc.width(), self.doc.height());
-        let mut new = if enlarge { (old.0.max(w), old.1.max(h)) } else { old };
+        let empty = self.empty_color();
+        let mut new = if empty.is_some() { (w, h) } else { (old.0.max(w), old.1.max(h)) };
         if i64::from(new.0) * i64::from(new.1) > MAX_PIXELS {
             new = old;
         }
-        // Where the view scrolls to once the canvas has grown.
+        // Where the view scrolls to once the canvas has its size.
         let mut view = *view;
         (view.image_w, view.image_h) = (new.0 as i32, new.1 as i32);
         view.clamp_scroll();
-        let (x, y) = view_top_left(&view);
+        let (mut x, mut y) = view_top_left(&view);
+        if new != old {
+            x = x.min((new.0 - w) as i32);
+            y = y.min((new.1 - h) as i32);
+        }
         let n = pixels.len();
         let image = Image { w: w as i32, h: h as i32, pixels, mask: vec![true; n] };
         self.select.floating = Some(Floating { image: Arc::new(image), x, y, home: None });
         if new != old {
-            let fill = self.erase_color();
+            let fill = empty.unwrap_or_else(|| self.erase_color());
             let op = ImageOp::ResizeCanvas { width: new.0, height: new.1, dx: 0, dy: 0, fill };
             let meta = self.snapshot();
             let id = self.history.apply(&mut self.doc, op, PASTE, meta);
@@ -571,6 +578,16 @@ impl Editor {
             record(self, PASTE, |_| false);
         }
         self.finish(r)
+    }
+
+    /// The colour of an empty canvas: every pixel the colour a blank
+    /// picture has (white without one, see
+    /// [`set_blank`](Self::set_blank)), or every pixel transparent. `None`
+    /// for a canvas that holds anything else.
+    fn empty_color(&self) -> Option<u32> {
+        let blank = self.blank.unwrap_or(0xFFFF_FFFF);
+        let pixels = self.doc.pixels();
+        if pixels.iter().all(|&p| p == blank) { Some(blank) } else { pixels.iter().all(|&p| p >> 24 == 0).then_some(0) }
     }
 }
 
@@ -1620,7 +1637,7 @@ mod tests {
         let _ = t.ed.redo();
         assert_eq!(floating(&t), Some(Rect::new(0, 0, 10, 10)));
         let view = t.view;
-        let _ = t.ed.paste(&view, 2, 1, vec![RED, BLACK], false);
+        let _ = t.ed.paste(&view, 2, 1, vec![RED, BLACK]);
         assert_eq!((name(&t), floating(&t)), ("Paste", Some(Rect::new(0, 0, 2, 1))));
         let _ = t.ed.undo();
         assert_eq!(floating(&t), None);
@@ -1701,7 +1718,7 @@ mod tests {
         let mut t = numbered(40, 40);
         let _ = t.ed.select_tool(ToolId::Pencil);
         let view = t.view;
-        let _ = t.ed.paste(&view, 2, 2, vec![RED, BLACK, BLACK, RED], false);
+        let _ = t.ed.paste(&view, 2, 2, vec![RED, BLACK, BLACK, RED]);
         assert_eq!(t.ed.tool(), ToolId::Select);
         assert_eq!(floating(&t), Some(Rect::new(0, 0, 2, 2)));
         assert_eq!((name(&t), soft(&t)), ("Paste", true));
@@ -1711,7 +1728,7 @@ mod tests {
         view.zoom_pct = 200;
         view.scroll_x = 10;
         view.scroll_y = 11;
-        let _ = t.ed.paste(&view, 1, 1, vec![RED], false);
+        let _ = t.ed.paste(&view, 1, 1, vec![RED]);
         assert_eq!(floating(&t), Some(Rect::new(5, 6, 1, 1)));
         assert_eq!((t.px(0, 0), t.px(1, 0)), (RED, BLACK), "the first paste was put down");
     }
@@ -1726,7 +1743,7 @@ mod tests {
         let before = (t.ed.doc.width(), t.ed.doc.height(), t.ed.doc.pixels().to_vec());
         let steps = t.ed.history().node_count();
         let view = t.view;
-        let _ = t.ed.paste(&view, 6, 2, vec![RED; 12], true);
+        let _ = t.ed.paste(&view, 6, 2, vec![RED; 12]);
         let pasted = t.ed.doc.pixels().to_vec();
         let check = |t: &Rig, what: &str| {
             assert_eq!((t.ed.doc.width(), t.ed.doc.height()), (6, 3), "{what}");
@@ -1746,6 +1763,85 @@ mod tests {
         let _ = t.ed.commit_pending();
         let _ = t.ed.undo();
         assert_eq!((t.ed.doc.width(), t.ed.doc.height(), t.ed.doc.pixels().to_vec()), before);
+    }
+
+    #[test]
+    fn a_paste_on_an_empty_canvas_gives_it_the_pictures_size() {
+        let size = |t: &Rig| (t.ed.doc.width(), t.ed.doc.height());
+        // Smaller both ways, larger both ways, and one of each.
+        for (w, h) in [(3, 2), (20, 30), (20, 2)] {
+            let mut t = Rig::new(10, 8);
+            let _ = t.ed.set_colors(Colors::solid(BLACK, RED, None));
+            // Scrolled at 400%: the picture still lies on the canvas.
+            let mut view = t.view;
+            view.zoom_pct = 400;
+            view.set_viewport(12, 12);
+            view.scroll_x = 20;
+            view.scroll_y = 16;
+            let whole = Rect::new(0, 0, w as i32, h as i32);
+            let _ = t.ed.paste(&view, w, h, vec![RED; (w * h) as usize]);
+            assert_eq!((size(&t), floating(&t)), ((w, h), Some(whole)));
+            assert!(t.ed.doc.pixels().iter().all(|&p| p == WHITE), "blank under it, not the background colour");
+            let back = |t: &Rig| assert_eq!((size(t), t.ed.doc.pixels()), ((10, 8), &[WHITE; 80][..]), "undone");
+            let _ = t.ed.undo();
+            back(&t);
+            let _ = t.ed.redo();
+            assert_eq!((size(&t), floating(&t)), ((w, h), Some(whole)), "redone");
+            // Moved and put down, then undone: the old size, still blank.
+            let _ = key(&mut t, Key::Right);
+            let _ = t.ed.commit_pending();
+            while t.ed.history().can_undo() {
+                let _ = t.ed.undo();
+            }
+            back(&t);
+            let _ = t.ed.redo();
+            // The picture put down, the canvas is no longer empty: it keeps
+            // its size under a smaller one.
+            let view = t.view;
+            let _ = t.ed.paste(&view, 1, 1, vec![BLACK]);
+            assert_eq!(size(&t), (w, h));
+        }
+    }
+
+    #[test]
+    fn an_empty_canvas_is_all_blank_colour_or_all_transparent() {
+        let red = 0xFFFF_0000;
+        let pasted = |blank: Option<u32>, transparent: bool, pixels: Vec<u32>| {
+            let mut t = Rig::new(3, 3);
+            let _ = t.ed.set_blank(blank);
+            let mut doc = Document::new(3, 3, 0);
+            for (i, c) in pixels.into_iter().enumerate() {
+                doc.put(i as i32 % 3, i as i32 / 3, c);
+            }
+            let _ = t.ed.replace_document(doc, transparent);
+            let view = t.view;
+            let _ = t.ed.paste(&view, 2, 2, vec![0xFF12_3456; 4]);
+            (t.ed.doc.width(), t.ed.doc.height())
+        };
+        let one = |c: u32, other: u32| {
+            let mut v = vec![c; 9];
+            v[8] = other;
+            v
+        };
+        assert_eq!(pasted(None, false, vec![WHITE; 9]), (2, 2));
+        assert_eq!(pasted(None, false, one(WHITE, BLACK)), (3, 3), "one pixel drawn");
+        assert_eq!(pasted(None, false, vec![red; 9]), (3, 3), "filled with a colour");
+        assert_eq!(pasted(Some(red), false, vec![red; 9]), (2, 2), "a theme's blank");
+        assert_eq!(pasted(None, true, one(0, 0x00FF_FFFF)), (2, 2), "transparent, whatever colour it hides");
+        assert_eq!(pasted(None, true, one(0, 0x0100_0000)), (3, 3));
+    }
+
+    #[test]
+    fn a_paste_that_enlarges_lies_wholly_on_the_canvas() {
+        let mut t = numbered(40, 10);
+        let mut view = t.view;
+        view.zoom_pct = 400;
+        view.set_viewport(20, 20);
+        view.scroll_x = 1000;
+        view.clamp_scroll();
+        let _ = t.ed.paste(&view, 20, 30, vec![RED; 600]);
+        assert_eq!((t.ed.doc.width(), t.ed.doc.height()), (40, 30));
+        assert_eq!(floating(&t), Some(Rect::new(20, 0, 20, 30)));
     }
 
     #[test]
@@ -1809,7 +1905,7 @@ mod tests {
             let mut t = numbered(4, 4);
             let _ = t.ed.set_options(Options { blend, ..t.ed.options() });
             let view = t.view;
-            let _ = t.ed.paste(&view, 2, 2, picture.clone(), false);
+            let _ = t.ed.paste(&view, 2, 2, picture.clone());
             t
         };
         // Replacing: the picture as it is, its transparent pixel included,

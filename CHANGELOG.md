@@ -5,6 +5,10 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 
 ## Unreleased
 
+### Changed
+
+- **Pasting sizes the canvas without asking**: an empty canvas takes the pasted picture's size, larger or smaller, and any other canvas grows to fit a larger picture. One Undo brings back the old size.
+
 ## [0.1.2] - 2026-12-22 - Zoom keys
 
 ### Added

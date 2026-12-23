@@ -12,7 +12,9 @@ view's pixels and the window's rectangles:
   what is beside it; Custom Zoom's 400% fills the view, and
   the tool box's Normal Size button brings it back to 100%.
 - The thumbnail shows a selection's outline.
-- A paste that enlarges the canvas is undone and redone in one step.
+- A paste sizes the canvas with no message box: an empty one to the
+  picture, larger or smaller, and any other grows to hold it. One undo
+  brings back the canvas as it was, its size included, one redo the paste.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
 - Attributes > Black and white asks for a threshold: the slider's right
@@ -206,26 +208,56 @@ def stretch_method(run):
 
 
 def paste_enlarges(run):
-    """A pasted picture larger than the canvas, undone and redone."""
-    app = App(run.exe, monitor=run.monitor, args=("--size", "60x40"))
-    path = os.path.join(app.data_dir, "pasted.png")
-    Image.new("RGB", (160, 90), (200, 30, 60)).save(path)
-    try:
-        app.pick_tool("select")
-        small = app.capture(view_only=True)
-        app.file(path)
-        app.answer("yes")
-        app.command("paste-from")
-        large = app.capture(view_only=True)
-        app.key(ord("Z"), ctrl=True)
-        undone = app.capture(view_only=True)
-        app.key(ord("Y"), ctrl=True)
-        redone = app.capture(view_only=True)
-        same = lambda a, b: a.tobytes() == b.tobytes()  # noqa: E731
-        run.check("One undo takes back a paste that enlarged the canvas", not same(small, large) and same(small, undone))
-        run.check("One redo brings it back", same(large, redone))
-    finally:
-        app.close()
+    """A paste sizes the canvas without asking, and undo and redo take the
+    size with them."""
+    INK = (200, 30, 60)
+    # The canvas, a stroke on it or not, the picture, the canvas wanted.
+    cases = (
+        ("a larger picture on an empty canvas", (60, 40), False, (160, 90), (160, 90)),
+        ("a smaller picture on an empty canvas", (160, 90), False, (60, 40), (60, 40)),
+        ("a larger picture on a drawn canvas", (60, 40), True, (160, 90), (160, 90)),
+        ("a wider, lower picture on a drawn canvas", (60, 90), True, (160, 40), (160, 90)),
+        ("a smaller picture on a drawn canvas", (160, 90), True, (60, 40), (160, 90)),
+    )
+    same = lambda a, b: a.tobytes() == b.tobytes()  # noqa: E731
+    for name, size, drawn, picture, want in cases:
+        app = App(run.exe, monitor=run.monitor, args=("--size", "%dx%d" % size))
+        path = os.path.join(app.data_dir, "pasted.png")
+        Image.new("RGB", picture, INK).save(path)
+        try:
+            if drawn:
+                app.stroke([(5, 5), (30, 5)])
+            app.pick_tool("select")
+            before = app.capture(view_only=True)
+            app.file(path)
+            app.command("paste-from")
+            pasted = app.capture(view_only=True)
+            run.check(f"Pasting {name} asks nothing", not app.messages(), f"{app.messages()}")
+            app.key(ord("Z"), ctrl=True)
+            undone = app.capture(view_only=True)
+            app.key(ord("Y"), ctrl=True)
+            redone = app.capture(view_only=True)
+            run.check("One undo brings back the canvas and its size", not same(before, pasted) and same(before, undone))
+            run.check("One redo brings the paste back", same(pasted, redone))
+            # Put down by choosing another tool, the picture and the white
+            # around it are the canvas. Along a row and a column a quarter
+            # in, which miss the handles in the middle of the sides.
+            app.pick_tool("pencil")
+            img = app.capture(view_only=True).convert("RGB")
+            x0, y0 = canvas_origin(img, want)
+            canvas = (INK, WHITE)
+            row = [img.getpixel((x0 + x, y0 + want[1] // 4)) in canvas for x in range(-1, want[0] + 1)]
+            col = [img.getpixel((x0 + want[0] // 4, y0 + y)) in canvas for y in range(-1, want[1] + 1)]
+            fits = all(not r[0] and not r[-1] and all(r[1:-1]) for r in (row, col))
+            run.check(f"Pasting {name} gives a {want[0]}x{want[1]} canvas", fits)
+        finally:
+            app.close()
+
+
+def canvas_origin(img, size):
+    """Where the canvas's top left is in the view's capture `img`, for a
+    canvas of `size` that fits it: centred (`View::origin`)."""
+    return (img.width - size[0]) // 2, (img.height - size[1]) // 2
 
 
 def palettes(run):

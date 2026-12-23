@@ -11,7 +11,7 @@
 //! dotted outline shows the canvas the drag would give and the status bar
 //! its size. The release resizes the canvas in one undo step.
 
-use super::{Button, Cursor, Editor, Handle, HandleKind, MAX_PIXELS, Mark, Pointer, Response, ToolId, View};
+use super::{Button, Cursor, Editor, Handle, HandleKind, Mark, Pointer, Response, ToolId, View};
 use crate::render::handle_rects;
 use crate::{ImageOp, Rect};
 
@@ -149,14 +149,14 @@ pub(crate) fn dragging(ed: &Editor) -> bool {
 
 pub(crate) fn drag(ed: &mut Editor, view: &mut View, p: Pointer, r: &mut Response) {
     let (w, h) = (ed.doc.width() as i32, ed.doc.height() as i32);
-    let Some(d) = &mut ed.canvas.drag else { return };
+    let Some(d) = &ed.canvas.drag else { return };
     let rect = d.target(view, p, w, h);
-    let area = |r: Rect| i64::from(r.w) * i64::from(r.h);
-    if area(rect) > MAX_PIXELS && area(rect) > area(d.rect) {
+    if !ed.may_make(rect.w, rect.h, i64::from(d.rect.w) * i64::from(d.rect.h)) {
         // Past the cap the outline stays where it last was; a smaller
         // canvas is always allowed.
         return;
     }
+    let Some(d) = &mut ed.canvas.drag else { return };
     if !d.moved || rect != d.rect {
         d.moved = true;
         d.rect = rect;
@@ -677,22 +677,38 @@ mod tests {
     #[test]
     fn a_drag_stops_at_max_pixels() {
         // 8000 x 1 at 3%: a screen pixel down the bottom handle is about
-        // 33 rows, 8000 x 33 pixels.
+        // 33 rows, 8000 x 33 pixels; the cap is at 33,554 rows.
         let mut t = rig(8000, 1);
         t.view.zoom_pct = 3;
         let (x, y) = at(&t, Handle::Bottom);
         let _ = t.down(x, y, Button::Left);
-        let _ = t.move_to(x, y + 200);
+        let _ = t.move_to(x, y + 1000);
         let (w, h) = t.ed.status_size().expect("dragging");
-        assert!(i64::from(w) * i64::from(h) <= MAX_PIXELS && h > 6000, "{w}x{h} is within the cap");
-        let _ = t.move_to(x, y + 300);
+        assert!(i64::from(w) * i64::from(h) <= MAX_PIXELS && h > 33_000, "{w}x{h} is within the cap");
+        let _ = t.move_to(x, y + 1100);
         assert_eq!(t.ed.status_size(), Some((w, h)), "past it the outline stays");
         let _ = t.move_to(x, y + 100);
         let (_, smaller) = t.ed.status_size().expect("dragging");
         assert!(smaller < h, "and follows the pointer back");
-        let _ = t.move_to(x, y + 300);
-        let _ = t.up(x, y + 300, Button::Left);
+        let _ = t.move_to(x, y + 1100);
+        let _ = t.up(x, y + 1100, Button::Left);
         assert_eq!(t.ed.doc().height() as i32, smaller, "the release takes the last size within it");
+    }
+
+    #[test]
+    fn a_drag_stops_where_memory_would_run_out() {
+        let mut t = rig(100, 100);
+        // Enough for 20,000 pixels.
+        t.ed.set_free_memory(|| 400_000);
+        let (x, y) = at(&t, Handle::Bottom);
+        let _ = t.down(x, y, Button::Left);
+        let _ = t.move_to(x, y + 100);
+        assert_eq!(t.ed.status_size(), Some((100, 200)));
+        let _ = t.move_to(x, y + 101);
+        assert_eq!(t.ed.status_size(), Some((100, 200)), "one row more has no room");
+        t.ed.set_free_memory(|| 0);
+        let _ = t.move_to(x, y - 50);
+        assert_eq!(t.ed.status_size(), Some((100, 50)), "a smaller canvas needs none");
     }
 
     #[test]

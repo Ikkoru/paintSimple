@@ -253,6 +253,11 @@ fn write_recovery(node: paint_core::NodeId) {
     let Some((image, transparent)) = ui::with_editor(|ed, _| (snapshot(ed.doc()), ed.is_transparent())) else {
         return;
     };
+    let Some(image) = image else {
+        // As after a failed write: tried again after the next change.
+        with(|s| s.schedule.failed = Some(node));
+        return;
+    };
     let Some((dir, id, lock, path, picture)) = with(|s| {
         let dir = s.recovery_dir.clone()?;
         s.schedule.writing = true;
@@ -724,8 +729,13 @@ fn save_as_then(then: Then) -> bool {
     true
 }
 
-fn snapshot(doc: &Document) -> Pixels {
-    Pixels { width: doc.width(), height: doc.height(), pixels: doc.pixels().to_vec() }
+/// A copy of the picture for a worker; `None` when there is no memory for
+/// it, where `to_vec` would abort the program and lose the picture.
+fn snapshot(doc: &Document) -> Option<Pixels> {
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(doc.pixels().len()).ok()?;
+    pixels.extend_from_slice(doc.pixels());
+    Some(Pixels { width: doc.width(), height: doc.height(), pixels })
 }
 
 /// Writes the picture to `path` as `format` on a worker, then reads the
@@ -733,6 +743,10 @@ fn snapshot(doc: &Document) -> Pixels {
 /// shows what was saved (jspaint's `update_from_saved_file`); then `then`.
 fn start_save(path: PathBuf, format: SaveFormat, then: Then) {
     let Some(image) = ui::with_editor(|ed, _| snapshot(ed.doc())) else { return };
+    let Some(image) = image else {
+        error("There is not enough free memory to save the picture. Close other programs and try again.");
+        return;
+    };
     set_busy(Some(format!("Saving {}...", display(&path))));
     let p = path.clone();
     jobs::spawn(

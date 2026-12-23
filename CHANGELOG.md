@@ -8,6 +8,7 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 ### Changed
 
 - **Pasting sizes the canvas without asking**: an empty canvas takes the pasted picture's size, larger or smaller, and any other canvas grows to fit a larger picture. One Undo brings back the old size. If the canvas would get larger than paintSimple can hold, a warning asks before pasting.
+- **Pictures can be made four times larger**: up to 268 million pixels (16384 x 16384), as large as the pictures paintSimple opens. While too little memory is free for that, the limit is lower.
 
 ## [0.1.2] - 2026-12-22 - Zoom keys
 

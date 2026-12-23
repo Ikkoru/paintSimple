@@ -66,6 +66,8 @@ pub struct Args {
     /// No message box or file dialog shows: `files` answers them from
     /// queues that `WM_COPYDATA` commands fill (see `files::test_command`).
     pub unattended: bool,
+    /// For tests, `--free-memory <MB>`: edits find no more than this free.
+    pub free_memory: u64,
 }
 
 /// jspaint's default canvas size: a new picture's, and Image > Attributes'
@@ -90,6 +92,7 @@ pub fn parse() -> Args {
         explorer: None,
         registry_root: None,
         unattended: false,
+        free_memory: u64::MAX,
     };
     // Paths keep what Windows passed, which need not be valid Unicode;
     // the rest is read as text.
@@ -132,6 +135,9 @@ pub fn parse() -> Args {
             "--timing-log" => a.timing_log = it.next().map(PathBuf::from),
             "--data-dir" => a.data_dir = it.next().map(PathBuf::from),
             "--unattended" => a.unattended = true,
+            "--free-memory" => {
+                a.free_memory = text(it.next()).and_then(|s| s.parse::<u64>().ok()).map_or(u64::MAX, |mb| mb << 20)
+            }
             "--add-to-explorer" => a.explorer = Some(ExplorerEntries::Add),
             "--remove-from-explorer" => a.explorer = Some(ExplorerEntries::Remove),
             "--registry-root" => a.registry_root = text(it.next()),

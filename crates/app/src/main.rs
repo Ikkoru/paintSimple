@@ -45,6 +45,7 @@ use std::sync::{Arc, mpsc};
 use args::Presenter;
 use paint_core::{Document, Editor, View};
 use shared::Shared;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 fn main() {
     timing::mark("main");
@@ -61,6 +62,8 @@ fn main() {
     let mut editor = Editor::new(Document::new(w, h, blank), Box::new(text::GdiText::new()));
     let _ = editor.set_blank(settings.theme_blank.then_some(blank));
     editor.history_mut().set_budget(history_budget());
+    editor.set_free_memory(free_memory);
+    FREE_MEMORY.store(args.free_memory, std::sync::atomic::Ordering::Relaxed);
     if let Some(p) = settings.palette.clone() {
         let _ = editor.set_palette(p);
     }
@@ -85,14 +88,25 @@ fn main() {
     ui::run(shared, args, parts, hwnd_tx);
 }
 
+fn memory_status() -> Option<MEMORYSTATUSEX> {
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: `m` is a local with its length set, as the call requires.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok().map(|()| m)
+}
+
 /// The undo history's cap in bytes: a quarter of the physical memory, or
 /// 1 GiB if Windows does not say. Past it the oldest steps go first.
 fn history_budget() -> usize {
-    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    // SAFETY: `m` is a local with its length set, as the call requires.
-    match unsafe { GlobalMemoryStatusEx(&mut m) } {
-        Ok(()) => usize::try_from(m.ullTotalPhys / 4).unwrap_or(usize::MAX),
-        Err(_) => 1 << 30,
-    }
+    memory_status().map_or(1 << 30, |m| usize::try_from(m.ullTotalPhys / 4).unwrap_or(usize::MAX))
+}
+
+/// `Args::free_memory`.
+static FREE_MEMORY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Bytes the program can still allocate: what Windows can still commit,
+/// the page file included, since passing that is what makes an allocation
+/// fail. (`ullAvailPageFile` is that sum, not the page file alone.)
+fn free_memory() -> u64 {
+    let pretended = FREE_MEMORY.load(std::sync::atomic::Ordering::Relaxed);
+    memory_status().map_or(u64::MAX, |m| m.ullAvailPageFile).min(pretended)
 }

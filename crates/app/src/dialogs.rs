@@ -169,7 +169,15 @@ fn alert_later(hwnd: HWND, text: impl Into<String>, field: u32) -> Action {
 
 /// The message for a result larger than the editor holds.
 fn too_large() -> String {
-    format!("The picture would be too large: paintSimple holds up to {} pixels.", group_digits(MAX_PIXELS))
+    format!("The picture would be too large: {}.", size_limit())
+}
+
+/// The clause that says how large a picture an edit may make at the
+/// moment, and whether the program or free memory sets that.
+pub(crate) fn size_limit() -> String {
+    let max = crate::ui::with_editor(|ed, _| ed.max_pixels()).unwrap_or(MAX_PIXELS);
+    let who = if max < MAX_PIXELS { "the free memory is enough for" } else { "paintSimple holds" };
+    format!("{who} up to {} pixels", group_digits(max))
 }
 
 /// `n` with its thousands separated by commas.
@@ -541,13 +549,14 @@ impl Logic for AttributesLogic {
                         return alert_later(hwnd, "Please enter a size from 1 to 65535 pixels.", field);
                     }
                 }
-                if self.px.0.trunc() * self.px.1.trunc() > MAX_PIXELS as f64 {
+                let (w, h) = (self.px.0.trunc() as u32, self.px.1.trunc() as u32);
+                if crate::ui::with_editor(|ed, _| ed.may_resize(w, h)) == Some(false) {
                     return alert_later(hwnd, too_large(), WIDTH);
                 }
                 UNIT.set(self.unit);
                 self.result = Some(Attributes {
-                    width: self.px.0.trunc() as u32,
-                    height: self.px.1.trunc() as u32,
+                    width: w,
+                    height: h,
                     monochrome: form.checked(MONO),
                     transparent: form.checked(TRANSPARENT),
                 });

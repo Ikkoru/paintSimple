@@ -262,12 +262,22 @@ pub const MAGNIFIER_ZOOMS: [u32; 4] = [100, 200, 600, 800];
 /// uses.
 pub const STROKE_WIDTHS: [u32; 5] = [1, 2, 3, 4, 5];
 
-/// The most pixels a canvas handle or a selection's stretch or `+` may
-/// ask for; past it the canvas outline stays at its last size within it
-/// and the selection keeps its size. jspaint has no limit of its own and
-/// stops at the browser's canvas size; here a drag at a low zoom could
-/// otherwise ask for gigabytes, and a failed allocation aborts.
-pub const MAX_PIXELS: i64 = 1 << 26;
+/// The most pixels an edit may give the canvas or a selection: as many as
+/// a picture read from a file or the clipboard may have, 16384 x 16384.
+/// Past it the canvas outline stays at its last size within it and the
+/// selection keeps its size. [`Editor::max_pixels`] is lower while memory
+/// is short. The code counts an image's pixels in `i32`, which rules out a
+/// limit past 2^30.
+pub const MAX_PIXELS: i64 = crate::dib::MAX_PIXELS as i64;
+
+/// Free memory an edit must find for each pixel of the image it makes. A
+/// stretched canvas takes four copies at 4 bytes a pixel (the document's,
+/// the undo step's, the GPU's and the crash-recovery copy being written)
+/// besides one of the smaller picture it is made from. A selection lifted
+/// takes its image and the layer shown, 5 bytes each with their masks, and
+/// the undo step's copies of what it left. A failed allocation aborts the
+/// program, so edits ask first.
+const BYTES_PER_PIXEL: u64 = 20;
 
 /// What the options area sets, and the sizes `+` and `-` change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,6 +430,15 @@ pub struct Meta {
     pub(crate) text: text::Snapshot,
 }
 
+/// A history for a document just opened or made. The pixels of the
+/// selections its steps keep count towards `budget`.
+pub(crate) fn new_history(doc: &Document, budget: usize) -> History<Meta> {
+    let mut h = History::new(doc, "New", Meta::default());
+    h.set_meta_bytes(|m, parent| m.select.bytes(parent.map(|p| &p.select)));
+    h.set_budget(budget);
+    h
+}
+
 /// Where a press started, and with which button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Press {
@@ -473,6 +492,9 @@ pub struct Editor {
     /// What Clear Image fills an opaque picture with in place of the
     /// background colour: the app's theme colour for a blank picture.
     pub(crate) blank: Option<u32>,
+    /// Bytes of memory the program can still get; see
+    /// [`set_free_memory`](Self::set_free_memory).
+    free_memory: fn() -> u64,
 }
 
 impl Editor {
@@ -480,7 +502,7 @@ impl Editor {
     /// chosen and black on white, as Paint starts. `text` draws the text
     /// tool's text.
     pub fn new(doc: Document, text: Box<dyn TextRenderer>) -> Self {
-        let history = History::new(&doc, "New", Meta::default());
+        let history = new_history(&doc, usize::MAX);
         let view = View::new(doc.width() as i32, doc.height() as i32, 0);
         let mut ed = Self {
             view,
@@ -507,10 +529,39 @@ impl Editor {
             colorbox: colors::State::default(),
             saved: None,
             blank: None,
+            free_memory: || u64::MAX,
         };
         ed.saved = Some(ed.history.root());
         ed.marks = ed.collect_marks();
         ed
+    }
+
+    /// `f` tells how many bytes the program can still allocate. Edits that
+    /// enlarge the canvas or a selection ask it; without one, memory is
+    /// taken to be plentiful.
+    pub fn set_free_memory(&mut self, f: fn() -> u64) {
+        self.free_memory = f;
+    }
+
+    /// The most pixels an edit may give the canvas or a selection at the
+    /// moment: [`MAX_PIXELS`], or fewer where memory is short.
+    pub fn max_pixels(&self) -> i64 {
+        MAX_PIXELS.min(((self.free_memory)() / BYTES_PER_PIXEL).min(i64::MAX as u64) as i64)
+    }
+
+    /// Whether an edit may make a `w` x `h` image of one with `now` pixels.
+    /// One that makes it no larger may, however short memory is.
+    pub(crate) fn may_make(&self, w: i32, h: i32, now: i64) -> bool {
+        let n = i64::from(w) * i64::from(h);
+        n <= MAX_PIXELS && (n <= now || n <= self.max_pixels())
+    }
+
+    /// Whether the canvas may be made `w` x `h`: Image > Attributes.
+    pub fn may_resize(&self, w: u32, h: u32) -> bool {
+        match (i32::try_from(w), i32::try_from(h)) {
+            (Ok(w), Ok(h)) => self.may_make(w, h, self.doc.pixels().len() as i64),
+            _ => false,
+        }
     }
 
     // ---- What the presenters read.

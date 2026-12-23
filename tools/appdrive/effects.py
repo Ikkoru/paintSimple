@@ -15,7 +15,8 @@ view's pixels and the window's rectangles:
 - A paste sizes the canvas with no message box: an empty one to the
   picture, larger or smaller, and any other grows to hold it. One undo
   brings back the canvas as it was, its size included, one redo the paste.
-  Where the canvas would be larger than the program holds, a warning asks:
+  Where the canvas would be larger than the program or the free memory
+  holds, a warning asks:
   No pastes nothing, Yes pastes on the canvas as it is.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
@@ -257,11 +258,18 @@ def paste_enlarges(run):
 
 
 def paste_too_large(run):
-    """A paste the canvas cannot grow to hold is asked about first."""
-    # 8000 x 9000, what both need, is past the 2^26 pixels a canvas may have.
-    app = App(run.exe, monitor=run.monitor, args=("--size", "8000x40"))
+    """A paste the canvas cannot grow to hold is asked about first: past
+    the 2^28 pixels a canvas may have, and past what free memory allows."""
+    too_large(run, 34000, (), "8,000 x 34,000 pixels", "paintSimple holds up to 268,435,456 pixels")
+    # 100 MB at the 20 bytes a pixel that Editor::max_pixels asks for.
+    too_large(run, 9000, ("--free-memory", "100"), "8,000 x 9,000 pixels",
+              "the free memory is enough for up to 5,242,880 pixels")
+
+
+def too_large(run, height, args, size, limit):
+    app = App(run.exe, monitor=run.monitor, args=("--size", "8000x40", *args))
     path = os.path.join(app.data_dir, "tall.png")
-    Image.new("RGB", (40, 9000), (200, 30, 60)).save(path)
+    Image.new("RGB", (40, height), (200, 30, 60)).save(path)
     try:
         app.stroke([(5, 5), (30, 5)])
         app.pick_tool("select")
@@ -272,8 +280,8 @@ def paste_too_large(run):
             app.answer(answer)
             app.command("paste-from")
             new = app.messages()[shown:]
-            run.check(f"A paste too large for the canvas warns, answered {answer}",
-                      len(new) == 1 and "8,000 x 9,000 pixels" in new[0][0], f"{new}")
+            run.check(f"A paste needing {size} warns, answered {answer}",
+                      len(new) == 1 and size in new[0][0] and limit in new[0][0], f"{new}")
             after = app.capture(view_only=True)
             run.check(f"Answered {answer}, it {'pastes' if changes else 'changes nothing'}",
                       (after.tobytes() != before.tobytes()) == changes)

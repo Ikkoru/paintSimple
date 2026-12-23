@@ -20,9 +20,9 @@
 
 use super::resample::{self, Resampling};
 use super::transform::{self, Raster};
-use super::{Colors, Editor, MAX_PIXELS, Meta, Response, select, shapes, text};
+use super::{Colors, Editor, Response, new_history, select, shapes, text};
 use crate::paint::{Painter, Swatch};
-use crate::{Document, History, ImageOp, Sink, Turn};
+use crate::{Document, ImageOp, Sink, Turn};
 
 /// Image > Flip/Rotate's choices.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,7 +148,7 @@ fn flip_rotate_change(op: FlipRotate) -> Option<(String, Change)> {
 }
 
 /// `change` applied to `src`; `None` when the result would pass
-/// [`MAX_PIXELS`]. `fill` is what the corners a rotation leaves take.
+/// [`MAX_PIXELS`](super::MAX_PIXELS). `fill` is what the corners a rotation leaves take.
 fn flip_rotate_raster(src: &Raster, change: Change, fill: Option<Swatch>) -> Option<Raster> {
     Some(match change {
         Change::FlipHorizontal => transform::flip_horizontal(src),
@@ -173,14 +173,13 @@ impl Editor {
     pub fn flip_rotate(&mut self, op: FlipRotate) -> Response {
         let Some((name, change)) = flip_rotate_change(op) else { return Response::default() };
         let mut r = self.cancel_press();
+        if self.flip_rotate_size(op).is_none() {
+            return self.finish(r);
+        }
         if let Some(src) = select::raster(self) {
             if let Some(out) = flip_rotate_raster(&src, change, self.selection_fill()) {
                 select::replace(self, out, &format!("{name} (Selection)"), &mut r);
             }
-            return self.finish(r);
-        }
-        let (w, h) = (self.doc.width() as i32, self.doc.height() as i32);
-        if flip_rotate_size(w, h, change).is_none() {
             return self.finish(r);
         }
         r.merge(self.commit_pending());
@@ -204,7 +203,7 @@ impl Editor {
     pub fn flip_rotate_size(&self, op: FlipRotate) -> Option<(u32, u32)> {
         let (_, change) = flip_rotate_change(op)?;
         let (w, h) = self.target_size();
-        flip_rotate_size(w, h, change).map(|(w, h)| (w as u32, h as u32))
+        self.allowed(flip_rotate_size(w, h, change)?)
     }
 
     /// Image > Stretch/Skew, on the selection or the whole picture, as one
@@ -220,7 +219,10 @@ impl Editor {
         }
         let mut r = self.cancel_press();
         let (w, h) = self.target_size();
-        let Some(warp) = transform::stretch_skew(w, h, s) else { return self.finish(r) };
+        let Some(warp) = transform::stretch_skew(w, h, s).filter(|warp| self.allowed((warp.w, warp.h)).is_some())
+        else {
+            return self.finish(r);
+        };
         let nearest = s.method == Resampling::NearestNeighbor || self.is_monochrome();
         let make = |src: &Raster, fill: Option<Swatch>| {
             if nearest { warp.apply(src, fill) } else { resample::apply(&warp, src, fill, s.method) }
@@ -241,7 +243,7 @@ impl Editor {
     /// takes (a skew near 90 degrees reaches any size).
     pub fn stretch_skew_size(&self, s: StretchSkew) -> Option<(u32, u32)> {
         let (w, h) = self.target_size();
-        transform::stretch_skew(w, h, s.clamped()).map(|warp| (warp.w as u32, warp.h as u32))
+        self.allowed(transform::stretch_skew(w, h, s.clamped()).map(|warp| (warp.w, warp.h))?)
     }
 
     /// Image > Invert Colors, on the selection or the whole picture: red,
@@ -332,8 +334,7 @@ impl Editor {
         let budget = self.history.budget();
         self.doc = Document::new(w, h, to);
         self.doc.mark_all_dirty();
-        self.history = History::new(&self.doc, "New", Meta::default());
-        self.history.set_budget(budget);
+        self.history = new_history(&self.doc, budget);
         self.saved = Some(self.history.root());
         let mut r = Response::default();
         self.picture_changed(&mut r);
@@ -383,7 +384,7 @@ impl Editor {
             r.merge(self.set_monochrome(a.monochrome));
         }
         let (w, h) = (a.width.max(1), a.height.max(1));
-        if (w, h) != (self.doc.width(), self.doc.height()) && u64::from(w) * u64::from(h) <= MAX_PIXELS as u64 {
+        if (w, h) != (self.doc.width(), self.doc.height()) && self.may_resize(w, h) {
             self.cancel_op(&mut r);
             let fill = self.erase_color();
             self.apply_op(ImageOp::ResizeCanvas { width: w, height: h, dx: 0, dy: 0, fill }, "Resize Canvas", &mut r);
@@ -499,8 +500,7 @@ impl Editor {
         let budget = self.history.budget();
         self.doc = doc;
         self.doc.mark_all_dirty();
-        self.history = History::new(&self.doc, "New", Meta::default());
-        self.history.set_budget(budget);
+        self.history = new_history(&self.doc, budget);
         self.saved = Some(self.history.root());
         self.transparent = transparent;
         self.colorbox.converting = None;
@@ -590,10 +590,13 @@ impl Editor {
     /// The size of what the Image menu changes: the floating selection, or
     /// the picture.
     fn target_size(&self) -> (i32, i32) {
-        match select::raster(self) {
-            Some(src) => (src.w, src.h),
-            None => (self.doc.width() as i32, self.doc.height() as i32),
-        }
+        select::size(self).unwrap_or((self.doc.width() as i32, self.doc.height() as i32))
+    }
+
+    /// `size`, where the Image menu may make it of what it changes.
+    fn allowed(&self, (w, h): (i32, i32)) -> Option<(u32, u32)> {
+        let (now_w, now_h) = self.target_size();
+        self.may_make(w, h, i64::from(now_w) * i64::from(now_h)).then_some((w as u32, h as u32))
     }
 
     /// The picture's pixels as an image the transforms take.

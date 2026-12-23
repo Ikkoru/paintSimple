@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use super::transform::{self, Mono, Raster};
 use super::{
-    Button, Cursor, Editor, Handle, HandleKind, Key, Layer, MAX_PIXELS, Mark, MarkStyle, Mods, Pointer, Press,
-    Response, ToolId, View, union,
+    Button, Cursor, Editor, Handle, HandleKind, Key, Layer, Mark, MarkStyle, Mods, Pointer, Press, Response, ToolId,
+    View, union,
 };
 use crate::paint::{Painter, Swatch};
 use crate::render::handle_rects;
@@ -130,6 +130,19 @@ pub(crate) struct Snapshot {
     floating: Option<Floating>,
 }
 
+impl Snapshot {
+    /// Bytes of selection pixels this step keeps alive, not counting an
+    /// image it shares with the step before it, `parent`.
+    pub(crate) fn bytes(&self, parent: Option<&Snapshot>) -> usize {
+        let image = |s: &Snapshot| s.floating.as_ref().map(|f| Arc::clone(&f.image));
+        let Some(own) = image(self) else { return 0 };
+        if parent.and_then(image).is_some_and(|p| Arc::ptr_eq(&p, &own)) {
+            return 0;
+        }
+        own.pixels.capacity() * size_of::<u32>() + own.mask.capacity()
+    }
+}
+
 fn is_select_tool(t: ToolId) -> bool {
     matches!(t, ToolId::Select | ToolId::FreeFormSelect)
 }
@@ -222,7 +235,7 @@ pub(crate) fn up(ed: &mut Editor, _view: &mut View, p: Pointer, _press: Press, r
             }
         }
         Action::Resize { from, to, .. } => {
-            if to != from && i64::from(to.w) * i64::from(to.h) <= MAX_PIXELS {
+            if to != from && ed.may_make(to.w, to.h, i64::from(from.w) * i64::from(from.h)) {
                 stretch_to(ed, to, r);
                 record(ed, RESIZE, |_| false);
             }
@@ -551,7 +564,7 @@ impl Editor {
         let old = (self.doc.width(), self.doc.height());
         let empty = self.empty_color();
         let mut new = if empty.is_some() { (w, h) } else { (old.0.max(w), old.1.max(h)) };
-        if i64::from(new.0) * i64::from(new.1) > MAX_PIXELS {
+        if !self.may_resize(new.0, new.1) {
             new = old;
         }
         // Where the view scrolls to once the canvas has its size.
@@ -588,7 +601,7 @@ impl Editor {
     /// selection, a shape) counts as put down, as the paste will do.
     pub fn paste_overflow(&self, w: u32, h: u32) -> Option<(u32, u32)> {
         let canvas = (self.doc.width(), self.doc.height());
-        overflow(canvas, (w, h), || self.shows_empty())
+        overflow(canvas, (w, h), self.max_pixels(), || self.shows_empty())
     }
 
     /// Whether the picture as shown, what is pending over the canvas
@@ -616,12 +629,14 @@ impl Editor {
     }
 }
 
-/// [`Editor::paste_overflow`] for a canvas and an image of these sizes.
+/// [`Editor::paste_overflow`] for a canvas and an image of these sizes,
+/// where a canvas may grow to `max` pixels ([`Editor::max_pixels`]).
 /// `empty`, which reads the whole canvas, is asked only where it matters.
-/// An image no larger than the canvas needs nothing, even on an opened
-/// picture that is itself past [`MAX_PIXELS`].
-fn overflow(canvas: (u32, u32), image: (u32, u32), empty: impl FnOnce() -> bool) -> Option<(u32, u32)> {
-    let over = |(w, h): (u32, u32)| i64::from(w) * i64::from(h) > MAX_PIXELS;
+/// A canvas that gets no larger needs nothing, even one past `max`, which
+/// falls as memory gets short.
+fn overflow(canvas: (u32, u32), image: (u32, u32), max: i64, empty: impl FnOnce() -> bool) -> Option<(u32, u32)> {
+    let area = |(w, h): (u32, u32)| i64::from(w) * i64::from(h);
+    let over = |size| area(size) > max.max(area(canvas));
     let grown = (canvas.0.max(image.0), canvas.1.max(image.1));
     if grown == canvas || !over(grown) {
         return None;
@@ -636,8 +651,12 @@ fn overflow(canvas: (u32, u32), image: (u32, u32), empty: impl FnOnce() -> bool)
 /// floating selection, leaving the hole, as the soft step `name`. Where
 /// the image is transparent already ([`visible`]) it stays so instead of
 /// taking the hole's colour, which would show through the selection's own
-/// transparent pixels when it is moved a little while blending.
+/// transparent pixels when it is moved a little while blending. Nothing
+/// where memory is too short for it, which would abort the program.
 fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Response) {
+    if !ed.may_make(rect.w, rect.h, 0) {
+        return;
+    }
     ed.begin();
     let pixels = ed.doc.copy_rect(rect);
     let hole = hole_swatch(ed);
@@ -791,7 +810,7 @@ fn scale(ed: &mut Editor, up: bool, r: &mut Response) {
     let Some(f) = &ed.select.floating else { return };
     let (w, h) = (f.image.w, f.image.h);
     let (nw, nh) = if up { (w * 2, h * 2) } else { ((w / 2).max(1), (h / 2).max(1)) };
-    if (nw, nh) == (w, h) || i64::from(nw) * i64::from(nh) > MAX_PIXELS {
+    if (nw, nh) == (w, h) || !ed.may_make(nw, nh, i64::from(w) * i64::from(h)) {
         return;
     }
     let to = Rect::new(centred(f.x, w, nw), centred(f.y, h, nh), nw, nh);
@@ -807,6 +826,11 @@ fn centred(pos: i32, old: i32, new: i32) -> i32 {
 }
 
 // ---- The Image and Colors menus on the floating selection.
+
+/// The floating selection's size.
+pub(crate) fn size(ed: &Editor) -> Option<(i32, i32)> {
+    ed.select.floating.as_ref().map(|f| (f.image.w, f.image.h))
+}
 
 /// The floating selection's own pixels and mask, whatever Draw Opaque
 /// hides: what jspaint's Image menu changes (`source_canvas`).
@@ -1873,26 +1897,85 @@ mod tests {
     #[test]
     fn a_paste_past_the_largest_canvas_is_told_beforehand() {
         // A long row and a long column: small pictures, a huge canvas.
-        let mut t = Rig::new(10_000, 2);
-        assert_eq!(t.ed.paste_overflow(2, 10_000), None, "an empty canvas takes the picture's size");
-        assert_eq!(t.ed.paste_overflow(10_000, 10_000), Some((10_000, 10_000)), "the picture alone is too large");
-        assert_eq!(t.ed.paste_overflow(8192, 8192), None, "the largest canvas");
+        let mut t = Rig::new(20_000, 2);
+        assert_eq!(t.ed.paste_overflow(2, 20_000), None, "an empty canvas takes the picture's size");
+        assert_eq!(t.ed.paste_overflow(20_000, 20_000), Some((20_000, 20_000)), "the picture alone is too large");
+        assert_eq!(t.ed.paste_overflow(16_384, 16_384), None, "the largest canvas");
         // Only floating over the empty canvas, a pixel counts.
         let view = t.view;
-        let mut two = vec![WHITE; 20_000];
+        let mut two = vec![WHITE; 40_000];
         two[7] = RED;
-        let _ = t.ed.paste(&view, 10_000, 2, two);
+        let _ = t.ed.paste(&view, 20_000, 2, two);
         assert!(t.ed.empty_color().is_some() && floating(&t).is_some());
-        assert_eq!(t.ed.paste_overflow(2, 10_000), Some((10_000, 10_000)));
-        assert_eq!(t.ed.paste_overflow(10_000, 2), None, "it fits as it is");
-        assert_eq!(t.ed.paste_overflow(2, 6_000), None, "it grows to 10,000 x 6,000");
-        // An opened picture past the limit takes a small one as it is.
-        assert_eq!(super::overflow((10_000, 10_000), (10, 10_000), || false), None);
-        assert_eq!(super::overflow((10_000, 10_000), (10, 10_001), || false), Some((10_000, 10_001)));
+        assert_eq!(t.ed.paste_overflow(2, 20_000), Some((20_000, 20_000)));
+        assert_eq!(t.ed.paste_overflow(20_000, 2), None, "it fits as it is");
+        assert_eq!(t.ed.paste_overflow(2, 12_000), None, "it grows to 20,000 x 12,000");
+        // A canvas past what memory allows takes a small one as it is.
+        assert_eq!(super::overflow((100, 100), (10, 100), 50, || false), None);
+        assert_eq!(super::overflow((100, 100), (10, 101), 50, || false), Some((100, 101)));
+        assert_eq!(super::overflow((100, 100), (10, 101), 50, || true), None, "an empty one shrinks");
         // Pasted all the same, the canvas keeps its size.
-        let _ = t.ed.paste(&view, 2, 10_000, vec![BLACK; 20_000]);
-        assert_eq!((t.ed.doc.width(), t.ed.doc.height()), (10_000, 2));
-        assert_eq!(floating(&t), Some(Rect::new(0, 0, 2, 10_000)));
+        let _ = t.ed.paste(&view, 2, 20_000, vec![BLACK; 40_000]);
+        assert_eq!((t.ed.doc.width(), t.ed.doc.height()), (20_000, 2));
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 2, 20_000)));
+    }
+
+    #[test]
+    fn edits_that_enlarge_need_free_memory() {
+        // A 10 x 10 picture with a 4 x 4 selection; memory for 150 pixels.
+        let mut t = numbered(10, 10);
+        t.ed.set_free_memory(|| 150 * 20);
+        assert_eq!(t.ed.max_pixels(), 150);
+        let twice = StretchSkew { stretch_x: 200, ..StretchSkew::default() };
+        let half = StretchSkew { stretch_x: 50, ..StretchSkew::default() };
+        assert_eq!((t.ed.stretch_skew_size(twice), t.ed.stretch_skew_size(half)), (None, Some((5, 10))));
+        let _ = t.ed.stretch_skew(twice);
+        assert_eq!(t.ed.doc.width(), 10, "the picture is not stretched");
+        assert_eq!(t.ed.flip_rotate_size(FlipRotate::RotateDegrees(45.0)), None);
+        let _ = t.ed.flip_rotate(FlipRotate::RotateDegrees(45.0));
+        assert_eq!(t.ed.doc.width(), 10, "nor turned");
+        assert!(t.ed.flip_rotate_size(FlipRotate::Rotate(crate::Turn::Cw90)).is_some(), "no larger, so no need");
+        assert!(t.ed.may_resize(15, 10) && !t.ed.may_resize(16, 10));
+        let _ = t.ed.set_attributes(Attributes { width: 16, ..t.ed.attributes() });
+        assert_eq!(t.ed.doc.width(), 10, "nor enlarged");
+        let view = t.view;
+        let _ = t.ed.paste(&view, 4, 4, vec![RED; 16]);
+        let size = |t: &Rig| floating(t).map(|r| (r.w, r.h));
+        let _ = key(&mut t, Key::Plus);
+        assert_eq!(size(&t), Some((8, 8)));
+        let _ = key(&mut t, Key::Plus);
+        assert_eq!(size(&t), Some((8, 8)), "256 pixels have no room");
+        t.ed.set_free_memory(|| 0);
+        let _ = key(&mut t, Key::Minus);
+        assert_eq!(size(&t), Some((4, 4)), "getting smaller needs none");
+        assert_eq!(t.ed.paste_overflow(11, 1), Some((11, 10)));
+        assert_eq!(t.ed.paste_overflow(10, 1), None);
+        let _ = key(&mut t, Key::Enter);
+        let step = t.ed.history().current();
+        let _ = t.ed.select_all();
+        assert_eq!((size(&t), t.ed.history().current()), (None, step), "no room to lift the picture");
+    }
+
+    #[test]
+    fn steps_count_the_selections_they_keep() {
+        let mut t = numbered(300, 10);
+        let bytes = |t: &Rig| t.ed.history().bytes();
+        let view = t.view;
+        let before = bytes(&t);
+        let _ = t.ed.paste(&view, 200, 10, vec![RED; 2000]);
+        let pasted = bytes(&t);
+        assert!(pasted >= before + 2000 * 5, "a paste's pixels and mask");
+        t.drag(&[(5, 5), (9, 5)], Button::Left);
+        assert_eq!(floating(&t), Some(Rect::new(4, 0, 200, 10)), "moved");
+        assert!(bytes(&t) < pasted + 2000, "the move shares them");
+        // The floating selection itself never drives out the steps before
+        // it: no eviction would free it.
+        let id = t.ed.history().current();
+        t.ed.history_mut().set_budget(6000);
+        assert!(t.ed.history().contains(t.ed.history().root()) && t.ed.history().parent(id).is_some());
+        // Put down, it is only the steps' to keep.
+        let _ = key(&mut t, Key::Enter);
+        assert!(bytes(&t) <= 6000, "{} bytes", bytes(&t));
     }
 
     #[test]

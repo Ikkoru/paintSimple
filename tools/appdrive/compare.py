@@ -124,6 +124,9 @@ def overlays(r):
 
     # Alt+Backspace is a WM_SYSKEYDOWN with the Alt bit (29) in lParam.
     appdrive.u32.PostMessageW(app.main, WM_SYSKEYDOWN, VK_BACK, 1 | (1 << 29))
+    # As App.key waits: a capture is a sent message, which overtakes a
+    # posted key the window has not got to yet.
+    time.sleep(0.3)
     r.expect(not same(r.shot("alt-backspace"), done), "Alt+Backspace undoes the text")
     app.key(VK_F4)
     r.expect(same(r.shot("f4"), done), "F4 redoes it")

@@ -237,15 +237,15 @@ struct Node<M> {
     height: u32,
     edge: Edge,
     blobs: Vec<Blob>,
-    /// What [`measure`](Self::measure) last returned; `History::bytes` is
-    /// the sum of these.
+    /// What `History::remeasure` last made of it; `History::bytes` is the
+    /// sum of these.
     bytes: usize,
 }
 
 impl<M> Node<M> {
     /// Memory held by the node: its own size (the caller's metadata
-    /// counted by its inline size), its vectors' capacities and its stored
-    /// pixels, compressed or not.
+    /// counted by its inline size; `History::meta_bytes` has the rest), its
+    /// vectors' capacities and its stored pixels, compressed or not.
     fn measure(&self) -> usize {
         let edge = match &self.edge {
             Edge::Tiles(t) => t.capacity() * size_of::<TileDelta>(),
@@ -272,6 +272,8 @@ pub struct History<M = ()> {
     /// The deepest node of the redo chain: `current` itself when there is
     /// nothing to redo, else a descendant of it. jspaint's `redos[0]`.
     tip: NodeId,
+    /// See [`set_meta_bytes`](Self::set_meta_bytes).
+    meta_bytes: fn(&M, Option<&M>) -> usize,
     open: bool,
     budget: usize,
     bytes: usize,
@@ -465,6 +467,7 @@ impl<M> History<M> {
             root,
             current: root,
             tip: root,
+            meta_bytes: |_, _| 0,
             open: false,
             budget: usize::MAX,
             bytes,
@@ -510,10 +513,6 @@ impl<M> History<M> {
 
     pub fn meta(&self, id: NodeId) -> &M {
         &self.node(id).meta
-    }
-
-    pub fn meta_mut(&mut self, id: NodeId) -> &mut M {
-        &mut self.node_mut(id).meta
     }
 
     /// Whether undo and redo pass over the node (jspaint's `soft`); the
@@ -848,6 +847,24 @@ impl<M> History<M> {
         self.enforce_budget();
     }
 
+    /// `f(meta, parent)` gives the bytes a node's metadata keeps alive
+    /// outside itself, leaving out what it shares with its parent's. They
+    /// count towards the budget, except those of the current node: the
+    /// caller is using them, so no eviction would free them.
+    pub fn set_meta_bytes(&mut self, f: fn(&M, Option<&M>) -> usize) {
+        self.meta_bytes = f;
+        for id in self.nodes.keys().copied().collect::<Vec<_>>() {
+            self.remeasure(id);
+        }
+        self.enforce_budget();
+    }
+
+    /// Whether what evicting nodes can free is over the budget.
+    fn over_budget(&self) -> bool {
+        let in_use = (self.meta_bytes)(&self.node(self.current).meta, None);
+        self.bytes.saturating_sub(in_use) > self.budget
+    }
+
     // ---- Compression.
 
     /// Uncompressed bytes waiting for a compression job.
@@ -940,7 +957,7 @@ impl<M> History<M> {
         let id = NodeId(self.next_id);
         self.next_id += 1;
         let parent = self.current;
-        let mut node = Node {
+        let node = Node {
             parent: Some(parent),
             children: Vec::new(),
             name,
@@ -952,11 +969,10 @@ impl<M> History<M> {
             blobs,
             bytes: 0,
         };
-        node.bytes = node.measure();
-        self.bytes += node.bytes;
         self.queue.extend((0..node.blobs.len() as u32).map(|b| (id, b)));
         self.nodes.insert(id, node);
         self.node_mut(parent).children.push(id);
+        self.remeasure(id);
         self.remeasure(parent);
         self.current = id;
         self.tip = id;
@@ -965,10 +981,10 @@ impl<M> History<M> {
     }
 
     fn remeasure(&mut self, id: NodeId) {
-        let n = self.nodes.get_mut(&id).expect("no such history node");
-        let b = n.measure();
+        let n = self.node(id);
+        let b = n.measure() + (self.meta_bytes)(&n.meta, n.parent.map(|p| &self.node(p).meta));
         self.bytes = self.bytes - n.bytes + b;
-        n.bytes = b;
+        self.node_mut(id).bytes = b;
     }
 
     fn ancestors_or_self(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -1069,7 +1085,7 @@ impl<M> History<M> {
     /// current node cannot go, since the nodes below it are reached through
     /// its edge.
     fn enforce_budget(&mut self) {
-        if self.bytes <= self.budget {
+        if !self.over_budget() {
             return;
         }
         let path: HashSet<NodeId> = self.ancestors_or_self(self.current).collect();
@@ -1080,7 +1096,7 @@ impl<M> History<M> {
             .filter(|(id, n)| n.children.is_empty() && !path.contains(id))
             .map(|(&id, _)| Reverse(id))
             .collect();
-        while self.bytes > self.budget {
+        while self.over_budget() {
             // Every node is younger than its ancestors, so the root, when
             // it can go, is the oldest node that can.
             if self.root != self.current && self.node(self.root).children.len() == 1 {
@@ -2362,6 +2378,27 @@ mod tests {
         same(&doc, &at_e, "eviction leaves the document alone");
         let sum: usize = h.ids().map(|id| h.node_bytes(id)).sum();
         assert_eq!(h.bytes(), sum);
+    }
+
+    #[test]
+    fn metadata_counts_once_and_not_while_in_use() {
+        // Metadata stands for 1000 bytes unless its parent holds the same.
+        let mut doc = Document::new(10, 10, 0);
+        let mut h = History::new(&doc, "New", 0u32);
+        h.set_meta_bytes(|&m, parent| if m == 0 || parent == Some(&m) { 0 } else { 1000 });
+        let mut step = |h: &mut History<u32>, meta| {
+            h.begin(&mut doc);
+            h.commit(&mut doc, "Step", meta)
+        };
+        let (a, b, c) = (step(&mut h, 1), step(&mut h, 1), step(&mut h, 2));
+        assert!(h.node_bytes(a) >= 1000 && h.node_bytes(b) < 1000 && h.node_bytes(c) >= 1000);
+        // All but the current node's 1000 bytes fits.
+        h.set_budget(h.bytes() - 1000);
+        assert_eq!(h.node_count(), 4);
+        // The root goes, then `a`, whose bytes `b` still holds, then `b`.
+        h.set_budget(999);
+        assert_eq!((h.root(), h.node_count()), (c, 1));
+        assert!(h.node_bytes(c) >= 1000, "the current state stays, whatever it holds");
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 
 use paint_core::dib;
-use paint_core::editor::Pixels;
+use paint_core::editor::{MAX_PIXELS, Pixels};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
@@ -23,7 +23,7 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, OleGetClipboard};
 use windows::core::w;
 
-use crate::dialogs::{Buttons, Icon};
+use crate::dialogs::{Answer, Buttons, Icon, group_digits};
 use crate::files;
 use crate::jobs::{self, Com};
 use crate::ui;
@@ -239,12 +239,26 @@ fn paste_transfer(t: crate::transfer::Transfer) {
 
 /// Pastes `image` as a floating selection at the top-left of the view,
 /// sizing the canvas to it without asking (`Editor::paste`), where Paint 98
-/// and jspaint ask first.
+/// and jspaint ask first. Where the canvas cannot get that large, a warning
+/// asks whether to paste all the same.
 pub(crate) fn paste_pixels(image: Pixels) {
     if image.width == 0 || image.height == 0 || image.pixels.len() != image.width as usize * image.height as usize {
         return;
     }
     let Pixels { width, height, pixels } = image;
+    if let Some((w, h)) = ui::with_editor(|ed, _| ed.paste_overflow(width, height)).flatten() {
+        let text = format!(
+            "The canvas would have to be {} x {} pixels to hold the pasted picture, and paintSimple holds up to {} \
+             pixels.\n\nPaste it without enlarging the canvas? What lies outside the canvas is cut off when you put \
+             the picture down.",
+            group_digits(w.into()),
+            group_digits(h.into()),
+            group_digits(MAX_PIXELS)
+        );
+        if files::ask(&text, Buttons::YesNo, Icon::Warning) != Answer::Yes {
+            return;
+        }
+    }
     ui::editor_do(|ed, view| ed.paste(view, width, height, pixels));
 }
 

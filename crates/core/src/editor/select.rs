@@ -539,7 +539,8 @@ impl Editor {
     /// image's size, and any other one smaller than the image grows to
     /// hold it, the new area in the background colour (transparent in a
     /// transparent document); the image then lies wholly on the canvas. A
-    /// canvas that would be larger than the editor takes stays as it is.
+    /// canvas that would be larger than the editor takes stays as it is;
+    /// warning of that is the caller's ([`paste_overflow`](Self::paste_overflow)).
     /// The canvas and the selection change in one step, so one undo goes
     /// back to before the paste; jspaint asks first and makes two ("Enlarge
     /// Canvas For Paste").
@@ -580,6 +581,30 @@ impl Editor {
         self.finish(r)
     }
 
+    /// The size the canvas would need to hold a pasted `w` x `h` image,
+    /// where that is larger than the editor takes and [`paste`](Self::paste)
+    /// would leave part of the image outside the canvas; `None` where the
+    /// paste goes well. Changes nothing: what is still pending (a floating
+    /// selection, a shape) counts as put down, as the paste will do.
+    pub fn paste_overflow(&self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let canvas = (self.doc.width(), self.doc.height());
+        overflow(canvas, (w, h), || self.shows_empty())
+    }
+
+    /// Whether the picture as shown, what is pending over the canvas
+    /// included, is empty as [`empty_color`](Self::empty_color) has it.
+    fn shows_empty(&self) -> bool {
+        let blank = self.blank.unwrap_or(0xFFFF_FFFF);
+        let mut row = vec![0; self.doc.width() as usize];
+        let mut shows_only = |f: &dyn Fn(u32) -> bool| {
+            (0..self.doc.height()).all(|y| {
+                self.compose_row(y, 0, &mut row);
+                row.iter().all(|&p| f(p))
+            })
+        };
+        shows_only(&|p| p == blank) || shows_only(&|p| p >> 24 == 0)
+    }
+
     /// The colour of an empty canvas: every pixel the colour a blank
     /// picture has (white without one, see
     /// [`set_blank`](Self::set_blank)), or every pixel transparent. `None`
@@ -589,6 +614,20 @@ impl Editor {
         let pixels = self.doc.pixels();
         if pixels.iter().all(|&p| p == blank) { Some(blank) } else { pixels.iter().all(|&p| p >> 24 == 0).then_some(0) }
     }
+}
+
+/// [`Editor::paste_overflow`] for a canvas and an image of these sizes.
+/// `empty`, which reads the whole canvas, is asked only where it matters.
+/// An image no larger than the canvas needs nothing, even on an opened
+/// picture that is itself past [`MAX_PIXELS`].
+fn overflow(canvas: (u32, u32), image: (u32, u32), empty: impl FnOnce() -> bool) -> Option<(u32, u32)> {
+    let over = |(w, h): (u32, u32)| i64::from(w) * i64::from(h) > MAX_PIXELS;
+    let grown = (canvas.0.max(image.0), canvas.1.max(image.1));
+    if grown == canvas || !over(grown) {
+        return None;
+    }
+    let need = if empty() { image } else { grown };
+    over(need).then_some(need)
 }
 
 // ---- Changing the floating selection.
@@ -1829,6 +1868,31 @@ mod tests {
         assert_eq!(pasted(Some(red), false, vec![red; 9]), (2, 2), "a theme's blank");
         assert_eq!(pasted(None, true, one(0, 0x00FF_FFFF)), (2, 2), "transparent, whatever colour it hides");
         assert_eq!(pasted(None, true, one(0, 0x0100_0000)), (3, 3));
+    }
+
+    #[test]
+    fn a_paste_past_the_largest_canvas_is_told_beforehand() {
+        // A long row and a long column: small pictures, a huge canvas.
+        let mut t = Rig::new(10_000, 2);
+        assert_eq!(t.ed.paste_overflow(2, 10_000), None, "an empty canvas takes the picture's size");
+        assert_eq!(t.ed.paste_overflow(10_000, 10_000), Some((10_000, 10_000)), "the picture alone is too large");
+        assert_eq!(t.ed.paste_overflow(8192, 8192), None, "the largest canvas");
+        // Only floating over the empty canvas, a pixel counts.
+        let view = t.view;
+        let mut two = vec![WHITE; 20_000];
+        two[7] = RED;
+        let _ = t.ed.paste(&view, 10_000, 2, two);
+        assert!(t.ed.empty_color().is_some() && floating(&t).is_some());
+        assert_eq!(t.ed.paste_overflow(2, 10_000), Some((10_000, 10_000)));
+        assert_eq!(t.ed.paste_overflow(10_000, 2), None, "it fits as it is");
+        assert_eq!(t.ed.paste_overflow(2, 6_000), None, "it grows to 10,000 x 6,000");
+        // An opened picture past the limit takes a small one as it is.
+        assert_eq!(super::overflow((10_000, 10_000), (10, 10_000), || false), None);
+        assert_eq!(super::overflow((10_000, 10_000), (10, 10_001), || false), Some((10_000, 10_001)));
+        // Pasted all the same, the canvas keeps its size.
+        let _ = t.ed.paste(&view, 2, 10_000, vec![BLACK; 20_000]);
+        assert_eq!((t.ed.doc.width(), t.ed.doc.height()), (10_000, 2));
+        assert_eq!(floating(&t), Some(Rect::new(0, 0, 2, 10_000)));
     }
 
     #[test]

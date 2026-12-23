@@ -173,7 +173,7 @@ fn too_large() -> String {
 }
 
 /// `n` with its thousands separated by commas.
-fn group_digits(n: i64) -> String {
+pub(crate) fn group_digits(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {

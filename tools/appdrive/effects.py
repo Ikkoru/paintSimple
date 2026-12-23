@@ -15,6 +15,8 @@ view's pixels and the window's rectangles:
 - A paste sizes the canvas with no message box: an empty one to the
   picture, larger or smaller, and any other grows to hold it. One undo
   brings back the canvas as it was, its size included, one redo the paste.
+  Where the canvas would be larger than the program holds, a warning asks:
+  No pastes nothing, Yes pastes on the canvas as it is.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
 - Attributes > Black and white asks for a threshold: the slider's right
@@ -252,6 +254,31 @@ def paste_enlarges(run):
             run.check(f"Pasting {name} gives a {want[0]}x{want[1]} canvas", fits)
         finally:
             app.close()
+
+
+def paste_too_large(run):
+    """A paste the canvas cannot grow to hold is asked about first."""
+    # 8000 x 9000, what both need, is past the 2^26 pixels a canvas may have.
+    app = App(run.exe, monitor=run.monitor, args=("--size", "8000x40"))
+    path = os.path.join(app.data_dir, "tall.png")
+    Image.new("RGB", (40, 9000), (200, 30, 60)).save(path)
+    try:
+        app.stroke([(5, 5), (30, 5)])
+        app.pick_tool("select")
+        before = app.capture(view_only=True)
+        for answer, changes in (("no", False), ("yes", True)):
+            shown = len(app.messages())
+            app.file(path)
+            app.answer(answer)
+            app.command("paste-from")
+            new = app.messages()[shown:]
+            run.check(f"A paste too large for the canvas warns, answered {answer}",
+                      len(new) == 1 and "8,000 x 9,000 pixels" in new[0][0], f"{new}")
+            after = app.capture(view_only=True)
+            run.check(f"Answered {answer}, it {'pastes' if changes else 'changes nothing'}",
+                      (after.tobytes() != before.tobytes()) == changes)
+    finally:
+        app.close()
 
 
 def canvas_origin(img, size):
@@ -913,7 +940,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, stretch_method, paste_enlarges, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, zoom_keys, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, paste_too_large, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, zoom_keys, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

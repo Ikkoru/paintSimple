@@ -455,7 +455,7 @@ pub fn check_for_updates() {
             match latest {
                 Some(new) if new > own => {
                     let text = format!(
-                        "paintSimple {new} is available. You have {own}.\n\nOpen the releases page in your browser?"
+                        "paintSimple {new} is available. You have {own}.\nOpen the releases page in your browser?"
                     );
                     if ask(&text, Buttons::YesNo, Icon::Question) == Answer::Yes {
                         open_address(updates::RELEASES, "The releases page could not be opened.");

@@ -18,6 +18,9 @@ view's pixels and the window's rectangles:
   Where the canvas would be larger than the program or the free memory
   holds, a warning asks:
   No pastes nothing, Yes pastes on the canvas as it is.
+- Check for Updates, against a server on this PC: a newer release is
+  offered and Yes opens the releases page, and an older one, an answer
+  without a release and no connection each say so.
 - History: choosing its first line shows the blank picture, its last
   line both strokes again.
 - Attributes > Black and white asks for a threshold: the slider's right
@@ -60,8 +63,10 @@ Prints PASS or FAIL per check and exits 1 on a failure.
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import http.server
 import os
 import sys
+import threading
 import time
 
 from PIL import Image
@@ -285,6 +290,59 @@ def too_large(run, height, args, size, limit):
             after = app.capture(view_only=True)
             run.check(f"Answered {answer}, it {'pastes' if changes else 'changes nothing'}",
                       (after.tobytes() != before.tobytes()) == changes)
+    finally:
+        app.close()
+
+
+def updates(run):
+    """Check for Updates, asking a server here that answers as GitHub does."""
+    asked = []
+
+    class GitHub(http.server.BaseHTTPRequestHandler):
+        tag = ""
+
+        def do_HEAD(self):
+            asked.append((self.command, self.path))
+            self.send_response(302)
+            self.send_header("Location", "https://github.com/Ikkoru/paintSimple/releases" + self.tag)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), GitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    app = App(run.exe, monitor=run.monitor, args=("--updates-port", str(server.server_port)))
+
+    def check(tag, *answers):
+        GitHub.tag = tag
+        shown = len(app.messages())
+        for a in answers:
+            app.answer(a)
+        app.command("check-for-updates", settle=0)
+        end = time.time() + 15
+        while len(app.messages()) == shown and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        return [m[0] for m in app.messages()[shown:]]
+
+    try:
+        page = "https://github.com/Ikkoru/paintSimple/releases"
+        got = check("/tag/v99.10.0", "yes")
+        run.check("A newer release is offered, and Yes opens the releases page",
+                  len(got) == 2 and "paintSimple 99.10.0 is available" in got[0] and got[1] == page, f"{got}")
+        got = check("/tag/v99.10.0", "no")
+        run.check("Answered No, it opens nothing", len(got) == 1 and "99.10.0" in got[0], f"{got}")
+        got = check("/tag/v0.0.1")
+        run.check("With no newer release it says so", len(got) == 1 and "You have the latest version" in got[0], f"{got}")
+        got = check("")
+        run.check("An answer without a release is a failure", len(got) == 1 and "could not reach" in got[0], f"{got}")
+        run.check("Each check asks once for the latest release",
+                  asked == [("HEAD", "/Ikkoru/paintSimple/releases/latest")] * 4, f"{asked}")
+        server.shutdown()
+        server.server_close()
+        got = check("")
+        run.check("Without a connection it says so", len(got) == 1 and "could not reach" in got[0], f"{got}")
     finally:
         app.close()
 
@@ -948,7 +1006,7 @@ def main():
     failures = 0
     for m in a.monitor or [0]:
         run = Run(a.exe, m)
-        for part in (image_dialogs, stretch_method, paste_enlarges, paste_too_large, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, zoom_keys, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
+        for part in (image_dialogs, stretch_method, paste_enlarges, paste_too_large, updates, palettes, vertical_text, input_method, composed_text_is_kept, panning, view_bitmap_scrolls, zoom_keys, thumbnail_outline, history_and_threshold, colors_and_caption, fullscreen_and_menus):
             part(run)
         failures += run.failures
     print("ok" if not failures else f"{failures} failed")

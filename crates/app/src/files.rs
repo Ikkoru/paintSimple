@@ -58,6 +58,7 @@ use crate::recovery::{self, Action, Orphan, Schedule};
 use crate::settings::{self, Placement, Settings};
 use crate::shared::ThemeId;
 use crate::transfer::Transfer;
+use crate::updates::{self, Version};
 use crate::{clipboard, ui};
 
 /// The main window's timer for [`on_timer`]: crash recovery and offers.
@@ -125,6 +126,8 @@ struct State {
     /// A copy left by an earlier run, waiting to be offered.
     offer: Option<Orphan>,
     test: Option<Test>,
+    /// `Args::updates_port`.
+    updates_port: Option<u16>,
 }
 
 struct Test {
@@ -177,6 +180,7 @@ pub fn start(args: &Args) -> Settings {
         lock: None,
         offer: None,
         test,
+        updates_port: args.updates_port,
     };
     STATE.with(|s| *s.borrow_mut() = Some(state));
     if let Some(path) = &args.file {
@@ -429,10 +433,47 @@ pub(crate) fn refuse(f: codec::Failure) {
     }
 }
 
-/// Opens `extension`'s page in the Store app; unattended, logs the
-/// address with the message boxes instead.
+/// Opens `extension`'s page in the Store app.
 fn open_store(extension: codec::Extension) {
     let uri = format!("ms-windows-store://pdp/?ProductId={}", extension.product);
+    open_address(&uri, "The Microsoft Store could not be opened.");
+}
+
+/// Extras > Check for Updates: asks GitHub for the latest release and says
+/// whether it is newer than this program; for a newer one, offers its page
+/// in the browser. Busy meanwhile, so that the answer does not come up in
+/// the middle of a stroke.
+pub fn check_for_updates() {
+    set_busy(Some("Checking for updates...".to_string()));
+    let port = with(|s| s.updates_port).flatten();
+    jobs::spawn(
+        Com::No,
+        move || updates::latest(port),
+        |latest| {
+            set_busy(None);
+            let own = Version::own();
+            match latest {
+                Some(new) if new > own => {
+                    let text = format!(
+                        "paintSimple {new} is available. You have {own}.\n\nOpen the releases page in your browser?"
+                    );
+                    if ask(&text, Buttons::YesNo, Icon::Question) == Answer::Yes {
+                        open_address(updates::RELEASES, "The releases page could not be opened.");
+                    }
+                }
+                Some(_) => {
+                    ask(&format!("You have the latest version, {own}."), Buttons::Ok, Icon::Info);
+                }
+                None => error("paintSimple could not reach GitHub to check for updates."),
+            }
+            after_busy();
+        },
+    );
+}
+
+/// Opens `uri` in the program Windows has for it, or says `failed`;
+/// unattended, logs it with the message boxes instead.
+fn open_address(uri: &str, failed: &str) {
     let logged = with(|s| {
         s.test.as_ref().map(|t| {
             if let Some(log) = &t.log
@@ -451,7 +492,7 @@ fn open_store(extension: codec::Extension) {
         unsafe { ShellExecuteW(Some(ui::main_window()), w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL) };
     // A value above 32 is success.
     if r.0 as usize <= 32 {
-        error("The Microsoft Store could not be opened.");
+        error(failed);
     }
 }
 
@@ -1218,6 +1259,7 @@ pub fn test_command(lp: LPARAM) -> bool {
                 "custom-zoom" => Command::ZoomCustom,
                 "edit-colors" => Command::EditColors,
                 "blend-transparency" => Command::BlendTransparency,
+                "check-for-updates" => Command::CheckForUpdates,
                 "about" => Command::About,
                 "history" => Command::History,
                 "text-toolbar" => Command::TextToolbar,

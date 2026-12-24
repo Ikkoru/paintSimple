@@ -27,7 +27,7 @@ Checked against Windows 11 Paint 11.2609.441. Paint changes often, so a newer ve
 | Opacity | Every tool, one slider per colour | Pencil and brushes, one slider |
 | Themes | Classic Light, Classic Dark, Occult | Light, Dark |
 | "Edit with" in File Explorer's menu | Optional; can hide Paint's | Always there |
-| Internet connection | Never | For the AI features and updates |
+| Internet connection | Only when you choose Check for Updates | For the AI features and updates |
 | **Only in Windows 11 Paint** | | |
 | Layers, and project files that keep them | — | ✓ |
 | Background removal | — | ✓ |

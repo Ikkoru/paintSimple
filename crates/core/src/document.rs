@@ -226,9 +226,19 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
-    fn save(&mut self, index: u32, pixels: &[u32], width: u32, height: u32) {
-        let i = index as usize;
-        self.saved[i / 64] |= 1 << (i % 64);
+    fn has(&self, index: u32) -> bool {
+        self.saved[index as usize / 64] & (1 << (index % 64)) != 0
+    }
+
+    fn push(&mut self, tile: SavedTile) {
+        self.saved[tile.index as usize / 64] |= 1 << (tile.index % 64);
+        self.tiles.push(tile);
+    }
+}
+
+impl SavedTile {
+    /// Tile `index` of a `width` x `height` image as it is.
+    fn of(index: u32, pixels: &[u32], width: u32, height: u32) -> Self {
         let r = tile_rect(width, height, index);
         let (w, rw) = (width as usize, r.w as usize);
         let rows = || (r.y as usize..r.bottom() as usize).map(|y| &pixels[y * w + r.x as usize..][..rw]);
@@ -240,7 +250,7 @@ impl Recording {
             rows().for_each(|row| old.extend_from_slice(row));
             OldPixels::Pixels(old)
         };
-        self.tiles.push(SavedTile { index, old });
+        Self { index, old }
     }
 }
 
@@ -340,6 +350,24 @@ impl Document {
         self.mark_rect(r);
         let row = y as usize * self.width as usize;
         Some((a, &mut self.pixels[row + a as usize..row + b as usize]))
+    }
+
+    /// Calls `f(y, row)` with the part of each row `y` inside `r`, which
+    /// lies inside the image, to write to; on a large `r` in bands of rows
+    /// on several threads. All of `r` counts as changed.
+    pub(crate) fn write_rows(&mut self, r: Rect, f: impl Fn(i32, &mut [u32]) + Sync) {
+        if r.is_empty() {
+            return;
+        }
+        self.save_rect(r);
+        self.mark_rect(r);
+        let w = self.width as usize;
+        let columns = r.x as usize..r.right() as usize;
+        par::rows(&mut self.pixels[r.y as usize * w..r.bottom() as usize * w], w, |first, band| {
+            for (j, row) in band.chunks_exact_mut(w).enumerate() {
+                f(r.y + (first + j) as i32, &mut row[columns.clone()]);
+            }
+        });
     }
 
     /// Marks `r` changed for the presenter. Only marks: the pixels can
@@ -583,11 +611,17 @@ impl Document {
 
     /// The pixels of `r`, which lies inside the image, row after row.
     pub(crate) fn copy_rect(&self, r: Rect) -> Vec<u32> {
-        let w = self.width as usize;
-        let mut out = Vec::with_capacity(r.w as usize * r.h as usize);
-        for y in r.y as usize..r.bottom() as usize {
-            out.extend_from_slice(&self.pixels[y * w + r.x as usize..y * w + r.right() as usize]);
+        let (w, rw) = (self.width as usize, r.w as usize);
+        let mut out = vec![0; rw * r.h as usize];
+        if r.is_empty() {
+            return out;
         }
+        par::rows(&mut out, rw, |first, band| {
+            for (j, row) in band.chunks_exact_mut(rw).enumerate() {
+                let at = (r.y as usize + first + j) * w + r.x as usize;
+                row.copy_from_slice(&self.pixels[at..at + rw]);
+            }
+        });
         out
     }
 
@@ -597,22 +631,37 @@ impl Document {
     fn save_tile(&mut self, tx: u32, ty: u32) {
         if let Some(rec) = &mut self.rec {
             let i = ty * self.dirty.tiles_x + tx;
-            if rec.saved[i as usize / 64] & (1 << (i % 64)) == 0 {
-                rec.save(i, &self.pixels, self.width, self.height);
+            if !rec.has(i) {
+                rec.push(SavedTile::of(i, &self.pixels, self.width, self.height));
             }
         }
     }
 
     /// [`save_tile`](Self::save_tile) for every tile `r` touches; `r` lies
-    /// inside the image.
+    /// inside the image. Many tiles are copied on several threads.
     fn save_rect(&mut self, r: Rect) {
-        if self.rec.is_none() || r.is_empty() {
+        let Some(rec) = &mut self.rec else { return };
+        if r.is_empty() {
             return;
         }
-        for ty in r.y as u32 / TILE..=(r.bottom() as u32 - 1) / TILE {
-            for tx in r.x as u32 / TILE..=(r.right() as u32 - 1) / TILE {
-                self.save_tile(tx, ty);
+        let across = r.x as u32 / TILE..=(r.right() as u32 - 1) / TILE;
+        let down = r.y as u32 / TILE..=(r.bottom() as u32 - 1) / TILE;
+        // Strokes and spans come here for every row they write: a row's
+        // tiles are few and mostly saved, and need no list.
+        if down.start() == down.end() {
+            for tx in across {
+                self.save_tile(tx, *down.start());
             }
+            return;
+        }
+        let new: Vec<u32> = down
+            .flat_map(|ty| across.clone().map(move |tx| (tx, ty)))
+            .map(|(tx, ty)| ty * self.dirty.tiles_x + tx)
+            .filter(|&i| !rec.has(i))
+            .collect();
+        let (pixels, width, height) = (&self.pixels, self.width, self.height);
+        for tile in par::map(new, (TILE * TILE) as usize, |i| SavedTile::of(i, pixels, width, height)) {
+            rec.push(tile);
         }
     }
 
@@ -694,6 +743,38 @@ mod tests {
         d.put(5, 200, 1);
         assert_eq!(d.get(70, 5), Some(0xFF00_0000));
         assert_eq!(d.take_dirty(), vec![Rect::new(64, 0, 64, 64)]);
+    }
+
+    #[test]
+    fn a_large_area_is_copied_written_and_undone_like_a_small_one() {
+        // Past `par`'s threshold, so in bands on several threads.
+        let (w, h) = (900, 700);
+        let pixels: Vec<u32> = (0..w * h).collect();
+        let mut d = Document::new(w, h, 0);
+        let _ = d.replace(w, h, pixels.clone());
+        let r = Rect::new(3, 5, 895, 690);
+        let at = |x: i32, y: i32| y as u32 * w + x as u32;
+        let copy = d.copy_rect(r);
+        assert!((0..r.w * r.h).all(|i| copy[i as usize] == at(r.x + i % r.w, r.y + i / r.w)));
+        d.begin_recording();
+        // A tile written before the large write keeps its first pixels.
+        d.put(200, 200, 1);
+        d.write_rows(r, |y, row| {
+            for (x, p) in (r.x..).zip(row) {
+                *p = !at(x, y);
+            }
+        });
+        let inside = |x: i32, y: i32| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let want = if inside(x, y) { !at(x, y) } else { at(x, y) };
+                assert_eq!(d.get(x, y), Some(want), "({x}, {y})");
+            }
+        }
+        let saved = d.take_recording().unwrap().tiles;
+        assert_eq!(saved.len(), d.tile_count() as usize, "each tile once");
+        d.restore_tiles(saved);
+        assert!(d.pixels() == pixels);
     }
 
     #[test]

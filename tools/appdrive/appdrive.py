@@ -914,7 +914,8 @@ class App:
     def command(self, name, settle=0.8):
         """Runs a command by a name `files::test_command` takes: new, open,
         save, save-as, exit, cut, copy, paste, copy-to, paste-from,
-        get-colors, save-colors, select-all; the dialogs flip-rotate,
+        get-colors, save-colors, select-all, check-for-updates (start the
+        app with --updates-port, or it asks GitHub); the dialogs flip-rotate,
         stretch-skew, attributes, custom-zoom, edit-colors and about (use
         `open_dialog` for these: this call returns only once the dialog
         closes); the tool windows history, text-toolbar and show-thumbnail;

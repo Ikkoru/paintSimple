@@ -38,6 +38,7 @@ mod timing;
 mod toolwin;
 mod transfer;
 mod ui;
+mod updates;
 mod widgets;
 
 use std::sync::{Arc, mpsc};

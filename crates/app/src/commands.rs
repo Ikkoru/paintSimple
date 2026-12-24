@@ -61,6 +61,7 @@ pub enum Command {
     ThemeBlank,
     Integration,
     HidePaintEdit,
+    CheckForUpdates,
     About,
     // Keyboard only: jspaint's Ctrl+, and Ctrl+., and Ctrl+[ and Ctrl+].
     RotateLeft,
@@ -210,6 +211,7 @@ const EXTRAS: &[Item] = &[
         "Removes or adds back default \"Edit with Paint\" from File Explorer's menu.",
     ),
     Item::Separator,
+    cmd("Check for &Updates...", "", Command::CheckForUpdates, "Asks GitHub whether there is a newer paintSimple."),
     cmd("A&bout paintSimple", "", Command::About, "Displays information about paintSimple."),
 ];
 

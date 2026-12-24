@@ -22,11 +22,12 @@ use std::sync::Arc;
 use super::transform::{self, Mono, Raster};
 use super::{
     Button, Cursor, Editor, Handle, HandleKind, Key, Layer, Mark, MarkStyle, Mods, Pointer, Press, Response, ToolId,
-    View, union,
+    View,
 };
-use crate::paint::{Painter, Swatch};
+use crate::paint::Swatch;
+use crate::par;
 use crate::render::handle_rects;
-use crate::{ImageOp, NodeId, Rect, Sink};
+use crate::{ImageOp, NodeId, Rect};
 
 const MOVE: &str = "Move Selection";
 const SMEAR: &str = "Smear Selection";
@@ -85,8 +86,8 @@ impl Floating {
 struct Image {
     w: i32,
     h: i32,
-    /// Row after row.
-    pixels: Vec<u32>,
+    /// Row after row. Shared with the layer that shows the selection.
+    pixels: Arc<Vec<u32>>,
     /// Which pixels belong to the selection: all of a rectangle's, those
     /// inside a free-form selection's outline.
     mask: Vec<bool>,
@@ -577,7 +578,7 @@ impl Editor {
             y = y.min((new.1 - h) as i32);
         }
         let n = pixels.len();
-        let image = Image { w: w as i32, h: h as i32, pixels, mask: vec![true; n] };
+        let image = Image { w: w as i32, h: h as i32, pixels: Arc::new(pixels), mask: vec![true; n] };
         self.select.floating = Some(Floating { image: Arc::new(image), x, y, home: None });
         if new != old {
             let fill = empty.unwrap_or_else(|| self.erase_color());
@@ -661,24 +662,16 @@ fn lift(ed: &mut Editor, rect: Rect, mask: Vec<bool>, name: &str, r: &mut Respon
     let pixels = ed.doc.copy_rect(rect);
     let hole = hole_swatch(ed);
     let w = rect.w as usize;
-    for (dy, row) in mask.chunks_exact(w).enumerate() {
-        let y = rect.y + dy as i32;
-        let src = &pixels[dy * w..(dy + 1) * w];
-        let take = |x: usize| row[x] && visible(src[x]);
-        let mut x = 0;
-        while x < row.len() {
-            if !take(x) {
-                x += 1;
-                continue;
+    ed.doc.write_rows(rect, |y, row| {
+        let at = (y - rect.y) as usize * w;
+        let lifted = mask[at..at + w].iter().zip(&pixels[at..at + w]);
+        for (x, (out, (&inside, &p))) in (rect.x..).zip(row.iter_mut().zip(lifted)) {
+            if inside && visible(p) {
+                *out = hole.at(x, y);
             }
-            let a = x;
-            while x < row.len() && take(x) {
-                x += 1;
-            }
-            Painter::new(&mut ed.doc, hole).span(y, rect.x + a as i32, rect.x + x as i32);
         }
-    }
-    let image = Image { w: rect.w, h: rect.h, pixels, mask };
+    });
+    let image = Image { w: rect.w, h: rect.h, pixels: Arc::new(pixels), mask };
     let home = Some((rect.x, rect.y));
     ed.select.floating = Some(Floating { image: Arc::new(image), x: rect.x, y: rect.y, home });
     reshow(ed, r);
@@ -702,13 +695,15 @@ fn hole_swatch(ed: &Editor) -> Swatch {
 /// so a pasted picture's transparent parts stay transparent.
 fn shown(f: &Floating, (opaque, background, blend): (bool, u32, bool)) -> Layer {
     let img = &f.image;
-    let cover = img
-        .pixels
-        .iter()
-        .zip(&img.mask)
-        .map(|(&p, &m)| m && (!blend || visible(p)) && (opaque || p != background))
-        .collect();
-    Layer::from_parts(f.rect(), img.pixels.clone(), cover).blended(blend)
+    let mut cover = vec![false; img.pixels.len()];
+    let w = img.w as usize;
+    par::rows(&mut cover, w, |first, band| {
+        let shown = img.pixels[first * w..].iter().zip(&img.mask[first * w..]);
+        for (c, (&p, &m)) in band.iter_mut().zip(shown) {
+            *c = m && (!blend || visible(p)) && (opaque || p != background);
+        }
+    });
+    Layer::from_parts(f.rect(), Arc::clone(&img.pixels), cover).blended(blend)
 }
 
 /// Whether a selection shows pixel `p` at all: not with alpha 0 or 1.
@@ -753,23 +748,9 @@ fn move_to(ed: &mut Editor, x: i32, y: i32, r: &mut Response) {
 /// area written.
 fn place(ed: &mut Editor) -> Rect {
     let layer = &ed.select.layer;
-    let doc = &mut ed.doc;
-    let mut touched = Rect::default();
-    for (y, x0, px) in layer.runs() {
-        if let Some((a, out)) = doc.span_mut(y, x0, x0 + px.len() as i32) {
-            let from = (a - x0) as usize;
-            let n = out.len();
-            if layer.blends() {
-                for (o, &p) in out.iter_mut().zip(&px[from..from + n]) {
-                    *o = crate::paint::blend(p, *o);
-                }
-            } else {
-                out.copy_from_slice(&px[from..from + n]);
-            }
-            touched = union(touched, Rect::new(a, y, n as i32, 1));
-        }
-    }
-    touched
+    let rect = layer.rect().intersect(&ed.doc.bounds());
+    ed.doc.write_rows(rect, |y, row| layer.compose_row(y, rect.x, row));
+    rect
 }
 
 /// Forgets the floating selection without writing it.
@@ -836,7 +817,7 @@ pub(crate) fn size(ed: &Editor) -> Option<(i32, i32)> {
 /// hides: what jspaint's Image menu changes (`source_canvas`).
 pub(crate) fn raster(ed: &Editor) -> Option<Raster> {
     let f = ed.select.floating.as_ref()?;
-    Some(Raster::new(f.image.w, f.image.h, f.image.pixels.clone(), Some(f.image.mask.clone())))
+    Some(Raster::new(f.image.w, f.image.h, f.image.pixels.to_vec(), Some(f.image.mask.clone())))
 }
 
 /// Puts `img` in place of the floating selection's image about the same
@@ -847,7 +828,7 @@ pub(crate) fn replace(ed: &mut Editor, img: Raster, name: &str, r: &mut Response
     let mask = img.mask.unwrap_or_else(|| vec![true; img.pixels.len()]);
     // The same outline still covers the hole exactly.
     let home = f.home.filter(|_| (img.w, img.h) == (f.image.w, f.image.h) && mask == f.image.mask);
-    let image = Image { w: img.w, h: img.h, pixels: img.pixels, mask };
+    let image = Image { w: img.w, h: img.h, pixels: Arc::new(img.pixels), mask };
     ed.select.floating = Some(Floating { image: Arc::new(image), x, y, home });
     reshow(ed, r);
     record(ed, name, |_| false);
@@ -877,7 +858,7 @@ pub(crate) fn recolor(ed: &mut Editor, from: &dyn Fn(&[u32]) -> u32, to: u32, r:
     let Some(info) = transform::monochrome_info(&f.image.pixels, Some(&f.image.mask)) else { return };
     let old = from(&info.colors);
     let mut img = Image::clone(&f.image);
-    for (p, &m) in img.pixels.iter_mut().zip(&img.mask) {
+    for (p, &m) in Arc::make_mut(&mut img.pixels).iter_mut().zip(&img.mask) {
         if m && *p == old {
             *p = to;
         }
@@ -1023,16 +1004,17 @@ fn polygon_mask(points: &[(i32, i32)], bounds: Rect) -> Vec<bool> {
 fn stretch(img: &Image, w: i32, h: i32) -> Image {
     let pick = |i: i32, new: i32, old: i32| ((2 * i64::from(i) + 1) * i64::from(old) / (2 * i64::from(new))) as usize;
     let xs: Vec<usize> = (0..w).map(|i| pick(i, w, img.w)).collect();
-    let n = (w * h) as usize;
-    let (mut pixels, mut mask) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    for j in 0..h {
-        let row = pick(j, h, img.h) * img.w as usize;
-        for &x in &xs {
-            pixels.push(img.pixels[row + x]);
-            mask.push(img.mask[row + x]);
+    let (row, n) = (w as usize, (w * h) as usize);
+    let (mut pixels, mut mask) = (vec![0; n], vec![false; n]);
+    par::rows2(&mut pixels, row, &mut mask, row, |first, px, inside| {
+        for (j, (px, inside)) in px.chunks_exact_mut(row).zip(inside.chunks_exact_mut(row)).enumerate() {
+            let from = pick((first + j) as i32, h, img.h) * img.w as usize;
+            for ((p, m), &x) in px.iter_mut().zip(inside).zip(&xs) {
+                (*p, *m) = (img.pixels[from + x], img.mask[from + x]);
+            }
         }
-    }
-    Image { w, h, pixels, mask }
+    });
+    Image { w, h, pixels: Arc::new(pixels), mask }
 }
 
 #[cfg(test)]
@@ -2081,5 +2063,29 @@ mod tests {
         shows(&t, Rect::new(0, 0, 10, 10), px);
         let layer = t.ed.selection_layer().unwrap();
         assert_eq!((layer.rect(), layer.get(9, 9)), (Rect::new(0, 0, 10, 10), Some(px(9, 9))));
+    }
+
+    /// How long selecting everything and putting it down take on large
+    /// pictures, every tile of which undo must keep:
+    /// `cargo test --release -p paint-core measure_select_all -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn measure_select_all() {
+        for side in [8192, 16_384] {
+            let noise = (0..side * side).map(|i: u32| BLACK | i.wrapping_mul(2_654_435_761) >> 8).collect();
+            let mut doc = Document::new(side, side, WHITE);
+            let _ = doc.replace(side, side, noise);
+            let mut t = Rig::new(1, 1);
+            let _ = t.ed.replace_document(doc, false);
+            for _ in 0..2 {
+                let start = std::time::Instant::now();
+                let _ = t.ed.select_all();
+                let lifted = start.elapsed();
+                let _ = key(&mut t, Key::Right);
+                let start = std::time::Instant::now();
+                let _ = key(&mut t, Key::Enter);
+                println!("{side} x {side}: select all {lifted:?}, put down {:?}", start.elapsed());
+            }
+        }
     }
 }

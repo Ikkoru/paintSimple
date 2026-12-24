@@ -1517,6 +1517,7 @@ pub(crate) fn run_command(c: Command) {
         }
         Command::Integration => integration::toggle(owner),
         Command::HidePaintEdit => integration::toggle_paint_edit(owner),
+        Command::CheckForUpdates => files::check_for_updates(),
         Command::About => dialogs::about(owner),
         Command::RotateLeft => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Ccw90))),
         Command::RotateRight => editor_do(|ed, _| ed.flip_rotate(FlipRotate::Rotate(Turn::Cw90))),

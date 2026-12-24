@@ -19,7 +19,8 @@ For each monitor:
   (by the scroll bars it brings), fullscreen, Fullscreen Image, undo, the
   selection, the image commands, check marks and the theme. A command
   whose effect is another module's (a dialog, a file, the clipboard)
-  must at least run: a window it opens is closed again. Commands that
+  must at least run: a window it opens is closed again. Check for Updates
+  asks a closed port of this PC, not GitHub. Commands that
   would change the machine outside the app (the clipboard, File
   Explorer's entries) are only highlighted (`HIGHLIGHT_ONLY`).
 - `navigation`: the menu loop itself in the real window: Alt and F10
@@ -55,6 +56,9 @@ import appdrive  # noqa: E402
 from appdrive import u32, wt, ctypes  # noqa: E402
 
 SHARED_RS = os.path.join(os.path.dirname(appdrive.COMMANDS_RS), "shared.rs")
+# A port of this PC where nothing listens: Check for Updates asks there, so
+# that a test run leaves GitHub alone.
+CLOSED_PORT = 9
 THEMES = [("classic-light", "CLASSIC_LIGHT", "c"), ("classic-dark", "CLASSIC_DARK", "d"), ("occult", "OCCULT", "o")]
 # Commands that would change the machine outside the test window: they
 # are highlighted, never chosen.
@@ -463,6 +467,15 @@ def check_theme(letter):
     return lambda run: None, verify
 
 
+def check_updates(run, before, how):
+    """Nothing listens on the port it asks, which it must report."""
+    end = time.time() + 15
+    while len(run.app.messages()) == before and time.time() < end:
+        time.sleep(0.05)
+    new = [m[0] for m in run.app.messages()[before:]]
+    run.expect(len(new) == 1 and "could not reach GitHub" in new[0], f"{how} CheckForUpdates: says it got no answer: {new}")
+
+
 def make_checks():
     return {
         "Undo": check_view_blank("Undo"),
@@ -485,6 +498,7 @@ def make_checks():
         "ZoomNormal": check_zoom("ZoomNormal", (False, False)),
         "ZoomToWindow": check_zoom("ZoomToWindow", (False, False)),
         "Fullscreen": (prepare_fullscreen, check_fullscreen),
+        "CheckForUpdates": (lambda run: len(run.app.messages()), check_updates),
         "ViewBitmap": (lambda run: None, check_view_bitmap),
         "Theme(ThemeId::ClassicDark)": check_theme("d"),
         "Theme(ThemeId::Occult)": check_theme("o"),
@@ -506,7 +520,7 @@ ORDER = [
     "Theme(ThemeId::ClassicDark)", "Theme(ThemeId::Occult)", "Theme(ThemeId::ClassicLight)",
     "ThemeBlank", "ThemeBlank", "LowLatency", "LowLatency",
     "New", "Open", "Save", "SaveAs", "History", "Paste", "CopyTo", "PasteFrom", "ZoomCustom",
-    "FlipRotate", "StretchSkew", "Attributes", "EditColors", "GetColors", "SaveColors", "About",
+    "FlipRotate", "StretchSkew", "Attributes", "EditColors", "GetColors", "SaveColors", "CheckForUpdates", "About",
     "Cut", "Copy", "Integration", "HidePaintEdit",
     "Exit",
 ]
@@ -779,7 +793,8 @@ def main():
             for theme, const, letter in themes:
                 data_dir = tempfile.mkdtemp(prefix="paintSimple-menus-")
                 paths = seed_recent(data_dir) if part == "recent" else None
-                app = appdrive.App(a.exe, presenter=a.presenter, monitor=mon, data_dir=data_dir)
+                app = appdrive.App(a.exe, presenter=a.presenter, monitor=mon, data_dir=data_dir,
+                                   args=("--updates-port", str(CLOSED_PORT)))
                 run = Run(app, a.out, f"m{mon}-{part}")
                 run.monitor_rect = (l, t, r, b)
                 run.all_colours = colours

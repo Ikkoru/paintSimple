@@ -3,6 +3,8 @@
 //! a tool's hover preview) and marks drawn at screen resolution (outlines,
 //! selection borders, handles).
 
+use std::sync::Arc;
+
 use crate::paint::{self, Swatch};
 use crate::{Document, Rect, Sink};
 
@@ -14,7 +16,9 @@ use crate::{Document, Rect, Sink};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layer {
     rect: Rect,
-    pixels: Vec<u32>,
+    /// Shared with the floating selection a layer shows, whose pixels a
+    /// large selection could not afford twice; a write copies them first.
+    pixels: Arc<Vec<u32>>,
     cover: Vec<bool>,
     blend: bool,
 }
@@ -23,19 +27,20 @@ impl Layer {
     /// An empty layer over `rect` (image pixels): nothing covered yet.
     pub fn new(rect: Rect) -> Self {
         let n = (rect.w.max(0) * rect.h.max(0)) as usize;
-        Self { rect, pixels: vec![0; n], cover: vec![false; n], blend: false }
+        Self { rect, pixels: Arc::new(vec![0; n]), cover: vec![false; n], blend: false }
     }
 
     /// A layer of `rect` covering every pixel with `pixels`, row after row.
     pub fn opaque(rect: Rect, pixels: Vec<u32>) -> Self {
         assert_eq!(pixels.len(), (rect.w.max(0) * rect.h.max(0)) as usize);
         let n = pixels.len();
-        Self { rect, pixels, cover: vec![true; n], blend: false }
+        Self { rect, pixels: Arc::new(pixels), cover: vec![true; n], blend: false }
     }
 
     /// A layer of `rect` from its pixels and which of them cover, both row
     /// after row.
-    pub fn from_parts(rect: Rect, pixels: Vec<u32>, cover: Vec<bool>) -> Self {
+    pub fn from_parts(rect: Rect, pixels: impl Into<Arc<Vec<u32>>>, cover: Vec<bool>) -> Self {
+        let pixels = pixels.into();
         let n = (rect.w.max(0) * rect.h.max(0)) as usize;
         assert!(pixels.len() == n && cover.len() == n, "a pixel and a cover flag for each pixel of the rectangle");
         Self { rect, pixels, cover, blend: false }
@@ -91,7 +96,7 @@ impl Layer {
     /// Covers `(x, y)` with `color`; ignored outside the layer's rectangle.
     pub fn put(&mut self, x: i32, y: i32, color: u32) {
         if let Some(i) = self.index(x, y) {
-            self.pixels[i] = color;
+            Arc::make_mut(&mut self.pixels)[i] = color;
             self.cover[i] = true;
         }
     }
@@ -111,7 +116,7 @@ impl Layer {
     /// as-is, such as a shape before it is committed.
     pub fn blend_over(&mut self, doc: &Document) {
         let r = self.rect;
-        for (i, (px, &cover)) in self.pixels.iter_mut().zip(&self.cover).enumerate() {
+        for (i, (px, &cover)) in Arc::make_mut(&mut self.pixels).iter_mut().zip(&self.cover).enumerate() {
             let (x, y) = (r.x + i as i32 % r.w, r.y + i as i32 / r.w);
             if cover && let Some(under) = doc.get(x, y) {
                 *px = paint::blend(*px, under);
@@ -186,13 +191,14 @@ impl Sink for LayerPainter<'_> {
         }
         let a = x0.max(r.x);
         let b = x1.min(r.right());
+        let pixels = Arc::make_mut(&mut self.layer.pixels);
         for x in a..b {
             let c = match &self.swatch {
                 Swatch::Color(c) => *c,
                 Swatch::Pattern(p) => p.at(x, y),
             };
             let i = ((y - r.y) * r.w + (x - r.x)) as usize;
-            self.layer.pixels[i] = c;
+            pixels[i] = c;
             self.layer.cover[i] = true;
         }
     }

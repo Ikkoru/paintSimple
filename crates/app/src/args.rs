@@ -68,6 +68,9 @@ pub struct Args {
     pub unattended: bool,
     /// For tests, `--free-memory <MB>`: edits find no more than this free.
     pub free_memory: u64,
+    /// For tests, `--updates-port <port>`: Check for Updates asks an HTTP
+    /// server on this PC instead of GitHub.
+    pub updates_port: Option<u16>,
 }
 
 /// jspaint's default canvas size: a new picture's, and Image > Attributes'
@@ -93,6 +96,7 @@ pub fn parse() -> Args {
         registry_root: None,
         unattended: false,
         free_memory: u64::MAX,
+        updates_port: None,
     };
     // Paths keep what Windows passed, which need not be valid Unicode;
     // the rest is read as text.
@@ -138,6 +142,7 @@ pub fn parse() -> Args {
             "--free-memory" => {
                 a.free_memory = text(it.next()).and_then(|s| s.parse::<u64>().ok()).map_or(u64::MAX, |mb| mb << 20)
             }
+            "--updates-port" => a.updates_port = text(it.next()).and_then(|s| s.parse().ok()),
             "--add-to-explorer" => a.explorer = Some(ExplorerEntries::Add),
             "--remove-from-explorer" => a.explorer = Some(ExplorerEntries::Remove),
             "--registry-root" => a.registry_root = text(it.next()),

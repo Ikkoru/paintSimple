@@ -39,7 +39,7 @@ The downloads aren't signed (a certificate costs money every year), so Windows m
 
 ## Privacy
 
-paintSimple never connects to the internet on its own and doesn't download anything.
+paintSimple never connects to the internet on its own and doesn't download anything. Only **Extras > Check for Updates** goes online: it asks GitHub for the newest release, and shows you its page if you say yes.
 
 It writes only:
 

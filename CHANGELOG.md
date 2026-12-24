@@ -3,7 +3,7 @@
 
 What changed in each release of paintSimple. The [README](README.md) describes the program as it is now.
 
-## Unreleased
+## [0.2.0] - 2026-12-24 - Check for Updates, larger pictures
 
 ### Added
 
@@ -12,7 +12,7 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 ### Changed
 
 - **Pasting sizes the canvas without asking**: an empty canvas takes the pasted picture's size, larger or smaller, and any other canvas grows to fit a larger picture. One Undo brings back the old size. If the canvas would get larger than paintSimple can hold, a warning asks before pasting.
-- **Pictures can be made four times larger**: up to 268 million pixels (16384 x 16384), as large as the pictures paintSimple opens. While too little memory is free for that, the limit is lower.
+- **Pictures can be made four times larger**: up to 268 million pixels (16384 x 16384), the same limit as for opening them. It is lower while there is too little free memory.
 
 ## [0.1.2] - 2026-12-22 - Zoom keys
 
@@ -31,6 +31,7 @@ What changed in each release of paintSimple. The [README](README.md) describes t
 
 Classic Paint with the Windows 98 look, as a native Windows 11 program: Paint's tools, menus and shortcuts, plus transparency, Ctrl+wheel zoom, panning, resizing from all eight canvas handles, vertical text, crash recovery and three themes. The [README as released](https://github.com/Ikkoru/paintSimple/blob/v0.1.0/README.md) lists everything.
 
+[0.2.0]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.2.0
 [0.1.2]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Ikkoru/paintSimple/releases/tag/v0.1.0
